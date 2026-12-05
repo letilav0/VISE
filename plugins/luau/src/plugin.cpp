@@ -1092,6 +1092,7 @@ private:
     bool in_tick_event_ = false;
     unsigned interrupts_ = 0;
     int color_stack_depth_ = 0;
+    int color_stack_floor_ = 0;
     bool loading_ = true;
     std::array<uint8_t, 256> input_watched_{};
     std::array<uint8_t, 256> input_prev_{};
@@ -1552,7 +1553,10 @@ void pack_native_args(lua_State* vm, const ParsedSignature& sig, int first_arg,
         }
         case NativeSlotType::f32: {
             const double val = luaL_checknumber(vm, arg_idx);
-            call.push_f32(static_cast<float>(val));
+            const float f = static_cast<float>(val);
+            if (!std::isfinite(val) || !std::isfinite(f))
+                luaL_argerror(vm, arg_idx, "f32 argument must be finite");
+            call.push_f32(f);
             arg_idx += 1;
             break;
         }
@@ -1612,9 +1616,18 @@ void pack_native_args(lua_State* vm, const ParsedSignature& sig, int first_arg,
             break;
         }
         case NativeSlotType::vec3: {
-            const auto x = static_cast<float>(luaL_checknumber(vm, arg_idx));
-            const auto y = static_cast<float>(luaL_checknumber(vm, arg_idx + 1));
-            const auto z = static_cast<float>(luaL_checknumber(vm, arg_idx + 2));
+            const double dx = luaL_checknumber(vm, arg_idx);
+            const double dy = luaL_checknumber(vm, arg_idx + 1);
+            const double dz = luaL_checknumber(vm, arg_idx + 2);
+            const float x = static_cast<float>(dx);
+            const float y = static_cast<float>(dy);
+            const float z = static_cast<float>(dz);
+            if (!std::isfinite(dx) || !std::isfinite(x))
+                luaL_argerror(vm, arg_idx, "vec3 x argument must be finite");
+            if (!std::isfinite(dy) || !std::isfinite(y))
+                luaL_argerror(vm, arg_idx + 1, "vec3 y argument must be finite");
+            if (!std::isfinite(dz) || !std::isfinite(z))
+                luaL_argerror(vm, arg_idx + 2, "vec3 z argument must be finite");
             call.push_vec3({x, y, z});
             arg_idx += 3;
             break;
@@ -2151,8 +2164,11 @@ int Script::ui_window(lua_State* vm)
 
     int status = LUA_OK;
     if (open != 0) {
+        const int saved_floor = self.color_stack_floor_;
+        self.color_stack_floor_ = depth_after_bg;
         lua_pushvalue(vm, 2);
         status = lua_pcall(vm, 0, 0, 0);
+        self.color_stack_floor_ = saved_floor;
     }
 
     if (self.color_stack_depth_ > depth_after_bg) {
@@ -2292,7 +2308,8 @@ int Script::ui_pop_color(lua_State* vm)
         }
         count = static_cast<int>(num);
     }
-    const int to_pop = std::min(count, self.color_stack_depth_);
+    const int available = std::max(0, self.color_stack_depth_ - self.color_stack_floor_);
+    const int to_pop = std::min(count, available);
     if (to_pop > 0 && bridge.pop_color) {
         bridge.pop_color(bridge.ctx, to_pop);
         self.color_stack_depth_ -= to_pop;
@@ -2576,6 +2593,7 @@ void Script::run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& brid
     const int saved_top = lua_gettop(vm);
     ui_bridge_active_ = &bridge;
     color_stack_depth_ = 0;
+    color_stack_floor_ = 0;
 
     lua_getref(vm, handler_ref);
     const int status = lua_pcall(vm, 0, 0, 0);
@@ -2583,6 +2601,7 @@ void Script::run_ui_handler(int& handler_ref, const vise_luau_ui_bridge_v1& brid
     if (color_stack_depth_ > 0 && bridge.pop_color)
         bridge.pop_color(bridge.ctx, color_stack_depth_);
     color_stack_depth_ = 0;
+    color_stack_floor_ = 0;
     ui_bridge_active_ = nullptr;
 
     if (status != LUA_OK) {
@@ -2847,7 +2866,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     }
     if (!host->register_tick || !host->unregister_tick || !api.has_capability("script_tick"))
         return VISE_ERR_NOT_SUPPORTED;
-    if (const auto status = vise::fill_info(info, "vise-luau", "0.1.0", "VISE");
+    if (const auto status = vise::fill_info(info, "vise-luau", runtime_version, "VISE");
         status != VISE_OK)
         return status;
 

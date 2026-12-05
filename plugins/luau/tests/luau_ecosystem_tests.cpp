@@ -1906,6 +1906,179 @@ bool runtime_diagnostics_and_telemetry()
         host.plugin.stop();
     }
 
+    // Part 3: Native pack_native_args() rejects NaN/Inf on f32 and all 3 vec3 components.
+    {
+        unsigned f32_calls = 0;
+        unsigned vec3_calls = 0;
+        auto mock_f32 = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            ++(*static_cast<unsigned*>(u));
+            return VISE_OK;
+        };
+        auto mock_vec3 = [](void* u, vise::core::NativeCallContext&) noexcept -> vise_status_t {
+            ++(*static_cast<unsigned*>(u));
+            return VISE_OK;
+        };
+
+        vise::core::NativeRegistry reg;
+        CHECK(reg.register_native(0x1111111111111111ULL, mock_f32, &f32_calls, "TEST::SET_F32") ==
+              VISE_OK);
+        CHECK(reg.register_native(0x2222222222222222ULL, mock_vec3, &vec3_calls,
+                                  "TEST::SET_VEC3") == VISE_OK);
+
+        Host host;
+        host.core.set_native_registry(&reg);
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            vise.on_tick(function()
+                local nan = 0 / 0
+                local inf = math.huge
+                local ninf = -math.huge
+                local ovf = 1e300
+
+                assert(not pcall(vise.native.call, "TEST::SET_F32", "f32->", nan))
+                assert(not pcall(vise.native.call, "TEST::SET_F32", "f32->", inf))
+                assert(not pcall(vise.native.call, "TEST::SET_F32", "f32->", ninf))
+                assert(not pcall(vise.native.call, "TEST::SET_F32", "f32->", ovf))
+                vise.native.call("TEST::SET_F32", "f32->", 1.5)
+
+                assert(not pcall(vise.native.call, "TEST::SET_VEC3", "vec3->", nan, 0, 0))
+                assert(not pcall(vise.native.call, "TEST::SET_VEC3", "vec3->", 0, inf, 0))
+                assert(not pcall(vise.native.call, "TEST::SET_VEC3", "vec3->", 0, 0, ninf))
+                assert(not pcall(vise.native.call, "TEST::SET_VEC3", "vec3->", 0, 0, ovf))
+                vise.native.call("TEST::SET_VEC3", "vec3->", 1.0, -2.5, 3.25)
+
+                vise.log("native_finite_ok")
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "native_finite_ok");
+        CHECK(f32_calls == 1u && vec3_calls == 1u);
+        host.plugin.stop();
+    }
+
+    // Part 4: UI window color-stack floor isolates window bg and outer style pushes from pop_color.
+    {
+        struct ColorTraceBridge {
+            std::vector<std::string> events;
+            int depth = 0;
+            int min_depth_seen = 0;
+
+            vise_luau_ui_bridge_v1 table() noexcept
+            {
+                vise_luau_ui_bridge_v1 b{};
+                b.size = sizeof(b);
+                b.ctx = this;
+                b.begin_window = [](void* ctx, const char* title, float, float, float, float,
+                                    uint32_t) -> int {
+                    static_cast<ColorTraceBridge*>(ctx)->events.emplace_back(
+                        std::string("begin:") + (title ? title : ""));
+                    return 1;
+                };
+                b.end_window = [](void* ctx) {
+                    static_cast<ColorTraceBridge*>(ctx)->events.emplace_back("end");
+                };
+                b.push_color = [](void* ctx, uint32_t target, float, float, float, float) {
+                    auto& self = *static_cast<ColorTraceBridge*>(ctx);
+                    ++self.depth;
+                    self.events.emplace_back("push:" + std::to_string(target));
+                };
+                b.pop_color = [](void* ctx, int count) {
+                    auto& self = *static_cast<ColorTraceBridge*>(ctx);
+                    self.depth -= count;
+                    self.min_depth_seen = std::min(self.min_depth_seen, self.depth);
+                    self.events.emplace_back("pop:" + std::to_string(count));
+                };
+                return b;
+            }
+        };
+
+        Host host;
+        CHECK(host.start());
+        ColorTraceBridge ui;
+        const auto bridge = ui.table();
+        CHECK(host.set_ui_bridge(&bridge) == VISE_OK);
+        CHECK(host.queue(R"(
+            vise.ui.on_menu(function()
+                vise.ui.push_color("text", 1, 0, 0, 1)
+                vise.ui.window("Outer", function()
+                    vise.ui.push_color("button", 0, 1, 0, 1)
+                    vise.ui.window("Inner", function()
+                        vise.ui.pop_color(10)
+                    end, { bg = { 0.1, 0.1, 0.1, 0.9 } })
+                    vise.ui.pop_color(10)
+                end, { bg = { 0.2, 0.2, 0.2, 0.9 } })
+                vise.ui.pop_color(1)
+            end)
+        )") == VISE_OK);
+
+        CHECK(host.core.dispatch(0.016) == VISE_OK);
+        CHECK(host.dispatch_ui(1) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.ui_failures == 0);
+        CHECK(ui.depth == 0 && ui.min_depth_seen == 0);
+        const std::vector<std::string> expected{
+            "push:1",      // outer text
+            "push:0",      // Outer bg
+            "begin:Outer",
+            "push:2",      // Outer button
+            "push:0",      // Inner bg
+            "begin:Inner",
+            "end",         // Inner pop_color(10) clamped to 0
+            "pop:1",       // Inner bg popped after end_window
+            "pop:1",       // Outer pop_color(10) clamped to 1 (button only)
+            "end",
+            "pop:1",       // Outer bg popped after end_window
+            "pop:1",       // outer text
+        };
+        CHECK(ui.events == expected);
+        host.plugin.stop();
+    }
+
+    // Part 5: DirectoryWatch isolates oversized .luau files without halting valid sibling scripts.
+    {
+        TempDir dir("watch-fault-isolation");
+        CHECK(!dir.path.empty());
+        CHECK(dir.write("good.luau", R"(
+            vise.on_tick(function()
+                vise.log("good_v1")
+            end)
+        )"));
+        CHECK(dir.write("huge.luau", std::string(VISE_LUAU_MAX_SOURCE_BYTES + 1, 'x')));
+
+        Host host;
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+
+        CHECK(host.core.dispatch(0.0) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "good_v1");
+
+        // Hot-reloading good.luau still works while huge.luau remains oversized.
+        CHECK(dir.write("good.luau", R"(
+            vise.on_tick(function()
+                vise.log("good_v2")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "good_v2");
+
+        // Fixing huge.luau to a valid size loads it alongside good.luau.
+        CHECK(dir.write("huge.luau", R"(
+            vise.on_tick(function()
+                vise.log("huge_fixed")
+            end)
+        )"));
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0 && host.logs.tick_failures == 0);
+        CHECK(host.logs.last_info() == "huge_fixed");
+        host.plugin.stop();
+    }
+
     return true;
 }
 

@@ -42,12 +42,15 @@ std::optional<DirectoryWatch::Sources> DirectoryWatch::read_sources() const
             return std::nullopt;
         if (!std::filesystem::is_regular_file(status))
             continue;
-        if (sources.size() == script_limit)
-            return std::nullopt;
-
         std::ifstream file(path, std::ios::binary);
+        if (!file.is_open())
+            return std::nullopt;
         file.read(contents.data(), static_cast<std::streamsize>(contents.size()));
-        if (file.bad() || !file.eof() || file.gcount() > static_cast<std::streamsize>(VISE_LUAU_MAX_SOURCE_BYTES))
+        if (file.bad())
+            return std::nullopt;
+        if (!file.eof() || file.gcount() > static_cast<std::streamsize>(VISE_LUAU_MAX_SOURCE_BYTES))
+            continue;
+        if (sources.size() == script_limit)
             return std::nullopt;
 
         sources.emplace(path.filename().u8string(),
