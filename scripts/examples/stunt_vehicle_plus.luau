@@ -15,6 +15,7 @@
 --   Emits      "stunt_vehicle_plus:action" -> { kind, detail, speed_kmh }
 --   Emits      "vise.telemetry.event"      -> { source, kind, detail, x, y, z }
 --   Listens to "stunt_vehicle_plus:repair" -> queues an instant flip & repair on next tick
+--   Listens to "vise.mods.restore_all"     -> disables lightshow and restores tyre defaults
 --
 -- GTA VI 1.0.2.1 notes:
 --   * Uses PLAYER::GET_PLAYER_PED(0) (0x2DFE46C8D8A0DAA1) and ENTITY::GET_ENTITY_COORDS(ent, true).
@@ -83,6 +84,7 @@ local pending_boost_burst = false
 local pending_lightshow_toggle = false
 local pending_tyres_sync = false
 local pending_save = false
+local pending_restore = false
 
 local function save_config()
     vise.storage.set("boost_accel_mps2", boost_accel_mps2)
@@ -237,8 +239,42 @@ local function disable_lightshow_on(veh: string?)
     pcall(vise.native.call, "VEHICLE::SET_VEHICLE_INDICATOR_LIGHTS", "h,b,b->", veh, false, false)
 end
 
+local function restore_all(reason: string, veh: string?)
+    lightshow_on = false
+    strobe_timer_s = 0.0
+    strobe_phase = false
+    is_boosting = false
+    was_boosting = false
+    bulletproof_tyres = false
+    pending_jump = false
+    pending_repair = false
+    pending_boost_burst = false
+    pending_lightshow_toggle = false
+    pending_tyres_sync = false
+
+    if vise.native.available() then
+        disable_lightshow_on(last_lightshow_veh)
+        if veh ~= nil and veh ~= last_lightshow_veh then
+            disable_lightshow_on(veh)
+        end
+        if veh ~= nil then
+            pcall(vise.native.call, "VEHICLE::SET_VEHICLE_TYRES_CAN_BURST", "h,b->", veh, true)
+        end
+    end
+
+    last_lightshow_veh = nil
+    last_action = "Restored"
+    save_config()
+    emit_action("restore", last_action, veh)
+    vise.log("stunt_vehicle_plus: restored vehicle lights & defaults (" .. reason .. ")")
+end
+
 vise.events.on("stunt_vehicle_plus:repair", function()
     pending_repair = true
+end)
+
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
 end)
 
 if not vise.native.available() then
@@ -273,6 +309,10 @@ vise.on_tick(function(dt: number)
     end
 
     if not vise.native.available() then
+        if pending_restore then
+            pending_restore = false
+            restore_all("restore_all", nil)
+        end
         pending_jump = false
         pending_repair = false
         pending_boost_burst = false
@@ -282,6 +322,10 @@ vise.on_tick(function(dt: number)
     end
 
     local veh = get_current_vehicle()
+    if pending_restore then
+        pending_restore = false
+        restore_all("restore_all", veh)
+    end
     if not veh then
         in_vehicle = false
         is_boosting = false
@@ -358,7 +402,8 @@ vise.on_tick(function(dt: number)
             last_lightshow_veh = veh
             pcall(vise.native.call, "VEHICLE::SET_VEHICLE_SIREN", "h,b->", veh, true)
             pcall(vise.native.call, "VEHICLE::SET_VEHICLE_FULLBEAM", "h,b->", veh, true)
-            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON", "h,b->", veh, true)
+            -- Clear hazards so alternating left/right indicators can strobe cleanly.
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON", "h,b->", veh, false)
             last_action = "Lightshow ON"
         else
             disable_lightshow_on(veh)
@@ -377,7 +422,8 @@ vise.on_tick(function(dt: number)
             disable_lightshow_on(last_lightshow_veh)
             last_lightshow_veh = veh
             pcall(vise.native.call, "VEHICLE::SET_VEHICLE_SIREN", "h,b->", veh, true)
-            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON", "h,b->", veh, true)
+            -- Clear hazards so alternating left/right indicators can strobe cleanly.
+            pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_ALL_LIGHTS_ON", "h,b->", veh, false)
         end
         strobe_timer_s += step_dt
         if strobe_timer_s >= STROBE_PERIOD_S then

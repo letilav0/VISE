@@ -28,7 +28,7 @@ local MODES = {
 
 local mode_index = 1 -- 1 = Off
 local aim_range_m = 35.0
-local explosion_type = 2 -- Frag / grenade blast
+local explosion_type = 0 -- 1.0.2.1 eExplosionTag: 0 = EXP_TAG_GRENADE (2 is EXP_TAG_MOLOTOV; valid 0..67)
 local explosion_scale = 1.0
 local fire_cooldown_sec = 0.22
 local show_hud = true
@@ -267,7 +267,7 @@ vise.ui.on_menu(function()
 
         aim_range_m = vise.ui.slider_float("Aim Range (m)", aim_range_m, 10.0, 150.0)
         fire_cooldown_sec = vise.ui.slider_float("Cooldown (s)", fire_cooldown_sec, 0.08, 1.00)
-        explosion_type = vise.ui.slider_int("Explosion Type", explosion_type, 0, 38)
+        explosion_type = vise.ui.slider_int("Explosion Type", explosion_type, 0, 67)
         explosion_scale = vise.ui.slider_float("Blast Scale", explosion_scale, 0.25, 3.00)
         lightning_spark_blast = vise.ui.checkbox("Lightning Impact Blast", lightning_spark_blast)
         show_hud = vise.ui.checkbox("Show Mode Indicator HUD", show_hud)

@@ -7,6 +7,9 @@
 --   F5            : Instant Repair, Clean & Restart Engine
 --   G             : Manual Flip vehicle upright onto wheels
 --   U             : Toggle Speedometer units (KM/H <-> MPH)
+--
+-- Cross-script Event Bus contract:
+--   Listens to "vise.mods.restore_all" -> disables boost/auto-flip and restores tyre & invincibility defaults
 
 local VK_E = 0x45
 local VK_G = 0x47
@@ -41,6 +44,7 @@ local pending_repair = false
 local pending_flip = false
 local pending_tyres_sync = false
 local pending_godmode_sync = false
+local pending_restore = false
 local key_down: { [number]: boolean } = {}
 
 local function clamp(v: number, lo: number, hi: number): number
@@ -96,6 +100,30 @@ local function flip_vehicle_upright(veh: string, source: string)
     end
 end
 
+local function restore_all(reason: string, veh: string?)
+    horn_boost_enabled = false
+    auto_flip_enabled = false
+    bulletproof_tyres = false
+    vehicle_invincible = false
+    is_boosting = false
+    upside_down_timer = 0.0
+    pending_repair = false
+    pending_flip = false
+    pending_tyres_sync = false
+    pending_godmode_sync = false
+
+    if vise.native.available() and veh ~= nil then
+        pcall(vise.native.call, "VEHICLE::SET_VEHICLE_TYRES_CAN_BURST", "h,b->", veh, true)
+        pcall(vise.native.call, "ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", veh, false)
+    end
+
+    vise.log("vehicle_sandbox: restored vehicle defaults (" .. reason .. ")")
+end
+
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
+end)
+
 if not vise.native.available() then
     vise.log("vehicle_sandbox: loaded in offline mode (natives unavailable)")
 else
@@ -104,6 +132,10 @@ end
 
 vise.on_tick(function(dt: number)
     if not vise.native.available() then
+        if pending_restore then
+            pending_restore = false
+            restore_all("restore_all", nil)
+        end
         return
     end
 
@@ -115,6 +147,11 @@ vise.on_tick(function(dt: number)
     end
 
     local veh = get_current_vehicle()
+    if pending_restore then
+        pending_restore = false
+        restore_all("restore_all", veh)
+    end
+
     if not veh then
         in_vehicle = false
         is_boosting = false

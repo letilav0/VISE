@@ -11,11 +11,15 @@
 --   NUMPAD8   : Toggle Explosive Punch ON / OFF
 --   NUMPAD6   : Cycle preset (Balanced / Acrobat / Demolition)
 --
+-- Cross-script Event Bus contract:
+--   Listens to "super_powers.set_preset" -> switches active preset
+--   Listens to "vise.mods.restore_all"   -> disables powers and restores player invincibility, ragdoll, and move rate
+--
 -- GTA VI 1.0.2.1 note:
 --   CAMERA::GET_GAMEPLAY_CAM_ROT(2) returns Euler angles in RADIANS.
 
 local ROT_ORDER_ZYX = 2
-local EXPLOSION_TYPE_FRAG = 2
+local EXPLOSION_TYPE_FRAG = 0 -- 1.0.2.1 eExplosionTag: 0 = EXP_TAG_GRENADE (2 is EXP_TAG_MOLOTOV)
 
 local PRESETS = {
     {
@@ -94,6 +98,7 @@ local is_gliding = false
 local was_melee = false
 local pending_dash = false
 local pending_save = false
+local pending_restore = false
 local last_action = "Ready"
 
 local function clamp(v: number, lo: number, hi: number): number
@@ -158,6 +163,10 @@ vise.events.on("super_powers.set_preset", function(payload: any)
     elseif type(payload) == "table" and type(payload.index) == "number" then
         apply_preset(payload.index)
     end
+end)
+
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
 end)
 
 local function get_player_ped(): string?
@@ -269,12 +278,40 @@ vise.on_tick(function(dt: number)
     end
 
     if not vise.native.available() then
+        if pending_restore then
+            pending_restore = false
+            enabled = false
+            is_gliding = false
+            was_melee = false
+            pending_dash = false
+            last_action = "Restored"
+            save_config()
+            emit_telemetry("restore", last_action)
+            vise.log("super_powers: restored normal player state (restore_all)")
+        end
         is_gliding = false
         pending_dash = false
         return
     end
 
     local ped = get_player_ped()
+    if pending_restore then
+        pending_restore = false
+        enabled = false
+        is_gliding = false
+        was_melee = false
+        pending_dash = false
+        if ped ~= nil then
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_INVINCIBLE", "h,b->", ped, false)
+            pcall(vise.native.call, "PED::SET_PED_CAN_RAGDOLL", "h,b->", ped, true)
+            pcall(vise.native.call, "PED::SET_PED_MOVE_RATE_OVERRIDE", "h,f32->", ped, 1.0)
+        end
+        last_action = "Restored"
+        save_config()
+        emit_telemetry("restore", last_action)
+        vise.log("super_powers: restored normal player state (restore_all)")
+        return
+    end
     if not ped then
         is_gliding = false
         return

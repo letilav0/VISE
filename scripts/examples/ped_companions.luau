@@ -10,6 +10,9 @@
 --   N       : Teleport to Nearest Road / Safe Navmesh Node
 --   Insert  : Toggle Ped Sandbox HUD overlay
 --
+-- Cross-script Event Bus contract:
+--   Listens to "vise.mods.restore_all" -> clears combat aura, peacekeeper, cop suppression, and density overrides
+--
 -- Helper pattern:
 --   Mirrors the safe native wrappers and make_key_edge() pattern in scripts/lib/vise_helpers.luau.
 --
@@ -61,6 +64,7 @@ local pending_peace_sync = false
 local pending_cops_sync = false
 local pending_clear_threats = false
 local pending_road_warp = false
+local pending_restore = false
 
 local aura_pulse_accum = 0.0
 
@@ -304,6 +308,36 @@ end
 -- Initialization & Tick Loop
 -- ============================================================================
 
+local function restore_all(reason: string, ped: string?)
+    combat_aura = false
+    aura_flee_pulse = false
+    police_ignore = false
+    everyone_friendly = false
+    suppress_random_cops = false
+    ped_density_mult = 1.0
+    aura_pulse_accum = 0.0
+    pending_aura_sync = false
+    pending_peace_sync = false
+    pending_cops_sync = false
+    pending_clear_threats = false
+    pending_road_warp = false
+
+    if vise.native.available() then
+        if ped ~= nil then
+            sync_combat_aura(ped)
+            sync_peacekeeper(ped)
+        end
+        pcall(vise.native.call, "PED::SET_CREATE_RANDOM_COPS", "b->", true)
+    end
+
+    status_notice = "Restored"
+    vise.log("ped_companions: restored default ped & world state (" .. reason .. ")")
+end
+
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
+end)
+
 if not vise.native.available() then
     status_notice = "Offline (natives unavailable)"
     vise.log("ped_companions: loaded in offline mode (natives unavailable)")
@@ -318,6 +352,10 @@ end
 
 vise.on_tick(function(dt: number)
     if not vise.native.available() then
+        if pending_restore then
+            pending_restore = false
+            restore_all("restore_all", nil)
+        end
         return
     end
 
@@ -328,6 +366,11 @@ vise.on_tick(function(dt: number)
     end
 
     local ped = player_ped()
+    if pending_restore then
+        pending_restore = false
+        restore_all("restore_all", ped)
+    end
+
     if not ped then
         has_telemetry = false
         return

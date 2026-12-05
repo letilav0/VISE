@@ -9,6 +9,9 @@
 --   F11        : Toggle City Blackout (disables far/LOD artificial lights)
 --   Home       : Trigger instant Lightning Flash
 --   End        : Toggle World Director HUD overlay
+--
+-- Cross-script Event Bus contract:
+--   Listens to "vise.mods.restore_all" -> restores dynamic weather, clock, 1.0x time, and lighting
 
 local VK_SHIFT = 0x10
 local VK_END = 0x23
@@ -61,6 +64,7 @@ local pending_blackout_sync = false
 local pending_puddle_sync = false
 local pending_wind_sync = false
 local pending_lightning = false
+local pending_restore = false
 
 local key_down: { [number]: boolean } = {}
 
@@ -84,18 +88,34 @@ local function apply_weather(idx: number)
     end
 
     local hash = vise.joaat(preset.key)
-    local ok, err = pcall(
-        vise.native.call,
-        "MISC::SET_WEATHER_TYPE",
-        "u32,b,b,b,f32,b,b->",
-        hash,
-        true,
-        true,
-        true,
-        transition_sec,
-        false,
-        false
-    )
+    local ok: boolean, err: any
+    if transition_sec <= 0.0 then
+        ok, err = pcall(
+            vise.native.call,
+            "MISC::SET_WEATHER_TYPE",
+            "u32,b,b,b,f32,b,b->",
+            hash,
+            true,
+            true,
+            false,
+            0.0,
+            false,
+            false
+        )
+    else
+        ok, err = pcall(
+            vise.native.call,
+            "MISC::SET_WEATHER_TYPE",
+            "u32,b,b,b,f32,b,b->",
+            hash,
+            false,
+            false,
+            true,
+            transition_sec,
+            false,
+            false
+        )
+    end
     if ok then
         vise.log("world_director: weather -> " .. preset.label)
     else
@@ -138,6 +158,43 @@ local function apply_blackout(enabled: boolean)
     end
 end
 
+local function restore_all(reason: string)
+    weather_index = #WEATHER_PRESETS
+    weather_frozen = false
+    puddle_override = -1.0
+    wind_override = -1.0
+    time_scale_index = 1
+    time_scale = 1.0
+    clock_paused = false
+    blackout = false
+    pending_weather_idx = nil
+    pending_weather_freeze_sync = false
+    pending_clock_hour = nil
+    pending_clock_pause_sync = false
+    pending_time_scale = nil
+    pending_blackout_sync = false
+    pending_puddle_sync = false
+    pending_wind_sync = false
+    pending_lightning = false
+
+    if vise.native.available() then
+        pcall(vise.native.call, "MISC::CLEAR_OVERRIDE_WEATHER", "->")
+        pcall(vise.native.call, "MISC::CLEAR_WEATHER_TYPE_PERSIST", "->")
+        pcall(vise.native.call, "MISC::_SET_WEATHER_TYPE_FROZEN", "b->", false)
+        pcall(vise.native.call, "MISC::_CLEAR_PUDDLE_LEVEL_OVERRIDE", "->")
+        pcall(vise.native.call, "MISC::SET_WIND_SPEED", "f32->", -1.0)
+        pcall(vise.native.call, "MISC::SET_TIME_SCALE", "f32->", 1.0)
+        pcall(vise.native.call, "CLOCK::PAUSE_CLOCK", "b->", false)
+        pcall(vise.native.call, "GRAPHICS::DISABLE_LODLIGHTS", "b->", false)
+    end
+
+    vise.log("world_director: restored default weather, clock, time scale, and lighting (" .. reason .. ")")
+end
+
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
+end)
+
 if not vise.native.available() then
     vise.log("world_director: loaded in offline mode (natives unavailable)")
 else
@@ -145,6 +202,11 @@ else
 end
 
 vise.on_tick(function()
+    if pending_restore then
+        pending_restore = false
+        restore_all("restore_all")
+    end
+
     if not vise.native.available() then
         return
     end

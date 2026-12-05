@@ -16,6 +16,9 @@
 -- Threading pattern:
 --   All vise.native.call invocations run strictly inside vise.on_tick.
 --   UI callbacks (vise.ui.on_menu / vise.ui.on_hud) only read state and queue flags.
+--
+-- Cross-script Event Bus contract:
+--   Listens to "vise.mods.restore_all" -> destroys scripted camera, clears focus, and restores ped
 
 local VK_SHIFT = 0x10
 local VK_CONTROL = 0x11
@@ -60,6 +63,7 @@ local smoothing = 10.0
 local pending_toggle = false
 local pending_teleport = false
 local pending_reset_view = false
+local pending_restore = false
 local status_notice = "Ready (F7)"
 local key_down: { [number]: boolean } = {}
 
@@ -239,6 +243,10 @@ local function teleport_player_to_cam()
     end
 end
 
+vise.events.on("vise.mods.restore_all", function()
+    pending_restore = true
+end)
+
 if not vise.native.available() then
     status_notice = "Offline (natives unavailable)"
     vise.log("freecam: loaded in offline mode (natives unavailable)")
@@ -248,6 +256,22 @@ end
 
 vise.on_tick(function(dt: number)
     if not vise.native.available() then
+        if pending_restore then
+            pending_restore = false
+            active = false
+            cam_handle = nil
+            vel_x, vel_y, vel_z = 0.0, 0.0, 0.0
+            status_notice = "Restored"
+        end
+        return
+    end
+
+    if pending_restore then
+        pending_restore = false
+        pending_toggle = false
+        pending_teleport = false
+        pending_reset_view = false
+        destroy_freecam("restore_all")
         return
     end
 
