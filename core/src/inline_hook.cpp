@@ -86,7 +86,8 @@ bool InlineHook::install(void* target,
                          void* detour,
                          std::span<const uint8_t> expected_prologue,
                          std::size_t patch_len,
-                         std::string* out_error)
+                         std::string* out_error,
+                         std::atomic<void*>* out_trampoline)
 {
     if (out_error != nullptr)
         out_error->clear();
@@ -146,8 +147,13 @@ bool InlineHook::install(void* target,
     }
     (void)FlushInstructionCache(GetCurrentProcess(), tramp, trampoline_size);
 
+    if (out_trampoline != nullptr)
+        out_trampoline->store(tramp, std::memory_order_release);
+
     DWORD target_old_prot = 0;
     if (!VirtualProtect(target, patch_len, PAGE_EXECUTE_READWRITE, &target_old_prot)) {
+        if (out_trampoline != nullptr)
+            out_trampoline->store(nullptr, std::memory_order_release);
         (void)VirtualFree(tramp, 0, MEM_RELEASE);
         set_error(out_error, "VirtualProtect failed for inline hook target");
         return false;
@@ -173,6 +179,7 @@ bool InlineHook::install(void* target,
     installed_ = true;
     return true;
 #else
+    (void)out_trampoline;
     set_error(out_error, "inline hook is only supported on Windows x64");
     return false;
 #endif

@@ -5,6 +5,7 @@
 #include <vise/profile.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +16,15 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__) && defined(__x86_64__)
+#  define VISE_TEST_LINUX_X64 1
+#  include <fcntl.h>
+#  include <sys/mman.h>
+#  include <unistd.h>
+#else
+#  define VISE_TEST_LINUX_X64 0
+#endif
 
 namespace {
 
@@ -1000,6 +1010,189 @@ void test_inline_hook_edge_cases()
     }
 }
 
+#if VISE_TEST_LINUX_X64
+
+using SyntheticTargetFn = int64_t (*)(int64_t);
+
+std::atomic<void*> g_published_trampoline{nullptr};
+std::atomic<int> g_detour_calls{0};
+std::atomic<int> g_null_trampoline_observations{0};
+
+SyntheticTargetFn ptr_to_synthetic_fn(void* ptr) noexcept
+{
+    SyntheticTargetFn fn = nullptr;
+    static_assert(sizeof(fn) == sizeof(void*));
+    std::memcpy(&fn, &ptr, sizeof(fn));
+    return fn;
+}
+
+void* synthetic_fn_to_ptr(SyntheticTargetFn fn) noexcept
+{
+    void* ptr = nullptr;
+    static_assert(sizeof(fn) == sizeof(void*));
+    std::memcpy(&ptr, &fn, sizeof(fn));
+    return ptr;
+}
+
+int64_t synthetic_detour_add_100(int64_t x)
+{
+    g_detour_calls.fetch_add(1, std::memory_order_relaxed);
+    void* raw = g_published_trampoline.load(std::memory_order_acquire);
+    if (raw == nullptr) {
+        g_null_trampoline_observations.fetch_add(1, std::memory_order_relaxed);
+        return -1;
+    }
+    const SyntheticTargetFn orig = ptr_to_synthetic_fn(raw);
+    return orig(x) + 100;
+}
+
+#endif // VISE_TEST_LINUX_X64
+
+void test_inline_hook_atomic_trampoline_publication()
+{
+    // Portable check: failed validation does not publish a trampoline pointer.
+    {
+        vise::linux_preload::LinuxInlineHook hook;
+        std::array<uint8_t, 8> dummy{0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u, 0x90u};
+        std::string err;
+        std::atomic<void*> published{nullptr};
+        EXPECT(!hook.install(nullptr, dummy.data(), dummy, dummy.size(), &err, &published));
+        EXPECT(published.load(std::memory_order_acquire) == nullptr);
+    }
+
+#if VISE_TEST_LINUX_X64
+    // 1. Live install publishes finalized trampoline atomically before patching target.
+    {
+        // Synthetic System V x86_64 function with a 16-byte register-saving prologue
+        // (no RIP-relative instructions in patched region); returns rdi + 7.
+        static constexpr uint8_t synthetic_code[] = {
+            0x41u, 0x57u,                   // push r15
+            0x41u, 0x56u,                   // push r14
+            0x41u, 0x55u,                   // push r13
+            0x41u, 0x54u,                   // push r12
+            0x53u,                          // push rbx
+            0x55u,                          // push rbp
+            0x48u, 0x83u, 0xECu, 0x08u,     // sub rsp, 0x08
+            0x90u, 0x90u,                   // nop; nop
+            0x48u, 0x8Du, 0x47u, 0x07u,     // lea rax, [rdi + 7]
+            0x48u, 0x83u, 0xC4u, 0x08u,     // add rsp, 0x08
+            0x5Du,                          // pop rbp
+            0x5Bu,                          // pop rbx
+            0x41u, 0x5Cu,                   // pop r12
+            0x41u, 0x5Du,                   // pop r13
+            0x41u, 0x5Eu,                   // pop r14
+            0x41u, 0x5Fu,                   // pop r15
+            0xC3u,                          // ret
+        };
+        constexpr std::size_t patch_len = 16u;
+
+        const long raw_page = sysconf(_SC_PAGESIZE);
+        const std::size_t page_size = (raw_page > 0) ? static_cast<std::size_t>(raw_page) : 4096u;
+
+        void* code_page = mmap(nullptr,
+                               page_size,
+                               PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS,
+                               -1,
+                               0);
+        EXPECT(code_page != MAP_FAILED);
+        if (code_page != MAP_FAILED) {
+            struct PageGuard {
+                void* ptr;
+                std::size_t size;
+                ~PageGuard()
+                {
+                    if (ptr != nullptr && ptr != MAP_FAILED)
+                        (void)munmap(ptr, size);
+                }
+            } page_guard{code_page, page_size};
+
+            std::memcpy(code_page, synthetic_code, sizeof(synthetic_code));
+            EXPECT(mprotect(code_page, page_size, PROT_READ | PROT_EXEC) == 0);
+            __builtin___clear_cache(static_cast<char*>(code_page),
+                                    static_cast<char*>(code_page) + sizeof(synthetic_code));
+
+            const SyntheticTargetFn target_fn = ptr_to_synthetic_fn(code_page);
+            EXPECT(target_fn(10) == 17);
+            EXPECT(target_fn(-7) == 0);
+
+            g_published_trampoline.store(nullptr, std::memory_order_release);
+            g_detour_calls.store(0, std::memory_order_relaxed);
+            g_null_trampoline_observations.store(0, std::memory_order_relaxed);
+
+            vise::linux_preload::LinuxInlineHook hook;
+            std::string err = "stale";
+            const std::span<const uint8_t> expected_prologue(synthetic_code, patch_len);
+            EXPECT(hook.install(code_page,
+                                synthetic_fn_to_ptr(&synthetic_detour_add_100),
+                                expected_prologue,
+                                patch_len,
+                                &err,
+                                &g_published_trampoline));
+            EXPECT(err.empty());
+            EXPECT(hook.installed());
+            EXPECT(hook.trampoline() != nullptr);
+            EXPECT(g_published_trampoline.load(std::memory_order_acquire) == hook.trampoline());
+
+            // Detour uses the atomically published trampoline with no post-install store.
+            EXPECT(target_fn(10) == 117);
+            EXPECT(target_fn(35) == 142);
+            EXPECT(g_detour_calls.load(std::memory_order_relaxed) == 2);
+            EXPECT(g_null_trampoline_observations.load(std::memory_order_relaxed) == 0);
+
+            EXPECT(hook.uninstall());
+            g_published_trampoline.store(nullptr, std::memory_order_release);
+            EXPECT(std::memcmp(code_page, synthetic_code, sizeof(synthetic_code)) == 0);
+            EXPECT(target_fn(10) == 17);
+        }
+    }
+
+    // 2. Target patching failure (mprotect EACCES on read-only MAP_SHARED page)
+    //    clears out_trampoline back to nullptr.
+    {
+        const int fd = open("/proc/self/exe", O_RDONLY);
+        EXPECT(fd >= 0);
+        if (fd >= 0) {
+            const long raw_page = sysconf(_SC_PAGESIZE);
+            const std::size_t page_size =
+                (raw_page > 0) ? static_cast<std::size_t>(raw_page) : 4096u;
+            void* ro_map = mmap(nullptr, page_size, PROT_READ, MAP_SHARED, fd, 0);
+            (void)close(fd);
+            EXPECT(ro_map != MAP_FAILED);
+            if (ro_map != MAP_FAILED) {
+                struct RoGuard {
+                    void* ptr;
+                    std::size_t size;
+                    ~RoGuard()
+                    {
+                        if (ptr != nullptr && ptr != MAP_FAILED)
+                            (void)munmap(ptr, size);
+                    }
+                } ro_guard{ro_map, page_size};
+
+                std::array<uint8_t, 16> expected_prologue{};
+                std::memcpy(expected_prologue.data(), ro_map, expected_prologue.size());
+
+                std::atomic<void*> rollback_trampoline{
+                    reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1234u))};
+                vise::linux_preload::LinuxInlineHook hook;
+                std::string err;
+                EXPECT(!hook.install(ro_map,
+                                     synthetic_fn_to_ptr(&synthetic_detour_add_100),
+                                     expected_prologue,
+                                     expected_prologue.size(),
+                                     &err,
+                                     &rollback_trampoline));
+                EXPECT(!err.empty());
+                EXPECT(!hook.installed());
+                EXPECT(hook.trampoline() == nullptr);
+                EXPECT(rollback_trampoline.load(std::memory_order_acquire) == nullptr);
+            }
+        }
+    }
+#endif // VISE_TEST_LINUX_X64
+}
+
 } // namespace
 
 int main()
@@ -1011,6 +1204,7 @@ int main()
     test_proc_maps_edge_cases();
     test_pdata_scanner_edge_cases();
     test_inline_hook_edge_cases();
+    test_inline_hook_atomic_trampoline_publication();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_linux_portability_tests: %d failure(s)\n", g_failures);

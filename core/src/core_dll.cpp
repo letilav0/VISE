@@ -80,7 +80,7 @@ struct LiveScriptBridge {
     std::atomic<bool> active{false};
     std::atomic<uint32_t> in_dispatch{0u};
     std::atomic_flag dispatch_lock = ATOMIC_FLAG_INIT;
-    std::atomic<Gta6ScriptInterpFn> original_interp{nullptr};
+    std::atomic<void*> original_interp{nullptr};
     vise::offline::Core* core = nullptr;
     std::chrono::steady_clock::duration tick_interval{};
     std::chrono::steady_clock::time_point last_tick{};
@@ -466,7 +466,7 @@ vise_status_t live_gta6_native_trampoline(void* user,
 
 void script_tick_detour(void* script_thread)
 {
-    auto* orig = g_script_bridge.original_interp.load(std::memory_order_acquire);
+    auto* orig = reinterpret_cast<Gta6ScriptInterpFn>(g_script_bridge.original_interp.load(std::memory_order_acquire));
     if (orig)
         orig(script_thread);
 
@@ -1263,10 +1263,8 @@ private:
                                         reinterpret_cast<void*>(&script_tick_detour),
                                         hook_cfg.prologue,
                                         hook_cfg.patch_len,
-                                        &hook_error)) {
-                    g_script_bridge.original_interp.store(
-                        reinterpret_cast<Gta6ScriptInterpFn>(script_hook.trampoline()),
-                        std::memory_order_release);
+                                        &hook_error,
+                                        &g_script_bridge.original_interp)) {
                     g_script_bridge.active.store(true, std::memory_order_release);
                     using_script_thread_hook = true;
                     log(VISE_LOG_INFO,

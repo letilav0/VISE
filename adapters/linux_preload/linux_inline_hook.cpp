@@ -343,7 +343,8 @@ bool LinuxInlineHook::install(void* target,
                               void* detour,
                               std::span<const uint8_t> expected_prologue,
                               std::size_t patch_len,
-                              std::string* out_error)
+                              std::string* out_error,
+                              std::atomic<void*>* out_trampoline)
 {
     if (out_error != nullptr)
         out_error->clear();
@@ -458,6 +459,9 @@ bool LinuxInlineHook::install(void* target,
     __builtin___clear_cache(reinterpret_cast<char*>(tramp_bytes),
                             reinterpret_cast<char*>(tramp_bytes + page_size));
 
+    if (out_trampoline != nullptr)
+        out_trampoline->store(tramp, std::memory_order_release);
+
     const uint64_t target_page_start = align_down_u64(target_addr, page_size);
     const uint64_t target_page_end = align_up_u64(target_addr + patch_len, page_size);
     const auto target_protect_len = static_cast<std::size_t>(target_page_end - target_page_start);
@@ -466,6 +470,8 @@ bool LinuxInlineHook::install(void* target,
 
     const int orig_prot = query_original_prot(maps, target_addr);
     if (mprotect(target_page_ptr, target_protect_len, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        if (out_trampoline != nullptr)
+            out_trampoline->store(nullptr, std::memory_order_release);
         (void)munmap(tramp, page_size);
         set_error(out_error, "mprotect(RWX) failed for inline hook target");
         return false;
@@ -488,6 +494,7 @@ bool LinuxInlineHook::install(void* target,
     installed_ = true;
     return true;
 #else
+    (void)out_trampoline;
     set_error(out_error, "linux inline hook is only supported on Linux x86_64");
     return false;
 #endif

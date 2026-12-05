@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -27,7 +28,8 @@ public:
                  void* detour,
                  std::span<const uint8_t> expected_prologue,
                  std::size_t patch_len,
-                 std::string* out_error = nullptr);
+                 std::string* out_error = nullptr,
+                 std::atomic<void*>* out_trampoline = nullptr);
 
     bool uninstall() noexcept;
 
