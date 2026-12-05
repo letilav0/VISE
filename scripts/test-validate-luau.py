@@ -504,7 +504,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
 
         good_src = """
         vise.on_tick(function()
-            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,ptr,i32->b", ped, guid_ptr, 30)
+            pcall(vise.native.call, "WEAPON::SET_AMMO_IN_CLIP", "h,u64,i32->b", ped, guid_ptr, 30)
             pcall(vise.native.call, "0x29A34B68232D56CB", "h,u64,i32->b", ped, guid_ptr, 30)
             pcall(vise.native.call, "WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON", "h->b", ped)
         end)
@@ -594,7 +594,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "0x04D21127C5AD3A60", "i32,i32,i32,i32->", 12, 0, 0, 0)
             pcall(vise.native.call, "MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32->", 0x54A69840, 0xB677829F, 0.5)
             pcall(vise.native.call, "0x5E2192A205C1C357", "u32,u32,f32,i32->", 0x54A69840, 0xB677829F, 0.5, 1)
-            pcall(vise.native.call, "WATER::GET_WATER_HEIGHT", "f32,f32,f32,ptr->b", 1.0, 2.0, 3.0, out_ptr)
+            pcall(vise.native.call, "WATER::GET_WATER_HEIGHT", "f32,f32,f32,u64->b", 1.0, 2.0, 3.0, out_ptr)
             pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32->", 8)
         end)
         """
@@ -605,7 +605,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         self.assertIn("i32,i32,i32,b->", diags[1].message)
         self.assertIn("u32,u32,f32,b->", diags[2].message)
         self.assertIn("u32,u32,f32,b->", diags[3].message)
-        self.assertIn("v3,ptr->b", diags[4].message)
+        self.assertIn("v3,u64->b", diags[4].message)
         self.assertIn("i32,b->", diags[5].message)
 
         good_src = """
@@ -614,7 +614,7 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             pcall(vise.native.call, "0x04D21127C5AD3A60", "i32,i32,i32,bool->", 18, 30, 0, true)
             pcall(vise.native.call, "MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->", 0x54A69840, 0xB677829F, 0.5, true)
             pcall(vise.native.call, "0x5E2192A205C1C357", "u32,u32,f32,bool->", 0x54A69840, 0xB677829F, 0.5, false)
-            pcall(vise.native.call, "WATER::GET_WATER_HEIGHT", "v3,ptr->b", 1.0, 2.0, 3.0, out_ptr)
+            pcall(vise.native.call, "WATER::GET_WATER_HEIGHT", "v3,u64->b", 1.0, 2.0, 3.0, out_ptr)
             pcall(vise.native.call, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->", 8, true)
         end)
         """
@@ -640,12 +640,15 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         end)
         """
         diags, _, _ = self._validate(bad_src)
-        self.assertEqual(len(diags), 13)
-        self.assertEqual([d.rule for d in diags], ["removed-legacy-native"] * 13)
-        self.assertTrue(all(d.severity == "error" for d in diags))
+        removed_diags = [d for d in diags if d.rule == "removed-legacy-native"]
+        self.assertEqual(len(removed_diags), 13)
+        self.assertTrue(all(d.severity == "error" for d in removed_diags))
+        self.assertEqual(
+            len([d for d in diags if d.rule == "unsupported-signature-token"]), 2
+        )
 
         by_native: dict[str, list[str]] = {}
-        for d in diags:
+        for d in removed_diags:
             assert d.native is not None
             by_native.setdefault(d.native, []).append(d.message)
 
@@ -670,8 +673,12 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         end)
         """
         diags, _, _ = self._validate(bad_src)
-        self.assertEqual([d.rule for d in diags], ["anim-hash-string-abi"] * 8)
-        for d in diags:
+        anim_diags = [d for d in diags if d.rule == "anim-hash-string-abi"]
+        self.assertEqual(len(anim_diags), 8)
+        self.assertEqual(
+            len([d for d in diags if d.rule == "unsupported-signature-token"]), 10
+        )
+        for d in anim_diags:
             self.assertEqual(d.severity, "warning")
             self.assertIn("JOAAT32", d.message)
 
@@ -765,15 +772,20 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         end)
         """
         diags, _, _ = self._validate(bad_src)
-        self.assertEqual([d.rule for d in diags], ["rel-group-hash-string-abi"] * 3)
-        for d in diags:
+        rel_diags = [d for d in diags if d.rule == "rel-group-hash-string-abi"]
+        self.assertEqual(len(rel_diags), 3)
+        self.assertEqual(
+            len([d for d in diags if d.rule == "unsupported-signature-token"]), 5
+        )
+        for d in rel_diags:
             self.assertEqual(d.severity, "warning")
             self.assertIn("JOAAT32", d.message)
+            self.assertIn("u32,u64->b", d.message)
 
         good_src = """
         vise.on_tick(function()
             local h = vise.joaat("BODYGUARDS")
-            pcall(vise.native.call, "PED::ADD_RELATIONSHIP_GROUP", "u32,ptr->b", h, out_ptr)
+            pcall(vise.native.call, "PED::ADD_RELATIONSHIP_GROUP", "u32,u64->b", h, "0x0")
             pcall(vise.native.call, "0xD6A6DBC9C781CF9A", "u32,u64->b", h, "0x0")
         end)
         """
@@ -869,6 +881,180 @@ class ValidateLuauScriptsTests(unittest.TestCase):
             with redirect_stderr(err_buf):
                 rc_missing = validator.main([str(tmp_path / "does_not_exist.luau")])
             self.assertEqual(rc_missing, 2)
+
+    def test_runtime_signature_tokens_and_malformed_signatures(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "ptr->i32", p)
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "s,str,string->f64", a, b, c)
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "i32")
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "i32,,u32->", 1, 2)
+            vise.native.interface_call(0x100, 2, "h,ptr->i32", ent, p)
+            pcall(vise.native.interface_call, 0x100, 3, "h,i32", ent, 1)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        rules = [d.rule for d in diags]
+        self.assertEqual(rules.count("unsupported-signature-token"), 6)
+        self.assertEqual(rules.count("malformed-native-signature"), 3)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        vise.on_tick(function()
+            local ok, v = pcall(
+                vise.native.interface_call,
+                0x100,
+                1,
+                "i32,u32,b,bool,f32,i64,u64,h,handle,v3,vec3->v3",
+                1, 2, true, false, 1.5, 10, "0x0", h1, h2, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0
+            )
+            return ok, v
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_native_and_interface_call_arity_and_vararg_skip(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped)
+            pcall(vise.native.call, "ENTITY::SET_ENTITY_COORDS", "h,v3->", ped, 1.0, 2.0)
+            vise.native.interface_call(0x200, 4, "h,vec3->v3", ent, 1.0, 2.0, 3.0, 4.0)
+            pcall(vise.native.interface_call, 0x200, 5, "->i32", 99)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["native-call-arity-mismatch"] * 4)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+        self.assertIn("consumes 3 Lua args", diags[1].message)
+        self.assertIn("consumes 3 Lua args", diags[2].message)
+
+        good_src = """
+        local function fwd(target, ...)
+            return pcall(vise.native.call, target, "h,v3->v3", ...)
+        end
+        local function fwd_iface(...)
+            return vise.native.interface_call(0x200, 4, "h,vec3->v3", ped, ...)
+        end
+        vise.on_tick(function()
+            pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+            vise.native.interface_call(0x200, 4, "h,vec3->v3", ent, 1.0, 2.0, 3.0)
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_native_in_ui_callback_flags_menu_and_hud(self) -> None:
+        bad_src = """
+        local function draw_hud()
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+        end
+        vise.ui.on_hud(draw_hud)
+        vise.ui.on_menu(function()
+            if vise.ui.button("Click") then
+                vise.native.call("CLOCK::GET_CLOCK_HOURS", "->i32")
+                pcall(vise.native.interface_call, 0x10, 1, "->")
+            end
+        end)
+        vise.ui.on_hud(function()
+            pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["native-in-ui-callback"] * 4)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        local pending = false
+        vise.ui.on_menu(function()
+            vise.ui.text("Do not call vise.native.call here")
+            if vise.ui.button("Run") then
+                pending = true
+            end
+        end)
+        vise.on_tick(function()
+            if pending then
+                pending = false
+                pcall(vise.native.call, "CLOCK::GET_CLOCK_HOURS", "->i32")
+                pcall(vise.native.interface_call, 0x10, 1, "->")
+            end
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_removed_global_print_flagged_without_false_positives(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            print("hello")
+            print (1, 2, 3)
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["removed-global-print", "removed-global-print"])
+        self.assertTrue(all(d.severity == "error" for d in diags))
+
+        good_src = """
+        local function sprint(x) return x end
+        local obj = {}
+        function obj:print(msg) return msg end
+        -- print("in comment")
+        vise.on_tick(function()
+            vise.log("avoid print(x) in scripts")
+            obj.print("member")
+            obj:print("method")
+            sprint("ok")
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_input_key_validation_matches_input_keys_cpp(self) -> None:
+        bad_src = """
+        vise.on_tick(function()
+            if vise.input.is_down("SPACE_BAR") then end
+            if vise.input.just_pressed("F25") then end
+            if vise.input.is_down("F0") then end
+            if pcall(vise.input.just_pressed, "NOT_A_KEY") then end
+            if vise.input.is_down("") then end
+            if vise.input.is_down("!") then end
+        end)
+        """
+        diags, _, _ = self._validate(bad_src)
+        self.assertEqual([d.rule for d in diags], ["invalid-input-key"] * 6)
+        self.assertTrue(all(d.severity == "error" for d in diags))
+        self.assertIn("SPACEBAR", diags[0].message)
+
+        good_src = """
+        local dynamic_key = "F6"
+        vise.on_tick(function()
+            if vise.input.is_down("a") then end
+            if vise.input.is_down("9") then end
+            if vise.input.is_down("/") then end
+            if vise.input.is_down("\\") then end
+            if vise.input.just_pressed("F1") then end
+            if vise.input.just_pressed("f24") then end
+            if vise.input.just_pressed("NUMPAD0") then end
+            if vise.input.is_down("APOSTROPHE") then end
+            if vise.input.just_pressed(dynamic_key) then end
+            if vise.input.is_down(0x20) then end
+        end)
+        """
+        good_diags, _, _ = self._validate(good_src)
+        self.assertEqual(good_diags, [])
+
+    def test_source_over_watcher_limit_enforces_65536_bytes(self) -> None:
+        exact_src = "-- " + ("a" * (65536 - 3))
+        self.assertEqual(len(exact_src.encode("utf-8")), 65536)
+        exact_diags, _, _ = self._validate(exact_src)
+        self.assertEqual(exact_diags, [])
+
+        over_src = "-- " + ("a" * (65537 - 3))
+        self.assertEqual(len(over_src.encode("utf-8")), 65537)
+        over_diags, _, _ = self._validate(over_src)
+        self.assertEqual([d.rule for d in over_diags], ["source-over-watcher-limit"])
+        self.assertEqual(over_diags[0].severity, "error")
+        self.assertIn("65537", over_diags[0].message)
 
     def test_repo_scripts_directory_passes_strict(self) -> None:
         buf = io.StringIO()

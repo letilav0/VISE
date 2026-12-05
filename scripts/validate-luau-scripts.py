@@ -222,8 +222,8 @@ EXACT_CELL_COUNT_NATIVES: dict[str, tuple[int, str, str]] = {
     SET_CURR_WEATHER_STATE_HASH: (4, "MISC::SET_CURR_WEATHER_STATE", "u32,u32,f32,b->"),
     SET_WEATHER_TYPE_HASH: (7, "MISC::SET_WEATHER_TYPE", "u32,b,b,b,f32,b,b->"),
     OVERRIDE_OCEAN_BEAUFORT_SCALE_HASH: (2, "WATER::_OVERRIDE_OCEAN_BEAUFORT_SCALE", "i32,b->"),
-    GET_WATER_HEIGHT_HASH: (3, "WATER::GET_WATER_HEIGHT", "v3,ptr->b"),
-    GET_WATER_HEIGHT_NO_WAVES_HASH: (3, "WATER::GET_WATER_HEIGHT_NO_WAVES", "v3,ptr->b"),
+    GET_WATER_HEIGHT_HASH: (3, "WATER::GET_WATER_HEIGHT", "v3,u64->b"),
+    GET_WATER_HEIGHT_NO_WAVES_HASH: (3, "WATER::GET_WATER_HEIGHT_NO_WAVES", "v3,u64->b"),
     SET_PED_CONFIG_FLAG_HASH: (4, "PED::SET_PED_CONFIG_FLAG", "h,i32,b->"),
     GET_PED_CONFIG_FLAG_HASH: (3, "PED::GET_PED_CONFIG_FLAG", "h,i32->b"),
     CLEAR_AREA_HASH: (4, "MISC::CLEAR_AREA", "v3,f32,u64->"),
@@ -269,6 +269,68 @@ NATIVE_CALL_RE = re.compile(
     r"(?:pcall\s*\(\s*vise\.native\.(?P<pfn>call|resolve)\s*,|vise\.native\.(?P<fn>call|resolve)\s*\()\s*"
     r'(?P<target>(?:"[^"]*"|\'[^\']*\'|0[xX][0-9A-Fa-f]{16}|[A-Za-z_][A-Za-z0-9_.]*))'
     r'(?:\s*,\s*(?P<sig>(?:"[^"]*"|\'[^\']*\')))?',
+    re.MULTILINE,
+)
+
+# Maximum .luau source size accepted by the VISE Luau script watcher.
+MAX_WATCHER_SOURCE_BYTES = 65536
+
+# Exact slot types accepted by parse_slot_type() in plugins/luau/src/plugin.cpp:390-442.
+# Maps token -> (native_slot_cells, lua_value_count).
+RUNTIME_SLOT_TYPES: dict[str, tuple[int, int]] = {
+    "i32": (1, 1),
+    "u32": (1, 1),
+    "b": (1, 1),
+    "bool": (1, 1),
+    "f32": (1, 1),
+    "i64": (1, 1),
+    "u64": (1, 1),
+    "h": (2, 1),
+    "handle": (2, 1),
+    "v3": (2, 3),
+    "vec3": (2, 3),
+}
+
+# Exact named key table from plugins/luau/src/input_keys.cpp (kNamedKeys + kExtraPunctuation).
+INPUT_NAMED_KEYS: frozenset[str] = frozenset({
+    # Mouse
+    "LMB", "MOUSE1", "RMB", "MOUSE2", "MMB", "MOUSE3",
+    "XBUTTON1", "MOUSE4", "XBUTTON2", "MOUSE5",
+    # Editing & Navigation
+    "BACKSPACE", "BACK", "TAB", "ENTER", "RETURN",
+    "SHIFT", "CTRL", "CONTROL", "ALT", "MENU", "PAUSE",
+    "CAPSLOCK", "CAPS", "ESC", "ESCAPE", "SPACE", "SPACEBAR",
+    "PAGEUP", "PGUP", "PAGEDOWN", "PGDN", "END", "HOME",
+    "LEFT", "UP", "RIGHT", "DOWN", "INSERT", "INS", "DELETE", "DEL",
+    # Numpad
+    "NUMPAD0", "NUMPAD1", "NUMPAD2", "NUMPAD3", "NUMPAD4",
+    "NUMPAD5", "NUMPAD6", "NUMPAD7", "NUMPAD8", "NUMPAD9",
+    "NUM0", "NUM1", "NUM2", "NUM3", "NUM4",
+    "NUM5", "NUM6", "NUM7", "NUM8", "NUM9",
+    "MULTIPLY", "ADD", "SUBTRACT", "DECIMAL", "DIVIDE",
+    # Left/Right Modifiers
+    "LSHIFT", "RSHIFT", "LCTRL", "LCONTROL", "RCTRL", "RCONTROL",
+    "LALT", "LMENU", "RALT", "RMENU",
+    # Punctuation + kExtraPunctuation
+    "SEMICOLON", "EQUALS", "PLUS", "COMMA", "MINUS", "PERIOD",
+    "SLASH", "GRAVE", "TILDE", "LBRACKET", "BACKSLASH", "RBRACKET", "APOSTROPHE",
+})
+INPUT_SINGLE_CHAR_SYMBOLS: frozenset[str] = frozenset("-=[];',./\\`")
+
+INTERFACE_CALL_RE = re.compile(
+    r"(?:pcall\s*\(\s*vise\.native\.interface_call\s*,|vise\.native\.interface_call\s*\()",
+    re.MULTILINE,
+)
+UI_CALLBACK_RE = re.compile(
+    r"\bvise\.ui\.(?P<fn>on_menu|on_hud)\s*\(",
+    re.MULTILINE,
+)
+NATIVE_CALL_OR_IFACE_RE = re.compile(
+    r"\bvise\.native\.(?P<fn>call|interface_call)\b"
+)
+GLOBAL_PRINT_CALL_RE = re.compile(r"(?<![A-Za-z0-9_.:])print\s*\(")
+INPUT_KEY_CALL_RE = re.compile(
+    r"(?:pcall\s*\(\s*vise\.input\.(?P<pfn>is_down|just_pressed)\s*,|vise\.input\.(?P<fn>is_down|just_pressed)\s*\()",
     re.MULTILINE,
 )
 
@@ -513,6 +575,49 @@ def find_model_hash_table_lines(code_lines: list[str]) -> set[int]:
     return model_lines
 
 
+def mask_luau_strings(code: str) -> str:
+    """Replace Luau string literal contents with spaces while preserving offsets and newlines."""
+    n = len(code)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = code[i]
+        if ch in ('"', "'", "`"):
+            q = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = code[i]
+                if c == "\\" and i + 1 < n:
+                    nxt = code[i + 1]
+                    out.append(" ")
+                    out.append("\n" if nxt == "\n" else " ")
+                    i += 2
+                    continue
+                i += 1
+                if c == q:
+                    out.append(q)
+                    break
+                out.append("\n" if c == "\n" else " ")
+            continue
+        if ch == "[" and i + 1 < n and code[i + 1] in ("[", "="):
+            j = i + 1
+            while j < n and code[j] == "=":
+                j += 1
+            if j < n and code[j] == "[":
+                eq_count = j - (i + 1)
+                close_seq = "]" + ("=" * eq_count) + "]"
+                end_idx = code.find(close_seq, j + 1)
+                chunk_end = n if end_idx == -1 else end_idx + len(close_seq)
+                for c in code[i:chunk_end]:
+                    out.append("\n" if c == "\n" else " ")
+                i = chunk_end
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _find_matching_paren(code: str, open_paren: int) -> int:
     """Return the index of the ')' matching code[open_paren] == '(', or -1."""
     depth = 0
@@ -532,6 +637,17 @@ def _find_matching_paren(code: str, open_paren: int) -> int:
                     break
                 i += 1
             continue
+        if c == "[" and i + 1 < n and code[i + 1] in ("[", "="):
+            j = i + 1
+            while j < n and code[j] == "=":
+                j += 1
+            if j < n and code[j] == "[":
+                close_seq = "]" + ("=" * (j - (i + 1))) + "]"
+                end_idx = code.find(close_seq, j + 1)
+                if end_idx == -1:
+                    return -1
+                i = end_idx + len(close_seq)
+                continue
         if c == "(":
             depth += 1
         elif c == ")":
@@ -542,26 +658,11 @@ def _find_matching_paren(code: str, open_paren: int) -> int:
     return -1
 
 
-def _extract_call_args(code: str, m: re.Match[str]) -> Optional[list[str]]:
-    """Extract top-level runtime argument expressions after target/sig in vise.native.call(...)."""
-    fn = m.group("fn") or m.group("pfn")
-    if fn != "call":
-        return None
-    open_paren = code.find("(", m.start())
-    if open_paren == -1:
-        return None
-    end_paren = _find_matching_paren(code, open_paren)
-    if end_paren == -1:
-        return None
-    payload_start = m.end("sig") if m.group("sig") else m.end("target")
-    if payload_start >= end_paren:
-        return []
-    payload = code[payload_start:end_paren].strip()
-    if payload.startswith(","):
-        payload = payload[1:].strip()
+def _split_top_level_args(payload: str) -> list[str]:
+    """Split a comma-separated Luau argument list at top-level nesting depth."""
+    payload = payload.strip()
     if not payload:
         return []
-
     args: list[str] = []
     buf: list[str] = []
     depth_paren = 0
@@ -610,6 +711,65 @@ def _extract_call_args(code: str, m: re.Match[str]) -> Optional[list[str]]:
     if tail:
         args.append(tail)
     return args
+
+
+def _unquote_luau_string(expr: str) -> Optional[str]:
+    """Return unescaped string value if expr is a quoted Luau string literal, else None."""
+    s = expr.strip()
+    if len(s) < 2 or s[0] not in ('"', "'") or s[-1] != s[0]:
+        return None
+    q = s[0]
+    inner = s[1:-1]
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        c = inner[i]
+        if c == "\\" and i + 1 < n:
+            nxt = inner[i + 1]
+            escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
+            out.append(escapes.get(nxt, nxt))
+            i += 2
+            continue
+        if c == q:
+            return None
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def is_valid_input_key(name: str) -> bool:
+    """Match resolve_virtual_key() in plugins/luau/src/input_keys.cpp exactly."""
+    if not name or len(name) > 16 or not name.isascii():
+        return False
+    upper = name.upper()
+    if len(upper) == 1:
+        ch = upper[0]
+        return ("A" <= ch <= "Z") or ("0" <= ch <= "9") or (ch in INPUT_SINGLE_CHAR_SYMBOLS)
+    if upper[0] == "F" and len(upper) in (2, 3) and upper[1:].isdigit():
+        if 1 <= int(upper[1:]) <= 24:
+            return True
+    return upper in INPUT_NAMED_KEYS
+
+
+def _extract_call_args(code: str, m: re.Match[str]) -> Optional[list[str]]:
+    """Extract top-level runtime argument expressions after target/sig in vise.native.call(...)."""
+    fn = m.group("fn") or m.group("pfn")
+    if fn != "call":
+        return None
+    open_paren = code.find("(", m.start())
+    if open_paren == -1:
+        return None
+    end_paren = _find_matching_paren(code, open_paren)
+    if end_paren == -1:
+        return None
+    payload_start = m.end("sig") if m.group("sig") else m.end("target")
+    if payload_start >= end_paren:
+        return []
+    payload = code[payload_start:end_paren].strip()
+    if payload.startswith(","):
+        payload = payload[1:].strip()
+    return _split_top_level_args(payload)
 
 
 _FLOAT_LITERAL_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
@@ -694,13 +854,120 @@ def _luau_sig_arg_cells(luau_sig: str) -> Optional[int]:
         return None
     cells = 0
     for tok in args:
-        if tok in ("h", "handle", "v3", "vec3"):
-            cells += 2
-        elif tok in ("i32", "u32", "b", "bool", "f32", "i64", "u64", "s", "str", "string", "ptr"):
-            cells += 1
-        else:
+        slot_info = RUNTIME_SLOT_TYPES.get(tok)
+        if slot_info is None:
             return None
+        cells += slot_info[0]
     return cells
+
+
+def check_runtime_signature_and_arity(
+    *,
+    file_label: str,
+    line: int,
+    col: int,
+    call_kind: str,
+    luau_sig: str,
+    call_args: Optional[list[str]],
+    diagnostics: list[Diagnostic],
+    native_name: Optional[str] = None,
+    norm_hash: Optional[str] = None,
+) -> None:
+    """Validate Luau native signature tokens and Lua argument count against plugin.cpp ABI."""
+    if "->" not in luau_sig:
+        diagnostics.append(
+            Diagnostic(
+                file=file_label,
+                line=line,
+                column=col,
+                severity="error",
+                rule="malformed-native-signature",
+                native=native_name,
+                hash=norm_hash,
+                message=(
+                    f"{call_kind} signature `{luau_sig}` is missing `->` "
+                    "(expected `<args>-><returns>`, e.g. `h,i32->b` or `->`)."
+                ),
+            )
+        )
+        return
+
+    args_part, rets_part = luau_sig.split("->", 1)
+    expected_lua_args = 0
+    sig_valid = True
+    has_vec3_arg = False
+
+    for side_name, side_raw in (("argument", args_part), ("return", rets_part)):
+        trimmed = side_raw.strip(" \t")
+        if not trimmed:
+            continue
+        for raw_tok in trimmed.split(","):
+            tok = raw_tok.strip(" \t")
+            if not tok:
+                sig_valid = False
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="malformed-native-signature",
+                        native=native_name,
+                        hash=norm_hash,
+                        message=(
+                            f"{call_kind} signature `{luau_sig}` contains an empty {side_name} "
+                            "type token."
+                        ),
+                    )
+                )
+                continue
+            slot_info = RUNTIME_SLOT_TYPES.get(tok)
+            if slot_info is None:
+                sig_valid = False
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unsupported-signature-token",
+                        native=native_name,
+                        hash=norm_hash,
+                        message=(
+                            f"{call_kind} signature `{luau_sig}` uses unsupported {side_name} "
+                            f"token `{tok}` (runtime parse_slot_type accepts only: "
+                            "i32, u32, b/bool, f32, i64, u64, h/handle, v3/vec3)."
+                        ),
+                    )
+                )
+                continue
+            if side_name == "argument":
+                expected_lua_args += slot_info[1]
+                if tok in ("v3", "vec3"):
+                    has_vec3_arg = True
+
+    if not sig_valid or call_args is None:
+        return
+    if any(arg.strip() == "..." for arg in call_args):
+        return
+    actual_lua_args = len(call_args)
+    if actual_lua_args != expected_lua_args:
+        vec3_note = " (`v3`/`vec3` consumes 3 Lua args)" if has_vec3_arg else ""
+        diagnostics.append(
+            Diagnostic(
+                file=file_label,
+                line=line,
+                column=col,
+                severity="error",
+                rule="native-call-arity-mismatch",
+                native=native_name,
+                hash=norm_hash,
+                message=(
+                    f"{call_kind} with signature `{luau_sig}` expects {expected_lua_args} Lua "
+                    f"argument(s){vec3_note}, but got {actual_lua_args}."
+                ),
+            )
+        )
 
 
 def _check_u64_sig_mismatch(luau_sig: str, verified_sig: str) -> bool:
@@ -1029,7 +1296,7 @@ def emit_patch_diagnostics(
                         hash=norm_hash,
                         message=(
                             f"PED::ADD_RELATIONSHIP_GROUP ({norm_hash}) takes a 32-bit `u32` JOAAT32 "
-                            "hash (`u32,ptr->b` via `vise.joaat(...)`) as arg0 in GTA VI 1.0.2.1 — "
+                            "hash (`u32,u64->b` via `vise.joaat(...)`) as arg0 in GTA VI 1.0.2.1 — "
                             "NOT a string (`s`/`str`), which truncates the pointer to 32 bits! "
                             f"Script signature `{luau_sig}` passes `{luau_args[0]}`."
                         ),
@@ -1066,10 +1333,10 @@ def emit_patch_diagnostics(
                         )
                     break
 
-    # 3b5. CRITICAL ABI BREAK: WEAPON::SET_AMMO_IN_CLIP takes Guid* (ptr/u64) as arg2, NOT u32/i32!
+    # 3b5. CRITICAL ABI BREAK: WEAPON::SET_AMMO_IN_CLIP takes Guid* (u64) as arg2, NOT u32/i32!
     if luau_sig is not None and hash_key == SET_AMMO_IN_CLIP_HASH:
         luau_args = _parse_luau_sig_args(luau_sig)
-        if luau_args is not None and len(luau_args) >= 2 and luau_args[1] not in ("ptr", "u64"):
+        if luau_args is not None and len(luau_args) >= 2 and luau_args[1] != "u64":
             key = (line, "set-ammo-in-clip-guid-ptr-abi", hash_key)
             if key not in seen_warnings:
                 seen_warnings.add(key)
@@ -1088,7 +1355,7 @@ def emit_patch_diagnostics(
                             f"hash dereferences it as a pointer and crashes!), but script signature "
                             f"`{luau_sig}` passes `{luau_args[1]}`. Use "
                             "WEAPON::_REFILL_AMMO_IN_CURRENT_PED_WEAPON (0x543FAA0BF5D54848) or "
-                            "pass a Guid* (`ptr`/`u64`)."
+                            "pass a Guid* (`u64`)."
                         ),
                     )
                 )
@@ -1478,6 +1745,201 @@ def check_radian_pitfalls(
                 active_rad_vars.pop(var, None)
 
 
+def check_interface_calls(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Validate signature tokens and Lua arity on vise.native.interface_call invocations."""
+    for m in INTERFACE_CALL_RE.finditer(masked_code):
+        open_paren = code.find("(", m.start())
+        if open_paren == -1:
+            continue
+        end_paren = _find_matching_paren(code, open_paren)
+        if end_paren == -1:
+            continue
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        payload = code[m.end() : end_paren].strip()
+        args = _split_top_level_args(payload)
+        if len(args) < 3:
+            continue
+        sig_str = _unquote_luau_string(args[2])
+        if sig_str is None:
+            continue
+        check_runtime_signature_and_arity(
+            file_label=file_label,
+            line=line,
+            col=col,
+            call_kind="vise.native.interface_call",
+            luau_sig=sig_str,
+            call_args=args[3:],
+            diagnostics=diagnostics,
+        )
+
+
+def check_native_in_ui_callbacks(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Flag vise.native.call / vise.native.interface_call inside vise.ui.on_menu / on_hud."""
+    reported: set[tuple[int, int]] = set()
+    named_ui_funcs: dict[str, str] = {}
+
+    for m in UI_CALLBACK_RE.finditer(masked_code):
+        cb_name = f"vise.ui.{m.group('fn')}"
+        open_paren = code.find("(", m.start())
+        if open_paren == -1:
+            continue
+        end_paren = _find_matching_paren(code, open_paren)
+        if end_paren == -1:
+            continue
+        inner_masked = masked_code[open_paren + 1 : end_paren]
+        for nm in NATIVE_CALL_OR_IFACE_RE.finditer(inner_masked):
+            abs_pos = open_paren + 1 + nm.start()
+            line, col = offset_to_line_col(code, abs_pos)
+            if "ignore" in directives.get(line, set()) or (line, col) in reported:
+                continue
+            reported.add((line, col))
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="native-in-ui-callback",
+                    message=(
+                        f"`vise.native.{nm.group('fn')}` cannot be called inside `{cb_name}` "
+                        "(UI render callbacks run off the script tick context and return "
+                        "VISE_ERR_UNAVAILABLE); queue a flag and invoke natives in `vise.on_tick`."
+                    ),
+                )
+            )
+        inner_ident = inner_masked.strip()
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", inner_ident):
+            named_ui_funcs[inner_ident] = cb_name
+
+    if not named_ui_funcs:
+        return
+
+    masked_lines = masked_code.splitlines()
+    for fn_name, cb_name in named_ui_funcs.items():
+        fn_re = re.compile(rf"^(\s*)(?:local\s+)?function\s+{re.escape(fn_name)}\s*\(")
+        in_fn = False
+        fn_indent = 0
+        for idx, mline in enumerate(masked_lines, start=1):
+            if not in_fn:
+                mf = fn_re.match(mline)
+                if mf:
+                    in_fn = True
+                    fn_indent = len(mf.group(1))
+                continue
+            stripped = mline.lstrip()
+            indent = len(mline) - len(stripped)
+            for nm in NATIVE_CALL_OR_IFACE_RE.finditer(mline):
+                col = nm.start() + 1
+                if "ignore" in directives.get(idx, set()) or (idx, col) in reported:
+                    continue
+                reported.add((idx, col))
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=idx,
+                        column=col,
+                        severity="error",
+                        rule="native-in-ui-callback",
+                        message=(
+                            f"`vise.native.{nm.group('fn')}` cannot be called inside `{fn_name}` "
+                            f"registered with `{cb_name}` (UI render callbacks run off the script "
+                            "tick context); queue a flag and invoke natives in `vise.on_tick`."
+                        ),
+                    )
+                )
+            if stripped.startswith("end") and indent <= fn_indent:
+                in_fn = False
+
+
+def check_removed_global_print(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Flag calls to removed global `print(` in VISE Luau scripts."""
+    for m in GLOBAL_PRINT_CALL_RE.finditer(masked_code):
+        prefix = masked_code[max(0, m.start() - 16) : m.start()]
+        if re.search(r"\bfunction\s+$", prefix):
+            continue
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        diagnostics.append(
+            Diagnostic(
+                file=file_label,
+                line=line,
+                column=col,
+                severity="error",
+                rule="removed-global-print",
+                message=(
+                    "Global `print(...)` is removed in the VISE Luau runtime; "
+                    "use `vise.log(...)` instead."
+                ),
+            )
+        )
+
+
+def check_input_keys(
+    file_label: str,
+    code: str,
+    masked_code: str,
+    directives: dict[int, set[str]],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Validate string-literal key names in vise.input.is_down / just_pressed."""
+    valid_names_sorted = sorted(INPUT_NAMED_KEYS)
+    for m in INPUT_KEY_CALL_RE.finditer(masked_code):
+        fn = m.group("fn") or m.group("pfn")
+        open_paren = code.find("(", m.start())
+        if open_paren == -1:
+            continue
+        end_paren = _find_matching_paren(code, open_paren)
+        if end_paren == -1:
+            continue
+        line, col = offset_to_line_col(code, m.start())
+        if "ignore" in directives.get(line, set()):
+            continue
+        payload = code[m.end() : end_paren].strip()
+        args = _split_top_level_args(payload)
+        if not args:
+            continue
+        key_val = _unquote_luau_string(args[0])
+        if key_val is None:
+            continue
+        if not is_valid_input_key(key_val):
+            close = difflib.get_close_matches(key_val.upper(), valid_names_sorted, n=2, cutoff=0.6)
+            hint = f" Did you mean {', '.join(close)}?" if close else ""
+            diagnostics.append(
+                Diagnostic(
+                    file=file_label,
+                    line=line,
+                    column=col,
+                    severity="error",
+                    rule="invalid-input-key",
+                    message=(
+                        f"Unknown input key `{key_val}` in `vise.input.{fn}(...)` "
+                        f"(not accepted by resolve_virtual_key in input_keys.cpp).{hint}"
+                    ),
+                )
+            )
+
+
 def _make_removed_legacy_diagnostic(
     *,
     file_label: str,
@@ -1507,9 +1969,12 @@ def validate_source(
     source: str,
     file_label: str,
     catalog: Catalog,
+    *,
+    source_bytes: Optional[int] = None,
 ) -> tuple[list[Diagnostic], int, int]:
     """Validate Luau source text and return (diagnostics, hashes_checked, names_checked)."""
     code, directives = strip_luau_comments(source)
+    masked_code = mask_luau_strings(code)
     code_lines = code.splitlines()
     model_table_lines = find_model_hash_table_lines(code_lines)
     call_arg_spans = find_native_call_arg_hex_spans(code)
@@ -1520,6 +1985,22 @@ def validate_source(
     hashes_checked = 0
     names_checked = 0
 
+    byte_len = source_bytes if source_bytes is not None else len(source.encode("utf-8"))
+    if byte_len > MAX_WATCHER_SOURCE_BYTES:
+        diagnostics.append(
+            Diagnostic(
+                file=file_label,
+                line=1,
+                column=1,
+                severity="error",
+                rule="source-over-watcher-limit",
+                message=(
+                    f"Source file is {byte_len} bytes, exceeding the "
+                    f"{MAX_WATCHER_SOURCE_BYTES}-byte Luau watcher limit."
+                ),
+            )
+        )
+
     # Pass 1: Direct vise.native.call / vise.native.resolve invocations (gives signature context).
     for m in NATIVE_CALL_RE.finditer(code):
         target_raw = m.group("target")
@@ -1529,9 +2010,22 @@ def validate_source(
         if "ignore" in line_dirs:
             continue
 
+        fn = m.group("fn") or m.group("pfn")
         sig_raw = m.group("sig")
         luau_sig = sig_raw[1:-1] if sig_raw and len(sig_raw) >= 2 else None
         call_args = _extract_call_args(code, m)
+
+        if fn == "call" and luau_sig is not None:
+            sig_line, sig_col = offset_to_line_col(code, m.start("sig"))
+            check_runtime_signature_and_arity(
+                file_label=file_label,
+                line=sig_line,
+                col=sig_col,
+                call_kind="vise.native.call",
+                luau_sig=luau_sig,
+                call_args=call_args,
+                diagnostics=diagnostics,
+            )
 
         unquoted = (
             target_raw[1:-1]
@@ -1766,6 +2260,18 @@ def validate_source(
     # Pass 4: Radian-vs-degree pitfall analysis.
     check_radian_pitfalls(file_label, code_lines, directives, diagnostics)
 
+    # Pass 5: Runtime signature & arity checks on vise.native.interface_call.
+    check_interface_calls(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 6: UI-thread safety (no vise.native.call / interface_call in on_menu / on_hud).
+    check_native_in_ui_callbacks(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 7: Removed global print(...) check.
+    check_removed_global_print(file_label, code, masked_code, directives, diagnostics)
+
+    # Pass 8: Input key validation for vise.input.is_down / just_pressed.
+    check_input_keys(file_label, code, masked_code, directives, diagnostics)
+
     diagnostics.sort(key=lambda d: (d.line, d.column, d.severity, d.rule))
     return diagnostics, hashes_checked, names_checked
 
@@ -1865,8 +2371,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     for file_path in files:
         label = format_display_path(file_path)
         scanned_files.append(label)
-        source = file_path.read_text(encoding="utf-8", errors="replace")
-        file_diags, h_count, n_count = validate_source(source, label, catalog)
+        raw_bytes = file_path.read_bytes()
+        source = raw_bytes.decode("utf-8", errors="replace")
+        file_diags, h_count, n_count = validate_source(
+            source, label, catalog, source_bytes=len(raw_bytes)
+        )
         all_diagnostics.extend(file_diags)
         total_hashes += h_count
         total_names += n_count
