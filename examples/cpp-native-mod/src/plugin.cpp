@@ -172,17 +172,15 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     }
 
-    vise_handle_t handle{};
-    if (const auto status = api.register_tick(&on_tick, nullptr, &handle); status != VISE_OK)
-        return status;
-
+    g_state = ModState{};
     g_state.host = api;
+
+    vise_handle_t handle{};
+    if (const auto status = api.register_tick(&on_tick, nullptr, &handle); status != VISE_OK) {
+        g_state = ModState{};
+        return status;
+    }
     g_state.tick_handle = handle;
-    g_state.logged_initial_status = false;
-    g_state.godmode_enabled = false;
-    g_state.f4_was_down = false;
-    g_state.f8_was_down = false;
-    g_state.f9_was_down = false;
 
     std::array<char, 160> init_msg{};
     const int written = std::snprintf(
@@ -204,10 +202,20 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     if (!g_state.host || g_state.host.get() != host)
         return;
 
-    if (vise_handle_valid(g_state.tick_handle) &&
-        g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK) {
-        g_state.host.log(VISE_LOG_INFO, "cpp-native-mod: shutdown complete");
+    const bool tick_unregistered =
+        vise_handle_valid(g_state.tick_handle) &&
+        g_state.host.unregister_tick(g_state.tick_handle) == VISE_OK;
+
+    if (g_state.godmode_enabled) {
+        const vise::game::NativeInvoker inv(g_state.host);
+        if (inv.ready()) {
+            const auto player = vise::game::Player::local(inv);
+            (void)player.set_invincible(false);
+        }
     }
+
+    if (tick_unregistered)
+        g_state.host.log(VISE_LOG_INFO, "cpp-native-mod: shutdown complete");
 
     g_state = ModState{};
 }

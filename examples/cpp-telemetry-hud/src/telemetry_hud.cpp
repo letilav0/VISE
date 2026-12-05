@@ -62,11 +62,11 @@ vise::telemetry::TelemetrySnapshot sample_live_telemetry(const vise::game::Nativ
 
     const auto veh = player.current_vehicle(false);
     const bool in_vehicle = veh.valid() && veh.exists();
-    const vise::game::Entity active_entity = in_vehicle ? static_cast<vise::game::Entity>(veh) : ped;
+    const vise::game::Entity active_entity =
+        in_vehicle ? static_cast<vise::game::Entity>(veh) : static_cast<vise::game::Entity>(ped);
 
     const vise::Vec3 pos = ped.coords(true);
-    const vise::Vec3 vel =
-        inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_VELOCITY, active_entity.handle());
+    const vise::Vec3 vel = active_entity.get_velocity();
 
     /* GTA VI 1.0.2.1 ENTITY::GET_ENTITY_HEADING (0x91D0AAF83DCF226A) returns radians. */
     const float heading_rad = active_entity.heading_rad();
@@ -191,20 +191,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return status;
     }
 
-    vise_handle_t tick_handle{};
-    if (const auto status = api.register_tick(&on_tick, nullptr, &tick_handle); status != VISE_OK)
-        return status;
-
-    vise_handle_t ui_handle{};
-    bool ui_registered = false;
-    if (api.has_capability("overlay")) {
-        if (api.register_ui("Telemetry HUD", &on_ui, nullptr, &ui_handle) == VISE_OK)
-            ui_registered = true;
-    }
-
     g_state.host = api;
-    g_state.tick_handle = tick_handle;
-    g_state.ui_handle = ui_handle;
+    g_state.tick_handle = {};
+    g_state.ui_handle = {};
     g_state.logged_offline_notice = false;
     g_state.logged_first_sample = false;
     g_state.elapsed_since_log = 0.0;
@@ -216,6 +205,22 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         g_state.cached_hud_text.clear();
         g_state.ui_frames = 0u;
         g_state.logged_first_ui_frame = false;
+    }
+
+    vise_handle_t tick_handle{};
+    if (const auto status = api.register_tick(&on_tick, nullptr, &tick_handle); status != VISE_OK) {
+        g_state.host = vise::Host{nullptr};
+        return status;
+    }
+    g_state.tick_handle = tick_handle;
+
+    vise_handle_t ui_handle{};
+    bool ui_registered = false;
+    if (api.has_capability("overlay")) {
+        if (api.register_ui("Telemetry HUD", &on_ui, nullptr, &ui_handle) == VISE_OK) {
+            g_state.ui_handle = ui_handle;
+            ui_registered = true;
+        }
     }
 
     std::array<char, 192> init_msg{};

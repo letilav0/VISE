@@ -31,10 +31,16 @@ endif()
 add_library(cpp_native_mod MODULE src/plugin.cpp)
 target_link_libraries(cpp_native_mod PRIVATE vise::sdk_cpp)
 target_compile_features(cpp_native_mod PRIVATE cxx_std_20)
+if(WIN32)
+    set(_plugin_suffix ".asi")
+else()
+    set(_plugin_suffix ".so")
+endif()
+
 set_target_properties(cpp_native_mod PROPERTIES
     CXX_EXTENSIONS OFF
     PREFIX ""
-    SUFFIX ".asi"
+    SUFFIX "${_plugin_suffix}"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/modules"
 )
