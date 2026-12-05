@@ -52,6 +52,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 VALID_LOG_LEVELS = frozenset({"trace", "debug", "info", "warn", "error"})
 LUAU_MAX_SCRIPT_COUNT = 8
 LUAU_MAX_SCRIPT_BYTES = 64 * 1024
+LUAU_MAX_DIRECTORY_ENTRIES = 64
 MAX_CONFIG_BYTES = 256 * 1024
 
 WINDOWS_RESERVED_NAMES = frozenset(
@@ -1137,9 +1138,13 @@ def cmd_install(args: argparse.Namespace) -> int:
             if not binfo.valid:
                 raise CliError(f"Bundle binary '{rel}' failed ELF64 validation: {binfo.error}")
 
-    # Prepare vise.ini with safe enable_overlay=false default
+    # Prepare vise.ini with safe enable_overlay=false default (case-insensitive)
     ini_dest = target_dir / "vise.ini"
-    bundle_ini_bytes = selected.pop("vise.ini", None)
+    bundle_ini_bytes: Optional[bytes] = None
+    for ini_key in [k for k in list(selected) if k.lower() == "vise.ini"]:
+        raw_ini = selected.pop(ini_key)
+        if ini_key == "vise.ini" or bundle_ini_bytes is None:
+            bundle_ini_bytes = raw_ini
     safe_ini_bytes = enforce_safe_default_vise_ini(bundle_ini_bytes)
 
     actions: List[Dict[str, str]] = []
@@ -1683,6 +1688,92 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             f"No active Luau scripts ({len(disabled_scripts)} disabled)",
         )
 
+    if scripts_dir.is_dir():
+        try:
+            direct_script_entries = sum(1 for _ in scripts_dir.iterdir())
+        except OSError:
+            direct_script_entries = 0
+        if direct_script_entries > LUAU_MAX_DIRECTORY_ENTRIES:
+            add_check(
+                "scripts.directory_limit",
+                "warn",
+                (
+                    f"scripts/ contains {direct_script_entries} direct entries, exceeding "
+                    f"DirectoryWatch's directory_limit of {LUAU_MAX_DIRECTORY_ENTRIES}"
+                ),
+                "Remove or move excess files/subdirectories out of scripts/ so DirectoryWatch can monitor all scripts.",
+            )
+
+    # 5b. Install manifest SHA-256 verification (when present)
+    manifest_path = target_dir / MANIFEST_FILE_NAME
+    manifest_info: Dict[str, Any] = {
+        "present": manifest_path.is_file(),
+        "checked": 0,
+        "modified": [],
+        "missing": [],
+    }
+    if manifest_path.is_file():
+        try:
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest_data, dict) or not isinstance(manifest_data.get("files"), list):
+                raise ValueError("missing 'files' list")
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            manifest_info["error"] = str(exc)
+            add_check(
+                "manifest.integrity",
+                "warn",
+                f"{MANIFEST_FILE_NAME} is unreadable or malformed: {exc}",
+                "Re-run 'vise-manage install' to regenerate the install manifest.",
+            )
+        else:
+            missing_files: List[str] = []
+            modified_files: List[str] = []
+            checked_files = 0
+            for entry in manifest_data["files"]:
+                if not isinstance(entry, dict):
+                    continue
+                rel = entry.get("path")
+                expected_sha = entry.get("sha256")
+                if not isinstance(rel, str) or not isinstance(expected_sha, str):
+                    continue
+                norm_rel = normalize_archive_relpath(rel)
+                if not norm_rel:
+                    modified_files.append(rel)
+                    continue
+                checked_files += 1
+                try:
+                    file_path = ensure_within_dir(target_dir, target_dir / norm_rel)
+                except CliError:
+                    modified_files.append(rel)
+                    continue
+                if not file_path.is_file():
+                    missing_files.append(norm_rel)
+                elif sha256_file(file_path).lower() != expected_sha.lower():
+                    modified_files.append(norm_rel)
+            manifest_info["checked"] = checked_files
+            manifest_info["missing"] = missing_files
+            manifest_info["modified"] = modified_files
+            if missing_files:
+                add_check(
+                    "manifest.missing",
+                    "warn",
+                    f"Install manifest reports {len(missing_files)} missing file(s): {', '.join(missing_files)}",
+                    "Re-run 'vise-manage install' to restore missing files.",
+                )
+            if modified_files:
+                add_check(
+                    "manifest.modified",
+                    "warn",
+                    f"Install manifest reports {len(modified_files)} modified file(s): {', '.join(modified_files)}",
+                    "Verify intentional edits or re-run 'vise-manage install' to restore original files.",
+                )
+            if not missing_files and not modified_files:
+                add_check(
+                    "manifest.integrity",
+                    "ok",
+                    f"Install manifest verified ({checked_files} file(s) match SHA-256)",
+                )
+
     # 6. vise.log analysis
     log_info = parse_vise_log(target_dir / "vise.log")
     if not log_info["exists"]:
@@ -1772,6 +1863,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         },
         "plugins": plugins,
         "scripts": scripts,
+        "manifest": manifest_info,
         "log": log_info,
         "checks": checks,
     }
@@ -1872,7 +1964,19 @@ def _toggle_item(
     force: bool = False,
 ) -> Dict[str, str]:
     safe_name = validate_single_filename(raw_name, kind)
-    src_file = _find_item_in_dir(src_dir, safe_name, extensions, kind)
+    try:
+        src_file = _find_item_in_dir(src_dir, safe_name, extensions, kind)
+    except CliError as src_err:
+        if not str(src_err).startswith("Ambiguous ") and dst_dir.is_dir():
+            try:
+                existing_dst = _find_item_in_dir(dst_dir, safe_name, extensions, kind)
+            except CliError:
+                existing_dst = None
+            if existing_dst is not None:
+                raise CliError(
+                    f"{kind.capitalize()} '{existing_dst.name}' is already {action_label} ('{existing_dst}')."
+                ) from None
+        raise src_err
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_file = ensure_within_dir(dst_dir, dst_dir / src_file.name)
 
@@ -2010,7 +2114,7 @@ def cmd_scripts(args: argparse.Namespace) -> int:
 # Offline Terminal Lookup (1.0.2.1 Binary-Verified Datasets)
 # ---------------------------------------------------------------------------
 
-LOOKUP_KINDS = ("all", "native", "vehicle", "weapon", "explosion", "radio", "mod")
+LOOKUP_KINDS = ("all", "native", "vehicle", "weapon", "explosion", "radio", "mod", "protagonist", "landmark")
 
 _LOOKUP_KIND_ORDER: Dict[str, int] = {
     "native": 0,
@@ -2380,7 +2484,7 @@ def perform_lookup(
                 )
 
     # 2. Vehicles & Landmarks: docs/re-deep/scarlett-1.0.2.1-assets.json
-    if kind in ("all", "vehicle"):
+    if kind in ("all", "vehicle", "landmark"):
         assets_data = _load_json_optional(
             root / "docs" / "re-deep" / "scarlett-1.0.2.1-assets.json",
             "docs/re-deep/scarlett-1.0.2.1-assets.json",
@@ -2388,7 +2492,7 @@ def perform_lookup(
             datasets_missing,
         )
         if assets_data:
-            veh_sec = assets_data.get("vehicles") or {}
+            veh_sec = (assets_data.get("vehicles") or {}) if kind in ("all", "vehicle") else {}
             for v in veh_sec.get("catalog", []):
                 model = str(v.get("model", "")).strip()
                 mm3 = str(v.get("mm3_lo64", "")).strip()
@@ -2454,8 +2558,8 @@ def perform_lookup(
                         },
                     )
 
-            # Landmarks included in broad (`all`) queries
-            if kind == "all":
+            # Landmarks included in `all` and `landmark` queries
+            if kind in ("all", "landmark"):
                 coords_sec = assets_data.get("leonida_map_coordinates") or {}
                 for lm in coords_sec.get("binary_verified_coordinates", []):
                     lm_id = str(lm.get("id", "")).strip()
@@ -2708,7 +2812,7 @@ def perform_lookup(
 
     # 4. Vehicle Mod Slots/Parts & Protagonist PersChar Hashes:
     #    docs/re-deep/player-swap-and-mods-1.0.2.1.json
-    if kind in ("all", "mod"):
+    if kind in ("all", "mod", "protagonist"):
         pm_data = _load_json_optional(
             root / "docs" / "re-deep" / "player-swap-and-mods-1.0.2.1.json",
             "docs/re-deep/player-swap-and-mods-1.0.2.1.json",
@@ -2716,7 +2820,7 @@ def perform_lookup(
             datasets_missing,
         )
         if pm_data:
-            vm_sec = pm_data.get("vehicle_mod_system") or {}
+            vm_sec = (pm_data.get("vehicle_mod_system") or {}) if kind in ("all", "mod") else {}
             for slot in vm_sec.get("binary_verified_mod_slots_and_categories", []):
                 sname = str(slot.get("name", "")).strip()
                 shash = str(slot.get("hash", "")).strip()
@@ -3167,7 +3271,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         return int(args.func(args))
     except CliError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        if getattr(args, "json", False):
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
         return 2
 
 

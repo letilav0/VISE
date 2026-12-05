@@ -900,5 +900,171 @@ class ViseManageTests(unittest.TestCase):
                 self.assertIn(helper, cpp_text)
 
 
+    def test_install_case_insensitive_vise_ini_cannot_bypass_safety_or_preserve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundle_zip = root / "upper_ini.zip"
+            prefix = "VISE-Runner-Bundle-0.1.0-windows-x64/"
+            with zipfile.ZipFile(bundle_zip, "w") as zf:
+                zf.writestr(prefix + "xinput1_4.dll", build_minimal_pe64(["XInputGetState"]))
+                zf.writestr(prefix + "vise_core.dll", build_minimal_pe64(["vise_core_bootstrap"]))
+                zf.writestr(prefix + "profiles/1.0.2.1.json", sample_profile_bytes())
+                zf.writestr(prefix + "profiles/natives.1.0.2.1.json", sample_natives_bytes())
+                zf.writestr(prefix + "VISE.ini", b"[vise]\ntick_hz = 60\nenable_overlay = true\n")
+
+            target = root / "runner"
+            res = run_cli(
+                "install", "--target", str(target), "--bundle", str(bundle_zip), "--platform", "windows"
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue((target / "vise.ini").is_file())
+            self.assertNotIn("VISE.ini", {p.name for p in target.iterdir()})
+            ini_text = (target / "vise.ini").read_text(encoding="utf-8")
+            self.assertIn("enable_overlay = false", ini_text)
+            self.assertNotIn("enable_overlay = true", ini_text)
+
+            # Customize vise.ini and re-install without --force-config -> preserved
+            custom_ini = "[vise]\ntick_hz = 120\nenable_overlay = false\n"
+            (target / "vise.ini").write_text(custom_ini, encoding="utf-8")
+            res2 = run_cli(
+                "install", "--target", str(target), "--bundle", str(bundle_zip), "--platform", "windows"
+            )
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertEqual((target / "vise.ini").read_text(encoding="utf-8"), custom_ini)
+            self.assertNotIn("VISE.ini", {p.name for p in target.iterdir()})
+
+            # Re-install with --force-config -> overwritten with safe default
+            res3 = run_cli(
+                "install",
+                "--target",
+                str(target),
+                "--bundle",
+                str(bundle_zip),
+                "--platform",
+                "windows",
+                "--force-config",
+            )
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            forced_ini = (target / "vise.ini").read_text(encoding="utf-8")
+            self.assertIn("tick_hz = 60", forced_ini)
+            self.assertIn("enable_overlay = false", forced_ini)
+
+    def test_lookup_protagonist_and_landmark_kinds(self) -> None:
+        res_prot = run_cli("lookup", "jason", "--kind", "protagonist", "--json")
+        self.assertEqual(res_prot.returncode, 0, res_prot.stderr)
+        data_prot = json.loads(res_prot.stdout)
+        self.assertEqual(data_prot["kind"], "protagonist")
+        self.assertGreaterEqual(data_prot["returned"], 1)
+        self.assertTrue(all(r["kind"] == "protagonist" for r in data_prot["results"]))
+        jason = next(r for r in data_prot["results"] if r["name"] == "player_jason")
+        self.assertEqual(jason["perschar_hash"], "0x072B3FF4")
+
+        res_lm = run_cli("lookup", "leonida", "--kind", "landmark", "--json")
+        self.assertEqual(res_lm.returncode, 0, res_lm.stderr)
+        data_lm = json.loads(res_lm.stdout)
+        self.assertEqual(data_lm["kind"], "landmark")
+        self.assertGreaterEqual(data_lm["returned"], 1)
+        self.assertTrue(all(r["kind"] == "landmark" for r in data_lm["results"]))
+
+    def test_json_cli_error_outputs_json_and_exits_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "does_not_exist"
+            res = run_cli("doctor", "--target", str(missing_dir), "--json")
+            self.assertEqual(res.returncode, 2)
+            self.assertEqual(res.stderr, "")
+            payload = json.loads(res.stdout)
+            self.assertEqual(set(payload.keys()), {"error"})
+            self.assertIn("does not exist", payload["error"])
+
+            res_lookup = run_cli("lookup", "   ", "--json")
+            self.assertEqual(res_lookup.returncode, 2)
+            self.assertEqual(res_lookup.stderr, "")
+            lookup_err = json.loads(res_lookup.stdout)
+            self.assertIn("empty", lookup_err["error"].lower())
+
+            res_plain = run_cli("doctor", "--target", str(missing_dir))
+            self.assertEqual(res_plain.returncode, 2)
+            self.assertIn("Error:", res_plain.stderr)
+
+    def test_doctor_manifest_sha256_and_scripts_directory_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # Clean install: manifest matches all files
+            res_ok = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            rep_ok = json.loads(res_ok.stdout)
+            self.assertTrue(rep_ok["manifest"]["present"])
+            self.assertGreater(rep_ok["manifest"]["checked"], 0)
+            self.assertEqual(rep_ok["manifest"]["modified"], [])
+            self.assertEqual(rep_ok["manifest"]["missing"], [])
+            self.assertTrue(
+                any(c["id"] == "manifest.integrity" and c["status"] == "ok" for c in rep_ok["checks"])
+            )
+
+            # Modify one installed file, delete another, and exceed 64 entries in scripts/
+            (target / "scripts" / "vise_trainer.luau").write_text("-- modified\n", encoding="utf-8")
+            (target / "plugins" / "vise-menu.asi").unlink()
+            for idx in range(65):
+                (target / "scripts" / f"extra_{idx:02d}.txt").write_text("x", encoding="utf-8")
+
+            res_warn = run_cli("doctor", "--target", str(target), "--json")
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            rep_warn = json.loads(res_warn.stdout)
+            self.assertIn("scripts/vise_trainer.luau", rep_warn["manifest"]["modified"])
+            self.assertIn("plugins/vise-menu.asi", rep_warn["manifest"]["missing"])
+            checks_by_id = {c["id"]: c for c in rep_warn["checks"]}
+            self.assertEqual(checks_by_id["manifest.modified"]["status"], "warn")
+            self.assertEqual(checks_by_id["manifest.missing"]["status"], "warn")
+            self.assertEqual(checks_by_id["scripts.directory_limit"]["status"], "warn")
+            self.assertIn("64", checks_by_id["scripts.directory_limit"]["message"])
+
+    def test_toggle_item_already_enabled_and_already_disabled_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win_zip = root / "win.zip"
+            self._create_windows_bundle_zip(win_zip)
+            target = root / "runner"
+            self.assertEqual(
+                run_cli("install", "--target", str(target), "--bundle", str(win_zip)).returncode,
+                0,
+            )
+
+            # Enabling an already-enabled plugin reports already enabled
+            res_pen = run_cli("plugins", "enable", "vise-menu", "--target", str(target))
+            self.assertEqual(res_pen.returncode, 2)
+            self.assertIn("already enabled", res_pen.stderr.lower())
+
+            res_pen_json = run_cli("plugins", "enable", "vise-menu", "--target", str(target), "--json")
+            self.assertEqual(res_pen_json.returncode, 2)
+            self.assertIn("already enabled", json.loads(res_pen_json.stdout)["error"].lower())
+
+            # Disabling twice reports already disabled on the second call
+            self.assertEqual(
+                run_cli("plugins", "disable", "vise-menu", "--target", str(target)).returncode, 0
+            )
+            res_pdis2 = run_cli("plugins", "disable", "vise-menu", "--target", str(target))
+            self.assertEqual(res_pdis2.returncode, 2)
+            self.assertIn("already disabled", res_pdis2.stderr.lower())
+
+            # Same for scripts
+            res_sen = run_cli("scripts", "enable", "vise_trainer", "--target", str(target))
+            self.assertEqual(res_sen.returncode, 2)
+            self.assertIn("already enabled", res_sen.stderr.lower())
+
+            self.assertEqual(
+                run_cli("scripts", "disable", "vise_trainer", "--target", str(target)).returncode, 0
+            )
+            res_sdis2 = run_cli("scripts", "disable", "vise_trainer", "--target", str(target))
+            self.assertEqual(res_sdis2.returncode, 2)
+            self.assertIn("already disabled", res_sdis2.stderr.lower())
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
