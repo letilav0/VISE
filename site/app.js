@@ -678,14 +678,23 @@
     return score - Math.min(30, hLen - nLen);
   }
 
-  function scoreNative(item, qLower, qCompactHex) {
+  function normalizeHashKey(rawHash) {
+    if (!rawHash) return "";
+    const trimmed = String(rawHash).trim().toLowerCase();
+    if (!trimmed) return "";
+    return trimmed.startsWith("0x") ? trimmed : "0x" + trimmed;
+  }
+
+  function scoreNative(item, qLower, qCompactHex, hasHexPrefix) {
     if (!qLower) return 1;
 
     if (qCompactHex) {
       if (item.hashLower === qLower || item.hashBare === qCompactHex) return 10000;
       if (item.rvaLower === qLower || item.rvaBare === qCompactHex) return 9500;
-      if (item.hashBare.includes(qCompactHex)) return 7500;
-      if (item.rvaBare.includes(qCompactHex)) return 7000;
+      if (hasHexPrefix) {
+        if (item.hashBare.includes(qCompactHex)) return 7500;
+        if (item.rvaBare.includes(qCompactHex)) return 7000;
+      }
     }
 
     if (item.symLower === qLower || item.fullLower === qLower) return 9000;
@@ -712,6 +721,11 @@
 
     const fullIdx = item.fullLower.indexOf(qLower);
     if (fullIdx !== -1) return 4500 - fullIdx * 6;
+
+    if (qCompactHex && !hasHexPrefix) {
+      if (item.hashBare.includes(qCompactHex)) return 4000;
+      if (item.rvaBare.includes(qCompactHex)) return 3800;
+    }
 
     if (item.discBlob && item.discBlob.includes(qLower)) return 3100;
     if (item.deepBlob && item.deepBlob.includes(qLower)) return 2900;
@@ -975,8 +989,9 @@
 
     const rawQ = state.query.trim();
     const qLower = rawQ.toLowerCase();
-    const isHexLike = /^(?:0x)?[0-9a-f]{3,16}$/i.test(rawQ);
-    const qCompactHex = isHexLike ? qLower.replace(/^0x/, "") : "";
+    const hasHexPrefix = /^0x[0-9a-f]{2,16}$/i.test(rawQ);
+    const isBareHex = !hasHexPrefix && /^[0-9a-f]{3,16}$/i.test(rawQ) && (/[0-9]/.test(rawQ) || rawQ.length >= 8);
+    const qCompactHex = (hasHexPrefix || isBareHex) ? qLower.replace(/^0x/, "") : "";
 
     const matched = [];
     for (let i = 0; i < state.natives.length; i++) {
@@ -984,7 +999,7 @@
       if (state.selectedNs !== "ALL" && it.ns !== state.selectedNs) continue;
       if (!matchesFilter(it, state.filter)) continue;
 
-      const score = scoreNative(it, qLower, qCompactHex);
+      const score = scoreNative(it, qLower, qCompactHex, hasHexPrefix);
       if (score < 0) continue;
       matched.push({ item: it, score: score });
     }
@@ -1449,8 +1464,10 @@
     state.selectedNs = item.ns;
     state.filter = "all";
     state.query = item.sym;
+    state.sort = "relevance";
     state.expandedHash = item.h;
     if (els.nativeSearch) els.nativeSearch.value = item.sym;
+    if (els.sortSelect) els.sortSelect.value = "relevance";
     document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
       p.classList.toggle("active", p.getAttribute("data-filter") === "all");
     });
@@ -1517,6 +1534,7 @@
     if (state.selectedNs !== "ALL") params.set("ns", state.selectedNs);
     if (state.filter !== "all") params.set("filter", state.filter);
     if (state.query.trim()) params.set("q", state.query.trim());
+    if (state.sort !== "relevance") params.set("sort", state.sort);
     const qs = params.toString();
     url.hash = qs ? "natives?" + qs : "natives";
     return url.toString();
@@ -1527,8 +1545,13 @@
     if (!rawHash) return;
 
     if (rawHash.startsWith("native=")) {
-      const targetHash = decodeURIComponent(rawHash.slice("native=".length)).toUpperCase();
-      const item = state.byHash.get(targetHash);
+      let decoded = "";
+      try {
+        decoded = decodeURIComponent(rawHash.slice("native=".length));
+      } catch (_err) {
+        return;
+      }
+      const item = state.byHash.get(normalizeHashKey(decoded));
       if (item) {
         jumpToNative(item);
         const section = document.getElementById("natives");
@@ -1537,24 +1560,28 @@
       return;
     }
 
-    if (rawHash.startsWith("natives?")) {
-      const params = new URLSearchParams(rawHash.slice("natives?".length));
+    if (rawHash === "natives" || rawHash.startsWith("natives?")) {
+      const params = new URLSearchParams(rawHash.startsWith("natives?") ? rawHash.slice("natives?".length) : "");
       const ns = params.get("ns");
       const filter = params.get("filter");
       const q = params.get("q");
-      if (ns && state.namespaces.some(function (n) { return n.n === ns; })) {
-        state.selectedNs = ns;
-      }
-      if (filter && ["all", "discovered", "named", "community", "unnamed", "abi", "noop", "hazard", "deep_re", "alias"].includes(filter)) {
-        state.filter = filter;
-        document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
-          p.classList.toggle("active", p.getAttribute("data-filter") === filter);
-        });
-      }
-      if (q) {
-        state.query = q;
-        if (els.nativeSearch) els.nativeSearch.value = q;
-      }
+      const sort = params.get("sort");
+
+      state.selectedNs = (ns && state.namespaces.some(function (n) { return n.n === ns; })) ? ns : "ALL";
+      state.filter = (filter && ["all", "discovered", "named", "community", "unnamed", "abi", "noop", "hazard", "deep_re", "alias"].includes(filter))
+        ? filter
+        : "all";
+      state.query = q || "";
+      state.sort = (sort && ["relevance", "discovered", "rva", "severity", "hash"].includes(sort))
+        ? sort
+        : "relevance";
+
+      document.querySelectorAll("#filter-pills .filter-pill").forEach(function (p) {
+        p.classList.toggle("active", p.getAttribute("data-filter") === state.filter);
+      });
+      if (els.nativeSearch) els.nativeSearch.value = state.query;
+      if (els.sortSelect) els.sortSelect.value = state.sort;
+
       renderNamespaceSidebar();
       updatePillCounts();
       applyFiltersAndRender(true);
@@ -2784,7 +2811,7 @@
           ev.stopPropagation();
           const kind = copySnipBtn.getAttribute("data-copy-snippet");
           const h = copySnipBtn.getAttribute("data-native-hash");
-          const item = state.byHash.get(h);
+          const item = state.byHash.get(normalizeHashKey(h));
           if (item) {
             const text = kind === "cpp" ? buildCppSnippet(item) : buildLuauSnippet(item);
             copyText(text, kind === "cpp" ? "C++20 snippet" : "Luau snippet");
@@ -2982,7 +3009,7 @@
         };
 
         hydrated[i] = item;
-        state.byHash.set(h, item);
+        state.byHash.set(normalizeHashKey(h), item);
         state.byFullName.set(fullName, item);
       }
 
@@ -4299,7 +4326,7 @@
           ev.stopPropagation();
           const h = jumpBtn.getAttribute("data-jump-native-hash");
           const nm = jumpBtn.getAttribute("data-jump-native-name");
-          const target = (h && state.byHash.get(h)) || (nm && state.byFullName.get(nm));
+          const target = (h && state.byHash.get(normalizeHashKey(h))) || (nm && state.byFullName.get(nm));
           if (target) {
             jumpToNative(target);
           } else if (h) {
