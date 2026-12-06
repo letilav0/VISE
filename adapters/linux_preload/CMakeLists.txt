@@ -68,4 +68,23 @@ if(VISE_BUILD_HOSTS OR BUILD_TESTING)
 
     add_test(NAME vise.adapter.linux_portability COMMAND vise_linux_portability_tests)
     set_tests_properties(vise.adapter.linux_portability PROPERTIES TIMEOUT 15)
+
+    if(UNIX AND NOT APPLE)
+        add_executable(vise_linux_core_boot_test
+            tests/linux_core_boot_test.cpp
+        )
+        add_dependencies(vise_linux_core_boot_test vise_linux_core_preload)
+        target_link_libraries(vise_linux_core_boot_test PRIVATE
+            vise::offline_core
+            ${CMAKE_DL_LIBS}
+        )
+        target_compile_features(vise_linux_core_boot_test PRIVATE cxx_std_20)
+        target_compile_options(vise_linux_core_boot_test PRIVATE -Wall -Wextra -Wpedantic)
+
+        add_test(NAME vise.adapter.linux_core_boot
+            COMMAND vise_linux_core_boot_test "$<TARGET_FILE:vise_linux_core_preload>")
+        set_tests_properties(vise.adapter.linux_core_boot PROPERTIES
+            ENVIRONMENT "VISE_LINUX_DISABLE=1"
+            TIMEOUT 15)
+    endif()
 endif()

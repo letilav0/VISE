@@ -54,6 +54,12 @@ typedef struct vise_core_status_info {
  * started or already running, 0 on error. */
 VISE_CORE_API int VISE_CALL vise_core_bootstrap(const wchar_t* root_dir);
 
+/* UTF-8 variant of vise_core_bootstrap(). Starts the core runtime
+ * asynchronously using a UTF-8 root_dir path (or the core module directory
+ * when root_dir is NULL or empty). Idempotent; returns 1 when started or
+ * already running, 0 on error. */
+VISE_CORE_API int VISE_CALL vise_core_bootstrap_utf8(const char* root_dir);
+
 /* Signals shutdown, waits for the worker thread to unload plugins and exit,
  * resets state to VISE_CORE_STOPPED, and closes the runtime log file.
  * Safe to call multiple times; must be called outside the OS loader lock. */

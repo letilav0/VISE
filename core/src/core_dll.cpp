@@ -1429,6 +1429,18 @@ VISE_CORE_API int VISE_CALL vise_core_bootstrap(const wchar_t* root_dir)
     }
 }
 
+VISE_CORE_API int VISE_CALL vise_core_bootstrap_utf8(const char* root_dir)
+{
+    try {
+        if (!root_dir || root_dir[0] == '\0')
+            return runtime().bootstrap(nullptr);
+        const std::wstring wide_root = utf8_to_path(root_dir).wstring();
+        return runtime().bootstrap(wide_root.c_str());
+    } catch (...) {
+        return 0;
+    }
+}
+
 VISE_CORE_API void VISE_CALL vise_core_shutdown(void)
 {
     try {
