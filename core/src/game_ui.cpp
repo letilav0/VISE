@@ -163,6 +163,10 @@ constexpr uint32_t txd_loaded_rva = 0x04E51F40u;           // (streaming index) 
 constexpr uint32_t text_hash_base = 0x4C415250u;
 constexpr uint32_t text_hash_first = text_hash_base + 1u;
 constexpr std::size_t text_hook_max_entries = 256u;
+// Mods' free-text labels: a range ("LABL") and a pool of their own, so labels
+// cannot use up the bridge's words.
+constexpr uint32_t label_hash_first = 0x4C41424Cu + 1u;
+constexpr std::size_t label_max_entries = 1024u;
 constexpr std::size_t page_body_max = 4096u;
 constexpr uint64_t text_any_table = 0xFFFFFFFEA5B67FD4ull;
 constexpr uint32_t text_fixed_settings_hash = 0x4D214AACu;
@@ -280,6 +284,14 @@ constexpr SymbolSpec page_symbols[] = {
     {"page.update", 0x2359A50u, "48 83 EC 28 4C 89 4C 24 20 45 31 C9"},
     {"page.button_event", 0x2358620u,
      "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 38"},
+};
+
+// DOES_TEXT_LABEL_EXIST's body: the title's text lock around its lookup, so
+// a label slot can be checked against the title's own texts before first use.
+constexpr uint32_t text_exists_rva = 0x1CD5270u;
+constexpr SymbolSpec label_symbols[] = {
+    {"text.exists", text_exists_rva,
+     "56 57 53 48 83 EC 30 48 8D 3D ?? ?? ?? ?? 89 CE 48 89 F9 E8 ?? ?? ?? ??"},
 };
 
 constexpr SymbolSpec radio_symbols[] = {
@@ -1035,6 +1047,20 @@ const void* const g_text_entry_vtable[6] = {
     reinterpret_cast<const void*>(&text_entry_other),
 };
 
+struct TextExistsCall {
+    bool (*fn)(uint32_t) = nullptr;
+    uint32_t hash = 0u;
+    bool exists = false;
+};
+
+void text_exists_thunk(void* user)
+{
+    auto& call = *static_cast<TextExistsCall*>(user);
+    call.exists = call.fn(call.hash);
+}
+
+enum class AcquireResult { ok, full, fault };
+
 class TextHook {
 public:
     static TextHook& instance() noexcept
@@ -1074,6 +1100,74 @@ public:
         return 0u;
     }
 
+    // A label's slot is written once and keeps its words for the session: a
+    // title thread may still read an entry it looked up, so a slot with no
+    // reference left stops being served but is never given other words. A
+    // slot whose hash the title has a text under when the slot is first used
+    // is skipped for the session, so a label does not hide that text.
+    // text must be non-empty and at most text_max bytes, without control
+    // characters.
+    AcquireResult acquire(
+        std::string_view text,
+        bool (*title_has)(uint32_t),
+        uint32_t& hash_out) noexcept
+    {
+        try {
+            std::lock_guard<std::mutex> guard(mutex_);
+            for (std::size_t i = 0; i < label_max_entries; ++i) {
+                LabelSlot& slot = labels_[i];
+                if (slot.length != text.size() ||
+                    std::memcmp(slot.text.data(), text.data(), text.size()) != 0)
+                    continue;
+                ++slot.refs;
+                hash_out = label_hash_first + static_cast<uint32_t>(i);
+                label_hashes_[i].store(hash_out, std::memory_order_release);
+                return AcquireResult::ok;
+            }
+            for (std::size_t i = 0; i < label_max_entries; ++i) {
+                LabelSlot& slot = labels_[i];
+                if (slot.length != 0u || slot.title_owned)
+                    continue;
+                const uint32_t hash = label_hash_first + static_cast<uint32_t>(i);
+                TextExistsCall call{title_has, hash};
+                if (invoke_guarded(text_exists_thunk, &call).faulted)
+                    return AcquireResult::fault;
+                if (call.exists) {
+                    slot.title_owned = true;
+                    continue;
+                }
+                std::memcpy(slot.text.data(), text.data(), text.size());
+                slot.text[text.size()] = '\0';
+                slot.length = text.size();
+                slot.refs = 1u;
+                slot.entry.vtable = g_text_entry_vtable;
+                slot.entry.text.store(slot.text.data(), std::memory_order_release);
+                label_hashes_[i].store(hash, std::memory_order_release);
+                hash_out = hash;
+                return AcquireResult::ok;
+            }
+        } catch (...) {
+        }
+        return AcquireResult::full;
+    }
+
+    bool release(uint32_t hash) noexcept
+    {
+        if (hash < label_hash_first || hash >= label_hash_first + label_max_entries)
+            return false;
+        const std::size_t index = hash - label_hash_first;
+        try {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (label_hashes_[index].load(std::memory_order_acquire) != hash)
+                return false;
+            if (--labels_[index].refs == 0u)
+                label_hashes_[index].store(0u, std::memory_order_release);
+            return true;
+        } catch (...) {
+        }
+        return false;
+    }
+
     void* lookup(uint32_t hash) noexcept
     {
         if (hash == text_fixed_settings_hash) {
@@ -1081,6 +1175,12 @@ public:
                 if (fixed_hashes_[i].load(std::memory_order_acquire) == hash)
                     return &fixed_slots_[i].entry;
             }
+        }
+        if (hash >= label_hash_first && hash < label_hash_first + label_max_entries) {
+            const std::size_t index = hash - label_hash_first;
+            if (label_hashes_[index].load(std::memory_order_acquire) != hash)
+                return nullptr;
+            return &labels_[index].entry;
         }
         if (hash < text_hash_first || hash >= text_hash_first + text_hook_max_entries)
             return nullptr;
@@ -1155,6 +1255,16 @@ public:
             fixed_slots_[i].buffers[0].fill('\0');
             fixed_slots_[i].buffers[1].fill('\0');
         }
+        for (std::size_t i = 0; i < label_max_entries; ++i) {
+            label_hashes_[i].store(0u, std::memory_order_release);
+            auto& slot = labels_[i];
+            slot.entry.text.store(nullptr, std::memory_order_release);
+            slot.entry.vtable = nullptr;
+            slot.text.fill('\0');
+            slot.length = 0u;
+            slot.refs = 0u;
+            slot.title_owned = false;
+        }
     }
 
 private:
@@ -1168,10 +1278,19 @@ private:
         std::size_t active = 0u;
         TextEntry entry{};
     };
+    struct LabelSlot {
+        std::array<char, text_max + 1u> text{};
+        std::size_t length = 0u;
+        uint32_t refs = 0u;
+        bool title_owned = false;
+        TextEntry entry{};
+    };
     std::array<std::atomic<uint32_t>, text_hook_max_entries> hashes_{};
     std::array<Slot, text_hook_max_entries> slots_{};
     std::array<std::atomic<uint32_t>, fixed_max> fixed_hashes_{};
     std::array<FixedSlot, fixed_max> fixed_slots_{};
+    std::array<std::atomic<uint32_t>, label_max_entries> label_hashes_{};
+    std::array<LabelSlot, label_max_entries> labels_{};
     std::mutex mutex_;
 };
 
@@ -1426,7 +1545,7 @@ void refresh_game_ui_status(GameUiRuntime& runtime) noexcept
         status.data(), status.size(),
         "hud=%s (types 0,1,3,4,6,7,8,11,12; verified %u of %u); "
         "prompt=%s (verified %u of %u); groups=prompts; "
-        "pictures=%s (verified %u of %u, override=%s); pages=%s (verified %u of %u); "
+        "pictures=%s (verified %u of %u, override=%s); text=%s; pages=%s (verified %u of %u); "
         "radio=%s (verified %u of %u); phone=%s (verified %u of %u); "
         "phone_app_events=%s; phone_contacts=%s; %s",
         runtime.hud_ready ? "ready" : "unavailable", runtime.status_hud_verified,
@@ -1434,7 +1553,9 @@ void refresh_game_ui_status(GameUiRuntime& runtime) noexcept
         runtime.prompt_ready ? "ready" : "unavailable", runtime.status_prompt_verified,
         static_cast<unsigned>(prompt_symbol_count),
         picture_ready ? "ready" : "unavailable", runtime.status_picture_verified,
-        static_cast<unsigned>(picture_symbol_count), override_state, page_state,
+        static_cast<unsigned>(picture_symbol_count), override_state,
+        runtime.text_ready.load(std::memory_order_acquire) ? "ready" : "unavailable",
+        page_state,
         runtime.status_page_verified, static_cast<unsigned>(page_symbol_count), radio_state,
         runtime.status_radio_verified, static_cast<unsigned>(radio_symbol_count),
         runtime.phone_ready.load(std::memory_order_acquire)
@@ -6906,6 +7027,72 @@ vise_status_t VISE_CALL api_picture_bind(
                    : VISE_ERR_INVALID_ARG;
 }
 
+vise_status_t text_keys_unavailable(const GameUiRuntime& runtime) noexcept
+{
+    return runtime.page_symbols_ok && runtime.game.text_exists ? VISE_ERR_UNAVAILABLE
+                                                               : VISE_ERR_NOT_SUPPORTED;
+}
+
+vise_status_t text_key_impl(
+    GameUiRuntime& runtime,
+    const char* text,
+    uint32_t* out_hash) noexcept
+{
+    if (!out_hash)
+        return VISE_ERR_INVALID_ARG;
+    *out_hash = 0u;
+    if (!text)
+        return VISE_ERR_INVALID_ARG;
+    std::string words;
+    if (!read_text(text, words) || words.empty())
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.thread_ready || !runtime.thread_ready())
+        return VISE_ERR_UNAVAILABLE;
+    if (!runtime.text_ready.load(std::memory_order_acquire))
+        return text_keys_unavailable(runtime);
+    uint32_t hash = 0u;
+    switch (TextHook::instance().acquire(words, runtime.game.text_exists, hash)) {
+    case AcquireResult::ok:
+        *out_hash = hash;
+        return VISE_OK;
+    case AcquireResult::fault:
+        runtime.text_ready.store(false, std::memory_order_release);
+        refresh_game_ui_status(runtime);
+        report(runtime,
+               "game ui: the text exists check faulted; text keys are off until the game restarts");
+        return VISE_ERR_INTERNAL;
+    case AcquireResult::full:
+        break;
+    }
+    return VISE_ERR_OUT_OF_MEMORY;
+}
+
+vise_status_t text_key_release_impl(GameUiRuntime& runtime, uint32_t hash) noexcept
+{
+    if (hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.thread_ready || !runtime.thread_ready())
+        return VISE_ERR_UNAVAILABLE;
+    if (!runtime.text_ready.load(std::memory_order_acquire))
+        return text_keys_unavailable(runtime);
+    return TextHook::instance().release(hash) ? VISE_OK : VISE_ERR_NOT_FOUND;
+}
+
+vise_status_t VISE_CALL api_text_key(
+    void* ctx,
+    const char* text,
+    uint32_t* out_hash) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    return runtime ? text_key_impl(*runtime, text, out_hash) : VISE_ERR_INVALID_ARG;
+}
+
+vise_status_t VISE_CALL api_text_key_release(void* ctx, uint32_t hash) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    return runtime ? text_key_release_impl(*runtime, hash) : VISE_ERR_INVALID_ARG;
+}
+
 bool verify_symbols(
     const SymbolSpec* specs,
     std::size_t count,
@@ -8843,6 +9030,12 @@ void game_ui_button_hook_install(void* original) noexcept
     g_button_original.store(original, std::memory_order_release);
 }
 
+void game_ui_set_text_ready(GameUiRuntime& runtime, bool ready) noexcept
+{
+    runtime.text_ready.store(ready && runtime.game.text_exists, std::memory_order_release);
+    refresh_game_ui_status(runtime);
+}
+
 void game_ui_set_pages_ready(GameUiRuntime& runtime, bool text_hook_active) noexcept
 {
     runtime.page_ready.store(runtime.page_symbols_ok && text_hook_active,
@@ -9361,6 +9554,7 @@ const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
     api.version = VISE_GAMEUI_API_VERSION;
     api.available = (runtime.hud_ready || runtime.prompt_ready ||
                      runtime.picture_ready.load(std::memory_order_acquire) ||
+                     runtime.text_ready.load(std::memory_order_acquire) ||
                      runtime.page_ready.load(std::memory_order_acquire) ||
                      runtime.radio_ready.load(std::memory_order_acquire) ||
                      runtime.pause_ready.load(std::memory_order_acquire) ||
@@ -9415,6 +9609,8 @@ const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
     api.phone_contact_remove = &api_phone_contact_remove;
     api.phone_contact_poll = &api_phone_contact_poll;
     api.phone_app_poll = &api_phone_app_poll;
+    api.text_key = &api_text_key;
+    api.text_key_release = &api_text_key_release;
     return &api;
 }
 
@@ -9475,6 +9671,7 @@ bool init_game_ui(
         atlas.view_icons.clear();
     }
     runtime.picture_override.store(false, std::memory_order_release);
+    runtime.text_ready.store(false, std::memory_order_release);
     runtime.page_symbols_ok = false;
     runtime.page_ready.store(false, std::memory_order_release);
     runtime.radio_symbols_ok = false;
@@ -9637,6 +9834,12 @@ bool init_game_ui(
         fill_page_symbols(image_base, runtime.game);
         runtime.page_symbols_ok = true;
     }
+    uint32_t label_verified = 0u;
+    uint32_t label_missing = 0u;
+    if (verify_symbols(label_symbols, std::size(label_symbols), image_base, image_size,
+                       label_verified, label_missing))
+        runtime.game.text_exists = reinterpret_cast<bool (*)(uint32_t)>(
+            static_cast<uintptr_t>(image_base + text_exists_rva));
 
     uint32_t radio_verified = 0u;
     uint32_t radio_missing = 0u;

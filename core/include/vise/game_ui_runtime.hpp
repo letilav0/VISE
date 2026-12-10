@@ -87,6 +87,10 @@ struct GameUiGame {
     void* (*store_picture)(void* renderer, uint32_t flags, uint64_t key, uint32_t hash,
                            const void* rectangle) = nullptr;
 
+    // Whether the title has a text under a hash: DOES_TEXT_LABEL_EXIST's
+    // body, under the title's text lock (byte-checked before use).
+    bool (*text_exists)(uint32_t hash) = nullptr;
+
     // Alert-based pages (byte-checked before use).
     void* (*alert_manager)() = nullptr;
     uint64_t (*alert_push)(
@@ -215,6 +219,7 @@ struct GameUiRuntime {
     bool picture_override_symbols_ok = false;
     std::atomic<bool> picture_override{false}; // asset override + picture gate installed
     bool page_symbols_ok = false;
+    std::atomic<bool> text_ready{false}; // text lookup hook + text_exists
     std::atomic<bool> page_ready{false}; // symbols + text hook
     bool radio_symbols_ok = false;
     std::atomic<bool> radio_ready{false};
@@ -528,6 +533,7 @@ void game_ui_text_reset() noexcept;
 void game_ui_text_hook_install(void* original) noexcept;
 void game_ui_button_hook_install(void* original) noexcept;
 void game_ui_set_override_ready(GameUiRuntime& runtime, bool ready) noexcept;
+void game_ui_set_text_ready(GameUiRuntime& runtime, bool ready) noexcept;
 void game_ui_set_pages_ready(GameUiRuntime& runtime, bool text_hook_active) noexcept;
 void game_ui_radio_hook_install(void* original) noexcept;
 // The full name the game finds a file of an archive by: the archive's folder

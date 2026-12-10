@@ -341,6 +341,18 @@ typedef struct vise_gameui_api_v1 {
 
     // Consume one home-grid launch. Returns zero when no launch is pending.
     vise_status_t (VISE_CALL* phone_app_poll)(void* ctx, uint32_t id, uint32_t* out_opened_id);
+
+    /* Free-text keys served by the title's text lookup hook.
+     * text_key() takes UTF-8 text (1..255 bytes, no control characters) and
+     * writes its 32-bit hash to out_hash; equal text shares one key and adds
+     * a reference. text_key_release() drops one reference; with none left
+     * the title no longer finds the key. A key keeps its words for the
+     * session, so at most 1024 different texts get one, from a pool apart
+     * from the bridge's own words (a hash the title has a text under is
+     * skipped); past that text_key() returns VISE_ERR_OUT_OF_MEMORY and text
+     * that already has a key still gets it. */
+    vise_status_t (VISE_CALL* text_key)(void* ctx, const char* text, uint32_t* out_hash);
+    vise_status_t (VISE_CALL* text_key_release)(void* ctx, uint32_t hash);
 } vise_gameui_api_v1;
 
 #ifdef __cplusplus

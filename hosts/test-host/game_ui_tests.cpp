@@ -10,6 +10,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#ifndef _WIN32
+#include <csignal>
+#endif
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -497,6 +500,36 @@ void fake_log(void*, const char*) noexcept {}
 
 GameUiGame fake_game();
 
+// The fake title has one text in the label range, under its first hash.
+constexpr uint32_t fake_title_label_hash = 0x4C41424Du;
+char g_fake_title_text = 0;
+
+bool fake_text_exists(uint32_t hash)
+{
+    return hash == fake_title_label_hash;
+}
+
+bool fake_text_missing(uint32_t)
+{
+    return false;
+}
+
+bool fake_text_exists_faults(uint32_t)
+{
+#ifdef _WIN32
+    const volatile std::uintptr_t address = 0u;
+    return *reinterpret_cast<const volatile int*>(address) != 0;
+#else
+    std::raise(SIGSEGV);
+    return false;
+#endif
+}
+
+void* fake_title_text_lookup(void*, uint32_t hash, uint8_t, void*)
+{
+    return hash == fake_title_label_hash ? &g_fake_title_text : nullptr;
+}
+
 void configure_runtime(GameUiRuntime& runtime, NativeRegistry* natives)
 {
     runtime.game = fake_game();
@@ -542,6 +575,7 @@ GameUiGame fake_game()
     game.alert_push = &fake_alert_push;
     game.alert_remove = &fake_alert_remove;
     game.alert_update = &fake_alert_update;
+    game.text_exists = &fake_text_missing;
     game.pause_parse_array = &fake_pause_parse_array;
     game.pause_copy_element = &fake_pause_copy_element;
     game.pause_insert_after = &fake_pause_insert_after;
@@ -1984,6 +2018,209 @@ bool test_text_hook_bounds()
         CHECK(hash >= 0x4C415251u && hash <= 0x4C415350u);
     }
     CHECK(game_ui_text_add("one_too_many") == 0u);
+    game_ui_text_reset();
+    return true;
+}
+
+bool test_text_key_lifecycle()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    const auto* api = make_game_ui_api(runtime);
+    CHECK(api->text_key != nullptr && api->text_key_release != nullptr);
+
+    uint32_t hash = 0u;
+    CHECK(api->text_key(api->ctx, "PengVIn", &hash) == VISE_ERR_NOT_SUPPORTED);
+    CHECK(hash == 0u);
+
+    game_ui_set_text_ready(runtime, true);
+    const char* status = nullptr;
+    CHECK(api->status(api->ctx, &status) == VISE_OK && status);
+    CHECK(std::strstr(status, "text=ready") != nullptr);
+
+    CHECK(api->text_key(api->ctx, nullptr, &hash) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_key(api->ctx, "", &hash) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_key(api->ctx, "bad\n", &hash) == VISE_ERR_INVALID_ARG);
+    const std::string too_long(256u, 'x');
+    CHECK(api->text_key(api->ctx, too_long.c_str(), &hash) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_key(api->ctx, "ok", nullptr) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_key_release(api->ctx, 0u) == VISE_ERR_INVALID_ARG);
+
+    g_fake.thread_ok = false;
+    CHECK(api->text_key(api->ctx, "PengVIn", &hash) == VISE_ERR_UNAVAILABLE);
+    CHECK(api->text_key_release(api->ctx, 0x4C415251u) == VISE_ERR_UNAVAILABLE);
+    g_fake.thread_ok = true;
+
+    uint32_t first = 0u;
+    uint32_t second = 0u;
+    CHECK(api->text_key(api->ctx, "PengVIn", &first) == VISE_OK);
+    CHECK(first != 0u);
+    CHECK(api->text_key(api->ctx, "PengVIn", &second) == VISE_OK);
+    CHECK(second == first);
+    CHECK(game_ui_text_is_ours(first));
+
+    void* const entry = game_ui_text_lookup_entry(first);
+    CHECK(entry != nullptr);
+    auto* const* const vtable = *static_cast<void* const* const*>(entry);
+    char record[0x30]{};
+    const auto get_text = reinterpret_cast<bool (*)(void*, int, void*)>(vtable[1]);
+    CHECK(get_text(entry, 0, record));
+    CHECK(std::strcmp(*reinterpret_cast<const char**>(record + 0x18u), "PengVIn") == 0);
+
+    CHECK(api->text_key_release(api->ctx, first) == VISE_OK);
+    CHECK(game_ui_text_is_ours(first));
+    CHECK(api->text_key_release(api->ctx, first) == VISE_OK);
+    CHECK(!game_ui_text_is_ours(first));
+    CHECK(api->text_key_release(api->ctx, first) == VISE_ERR_NOT_FOUND);
+
+    // A title thread that looked the entry up before the release still reads
+    // the same words after other text takes a key.
+    uint32_t other = 0u;
+    CHECK(api->text_key(api->ctx, "Other words", &other) == VISE_OK);
+    CHECK(other != first);
+    record[0x18] = 0;
+    CHECK(get_text(entry, 0, record));
+    CHECK(std::strcmp(*reinterpret_cast<const char**>(record + 0x18u), "PengVIn") == 0);
+
+    CHECK(api->text_key(api->ctx, "PengVIn", &second) == VISE_OK);
+    CHECK(second == first && game_ui_text_is_ours(first));
+    CHECK(api->text_key_release(api->ctx, first) == VISE_OK);
+    CHECK(api->text_key_release(api->ctx, other) == VISE_OK);
+
+    // Each slot keeps its words for the session, so distinct words run out
+    // at 1024 and already given words still get their key.
+    uint32_t taken = 2u;
+    for (int i = 0; taken < 1024u; ++i, ++taken) {
+        const std::string text = "tick_label_" + std::to_string(i);
+        uint32_t k = 0u;
+        CHECK(api->text_key(api->ctx, text.c_str(), &k) == VISE_OK);
+        CHECK(api->text_key_release(api->ctx, k) == VISE_OK);
+    }
+    uint32_t full = 0u;
+    CHECK(api->text_key(api->ctx, "one_too_many", &full) == VISE_ERR_OUT_OF_MEMORY);
+    CHECK(full == 0u);
+    CHECK(api->text_key(api->ctx, "tick_label_0", &full) == VISE_OK);
+    CHECK(api->text_key_release(api->ctx, full) == VISE_OK);
+    game_ui_text_reset();
+
+    // The bridge's own word stays when a label with the same words goes.
+    const uint32_t bridge = game_ui_text_add("Back");
+    CHECK(bridge != 0u);
+    uint32_t label = 0u;
+    CHECK(api->text_key(api->ctx, "Back", &label) == VISE_OK);
+    CHECK(label != bridge);
+    CHECK(api->text_key_release(api->ctx, label) == VISE_OK);
+    CHECK(game_ui_text_is_ours(bridge) && !game_ui_text_is_ours(label));
+    CHECK(api->text_key_release(api->ctx, bridge) == VISE_ERR_NOT_FOUND);
+
+    game_ui_text_reset();
+    return true;
+}
+
+bool test_label_pool_full()
+{
+    reset_fake();
+    game_ui_text_reset();
+    game_ui_page_events_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    runtime.page_symbols_ok = true;
+    runtime.page_ready = true;
+    game_ui_set_text_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+
+    uint32_t hash = 0u;
+    int labels = 0;
+    while (labels < 4096) {
+        const std::string text = "label_" + std::to_string(labels);
+        if (api->text_key(api->ctx, text.c_str(), &hash) != VISE_OK)
+            break;
+        ++labels;
+    }
+    const char* buttons[] = {"OK"};
+    uint64_t handle = 0u;
+    CHECK(api->page_show(api->ctx, "Heading", "Body", buttons, 1u, 3u, 6u, &handle) ==
+          VISE_OK);
+    CHECK(game_ui_text_is_ours(g_fake.page_heading));
+    CHECK(labels == 1024);
+
+    game_ui_text_reset();
+    return true;
+}
+
+bool test_label_skips_title_text()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    runtime.game.text_exists = &fake_text_exists;
+    game_ui_set_text_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+    game_ui_text_hook_install(reinterpret_cast<void*>(&fake_title_text_lookup));
+
+    uint32_t hash = 0u;
+    CHECK(api->text_key(api->ctx, "Lookout", &hash) == VISE_OK);
+    CHECK(hash == fake_title_label_hash + 1u);
+    uint64_t table = 0u;
+    CHECK(game_ui_text_lookup(&table, fake_title_label_hash, 1u, nullptr) == &g_fake_title_text);
+
+    CHECK(api->text_key_release(api->ctx, hash) == VISE_OK);
+    uint32_t other = 0u;
+    CHECK(api->text_key(api->ctx, "Other", &other) == VISE_OK);
+    CHECK(other == fake_title_label_hash + 2u);
+    CHECK(game_ui_text_lookup(&table, fake_title_label_hash, 1u, nullptr) == &g_fake_title_text);
+
+    // Without the title's check, text keys stay off.
+    runtime.page_symbols_ok = true;
+    runtime.game.text_exists = nullptr;
+    game_ui_set_text_ready(runtime, true);
+    CHECK(api->text_key(api->ctx, "Lookout", &hash) == VISE_ERR_NOT_SUPPORTED);
+    CHECK(api->text_key_release(api->ctx, other) == VISE_ERR_NOT_SUPPORTED);
+
+    game_ui_text_hook_install(nullptr);
+    game_ui_text_reset();
+    return true;
+}
+
+bool test_bridge_pool_full()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    game_ui_set_text_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+
+    int words = 0;
+    while (words < 4096 && game_ui_text_add("word_" + std::to_string(words)) != 0u)
+        ++words;
+    uint32_t hash = 0u;
+    CHECK(api->text_key(api->ctx, "Lookout", &hash) == VISE_OK);
+    CHECK(game_ui_text_is_ours(hash));
+    CHECK(words == 256);
+
+    game_ui_text_reset();
+    return true;
+}
+
+bool test_text_key_title_fault()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    runtime.page_symbols_ok = true;
+    runtime.game.text_exists = &fake_text_exists_faults;
+    game_ui_set_text_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+
+    uint32_t hash = 0u;
+    CHECK(api->text_key(api->ctx, "Lookout", &hash) == VISE_ERR_INTERNAL);
+    CHECK(hash == 0u);
+    CHECK(api->text_key(api->ctx, "Lookout", &hash) == VISE_ERR_UNAVAILABLE);
+    CHECK(api->text_key_release(api->ctx, 0x4C41424Du) == VISE_ERR_UNAVAILABLE);
+    const char* status = nullptr;
+    CHECK(api->status(api->ctx, &status) == VISE_OK && status);
+    CHECK(std::strstr(status, "text=ready") == nullptr);
+
     game_ui_text_reset();
     return true;
 }
@@ -3688,7 +3925,10 @@ int main()
 #endif
         !test_texture_set_hold() || !test_texture_set_limit_and_shutdown() ||
         !test_texture_sets_go_back_on_the_game_thread() ||
-        !test_text_hook() || !test_text_hook_bounds() || !test_page() ||
+        !test_text_hook() || !test_text_hook_bounds() || !test_text_key_lifecycle() ||
+        !test_label_pool_full() || !test_bridge_pool_full() || !test_label_skips_title_text() ||
+        !test_text_key_title_fault() ||
+        !test_page() ||
         !test_radio() || !test_phone_validation() || !test_phone_contacts_unverified() ||
         !test_phone_contacts_bridge() || !test_phone_contacts_item_source_sync() ||
         !test_phone_wallpaper() ||
