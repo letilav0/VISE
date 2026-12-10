@@ -1,3 +1,4 @@
+#include <vise/game_ui_runtime.hpp>
 #include <vise/offline_core.hpp>
 #include <vise/text_labels.hpp>
 #include <vise.hpp>
@@ -8193,6 +8194,456 @@ bool gameui_atlas_tests()
     return true;
 }
 
+// scripts/lib/game_ui.luau's free-text labels through the plugin and the
+// core's text keys, against fake blip natives: keys held while a blip may
+// still name them, a key released only by the script that holds it, and a core
+// whose table ends at phone_app_poll.
+struct MapLabelsTitle {
+    int32_t next_blip = 100;
+    std::vector<int32_t> live;
+    std::vector<int32_t> recycled;
+    std::map<int32_t, uint32_t> labels;
+    std::map<std::string, uint32_t> named;
+    int32_t refused_id = 0;
+    uint32_t refused_hash = 0u;
+    bool allow_later = false;
+    bool exists_ok = false;
+};
+
+std::string map_label_words(uint32_t hash)
+{
+    void* const entry = vise::core::game_ui_text_lookup_entry(hash);
+    if (!entry)
+        return {};
+    auto* const* const vtable = *static_cast<void* const* const*>(entry);
+    char record[0x30]{};
+    const auto get_text = reinterpret_cast<bool (*)(void*, int, void*)>(vtable[1]);
+    if (!get_text(entry, 0, record))
+        return {};
+    const char* text = *reinterpret_cast<const char**>(record + 0x18u);
+    return text ? std::string(text) : std::string{};
+}
+
+vise_status_t map_labels_add(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& title = *static_cast<MapLabelsTitle*>(ud);
+    int32_t id = ++title.next_blip;
+    if (!title.recycled.empty()) {
+        id = title.recycled.back();
+        title.recycled.pop_back();
+    }
+    title.live.push_back(id);
+    title.labels.erase(id);
+    ctx.set_return_i32(id, 0u);
+    return VISE_OK;
+}
+
+// The title refuses to remove a blip named "Stuck" or "Fleeting", and "Later"
+// until allow_later. It drops "Dropped" on its own and hands its id out again,
+// and "Vanished" without handing it out.
+vise_status_t map_labels_remove(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& title = *static_cast<MapLabelsTitle*>(ud);
+    auto* const id = reinterpret_cast<int32_t*>(static_cast<std::uintptr_t>(ctx.arg_u64(0)));
+    const auto it = std::find(title.live.begin(), title.live.end(), *id);
+    if (it == title.live.end())
+        return VISE_OK;
+    const auto label = title.labels.find(*id);
+    const std::string words = label == title.labels.end() ? "" : map_label_words(label->second);
+    if (words == "Stuck" || words == "Fleeting" || (words == "Later" && !title.allow_later))
+        return VISE_OK;
+    title.live.erase(it);
+    if (words == "Dropped") {
+        title.recycled.push_back(*id);
+        return VISE_OK;
+    }
+    if (words == "Vanished")
+        return VISE_OK;
+    *id = 0;
+    return VISE_OK;
+}
+
+// The title cannot say whether a blip named "Unknown" exists until exists_ok.
+// A blip named "Fleeting" is there when asked and gone right after, its id free.
+vise_status_t map_labels_exists(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& title = *static_cast<MapLabelsTitle*>(ud);
+    const int32_t blip = ctx.arg_i32(0);
+    const auto label = title.labels.find(blip);
+    const std::string words = label == title.labels.end() ? "" : map_label_words(label->second);
+    if (words == "Unknown" && !title.exists_ok)
+        return VISE_ERR_INTERNAL;
+    const auto it = std::find(title.live.begin(), title.live.end(), blip);
+    const bool alive = it != title.live.end();
+    ctx.set_return_u64(alive ? 1u : 0u, 0u);
+    if (alive && words == "Fleeting") {
+        title.live.erase(it);
+        title.recycled.push_back(blip);
+    }
+    return VISE_OK;
+}
+
+// The text setter fails for a blip whose words are "Unset".
+vise_status_t map_labels_set_text(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& title = *static_cast<MapLabelsTitle*>(ud);
+    const auto hash = static_cast<uint32_t>(ctx.arg_u64(1));
+    if (map_label_words(hash) == "Unset") {
+        title.refused_id = ctx.arg_i32(0);
+        title.refused_hash = hash;
+        return VISE_ERR_INTERNAL;
+    }
+    title.labels[ctx.arg_i32(0)] = hash;
+    title.named[map_label_words(hash)] = hash;
+    return VISE_OK;
+}
+
+vise_status_t map_labels_true(void*, vise::core::NativeCallContext& ctx) noexcept
+{
+    ctx.set_return_u64(1u, 0u);
+    return VISE_OK;
+}
+
+vise_status_t map_labels_none(void*, vise::core::NativeCallContext&) noexcept
+{
+    return VISE_OK;
+}
+
+bool map_labels_thread() noexcept
+{
+    return true;
+}
+
+bool map_labels_title_has(uint32_t)
+{
+    return false;
+}
+
+uint32_t map_labels_hash_of(const MapLabelsTitle& title, const std::string& words)
+{
+    const auto it = title.named.find(words);
+    return it == title.named.end() ? 0u : it->second;
+}
+
+bool game_ui_labels_tests()
+{
+    const auto lib = std::filesystem::path(luau_examples_dir).parent_path() / "lib";
+    TempDir dir("game-ui-labels");
+    CHECK(!dir.path.empty());
+    std::error_code ec;
+    CHECK(std::filesystem::create_directories(dir.path / "lib", ec) && !ec);
+    for (const char* name : {"game_ui", "game_ui_native", "prompt_helpers", "list_menu_helpers"}) {
+        std::string source;
+        CHECK(read_file_text(lib / (std::string(name) + ".luau"), source));
+        CHECK(dir.write(("lib/" + std::string(name) + ".luau").c_str(), source));
+    }
+
+    MapLabelsTitle title{};
+    vise::core::NativeRegistry registry;
+    CHECK(registry.register_native(0x09692FFDAAB262ACULL, map_labels_add, &title,
+                                   "MAP::BLIP_ADD_FOR_COORDS") == VISE_OK);
+    CHECK(registry.register_native(0x2591839EDC08B3D0ULL, map_labels_add, &title,
+                                   "MAP::BLIP_ADD_FOR_ENTITY") == VISE_OK);
+    CHECK(registry.register_native(0xB8555AB50D3C3625ULL, map_labels_remove, &title,
+                                   "MAP::REMOVE_BLIP") == VISE_OK);
+    CHECK(registry.register_native(0xBF7F4C4E327D05E8ULL, map_labels_exists, &title,
+                                   "MAP::DOES_BLIP_EXIST") == VISE_OK);
+    CHECK(registry.register_native(0xDDBB343E2839E45EULL, map_labels_set_text, &title,
+                                   "MAP::_BLIP_SET_TEXT_BY_HASH") == VISE_OK);
+    CHECK(registry.register_native(0xB8122E322D15FD34ULL, map_labels_true, &title,
+                                   "MAP::_BLIP_OVERRIDE_COLOUR") == VISE_OK);
+    CHECK(registry.register_native(0xF812ADA38B08B2CDULL, map_labels_none, &title,
+                                   "MAP::SET_BLIP_SPRITE") == VISE_OK);
+
+    vise::core::game_ui_text_reset();
+    vise::core::GameUiRuntime runtime{};
+    runtime.thread_ready = &map_labels_thread;
+    runtime.game.text_exists = &map_labels_title_has;
+    vise::core::game_ui_set_text_ready(runtime, true);
+    const vise_gameui_api_v1* api = vise::core::make_game_ui_api(runtime);
+    CHECK(api && api->available == 1u);
+
+    CHECK(dir.write("labels.luau", R"(
+        local GameUI = require("game_ui")
+        local step = 0
+        vise.on_tick(function()
+            step += 1
+            GameUI.update()
+            if step == 1 then
+                vise.log("CAP " .. tostring(GameUI.capabilities.text_keys))
+                local named = GameUI.map.poi("Stock Named", { 1, 2, 3 }, "custom",
+                    { label = "BLIP_SAFEHOUSE", persist = false })
+                local plain = GameUI.map.poi("Plain", { 2, 3, 4 }, "custom", { persist = false })
+                vise.log("POI " .. tostring(named) .. " " .. tostring(plain))
+                local _, both = GameUI.blip({ coords = { 1, 2, 3 }, label = 0x12345678, text = "Both" })
+                vise.log("BOTH " .. tostring(both))
+                local stock = GameUI.blip({ coords = { 1, 2, 3 }, label = 0x12345678 })
+                local poi = GameUI.map.poi("PengVIn", { 7, 8, 9 }, "custom",
+                    { text = "PengVIn Point", persist = false })
+                vise.log("LABELS " .. type(stock) .. " " .. type(poi))
+                local unset, why = GameUI.blip({ coords = { 0, 0, 2 }, text = "Unset" })
+                vise.log("UNSET " .. tostring(unset) .. " " .. tostring(why ~= nil))
+                local nul, nul_why = vise.gameui.text_key("Hi\0there")
+                vise.log("NUL " .. tostring(nul) .. " " .. tostring(nul_why))
+            elseif step == 2 then
+                local dropped = GameUI.blip({ coords = { 0, 0, 3 }, text = "Dropped" })
+                vise.log("DROPPED " .. tostring(GameUI.remove_blip(dropped :: number)))
+                local again = GameUI.blip({ coords = { 0, 0, 4 }, text = "Beta" })
+                vise.log("RECYCLED " .. tostring(again == dropped))
+                local vanished = GameUI.blip({ coords = { 0, 0, 9 }, text = "Vanished" })
+                vise.log("VANISHED " .. tostring(GameUI.remove_blip(vanished :: number)))
+                local fleeting = GameUI.blip({ coords = { 0, 0, 10 }, text = "Fleeting" })
+                vise.log("FLEETING " .. tostring(GameUI.remove_blip(fleeting :: number)))
+                local reborn = GameUI.blip({ coords = { 0, 0, 11 }, text = "Reborn" })
+                vise.log("REBORN " .. tostring(reborn == fleeting))
+                local unknown = GameUI.map.poi("Unknown", { 0, 0, 8 }, "custom",
+                    { text = "Unknown", persist = false })
+                vise.log("UNKNOWN " .. tostring(GameUI.map.remove_poi(unknown :: number)))
+                local later = GameUI.blip({ coords = { 0, 0, 12 }, text = "Later" })
+                vise.log("LATER " .. tostring(GameUI.remove_blip(later :: number)))
+            elseif step == 5 then
+                GameUI.blip({ coords = { 0, 0, 5 }, text = "Gone" })
+                GameUI.blip({ coords = { 0, 0, 6 }, text = "Stuck" })
+                GameUI.close_all()
+                vise.log("CLOSED")
+            elseif step == 6 then
+                GameUI.blip({ coords = { 0, 0, 7 }, text = "Kept" })
+                vise.log("KEPT")
+            end
+        end)
+    )"));
+    CHECK(dir.write("other.luau", R"(
+        local step = 0
+        vise.on_tick(function()
+            step += 1
+            if step ~= 6 then
+                return
+            end
+            local released = 0
+            for hash = 0x4C41424D, 0x4C41464C do
+                if vise.gameui.text_key_release(hash) == true then
+                    released += 1
+                end
+            end
+            vise.log("OTHER released " .. tostring(released))
+        end)
+    )"));
+
+    {
+        Host host;
+        host.core.set_native_registry(&registry);
+        const auto bind = host.module.symbol<vise_luau_set_gameui_bridge_fn>(
+            "vise_luau_set_gameui_bridge");
+        CHECK(bind != nullptr);
+        CHECK(host.start());
+        CHECK(bind(api) == VISE_OK);
+        CHECK(host.watch(dir.path) == VISE_OK);
+        const auto ticks = [&](int count) {
+            for (int i = 0; i < count; ++i)
+                CHECK(host.core.dispatch(0.25) == VISE_OK);
+            return host.logs.reload_failures == 0 && host.logs.tick_failures == 0;
+        };
+        const auto key_of = [&](const char* words) { return map_labels_hash_of(title, words); };
+        const auto is_live = [&](int32_t id) {
+            return std::find(title.live.begin(), title.live.end(), id) != title.live.end();
+        };
+
+        for (int i = 0; i < 4 && !has_info(host.logs, "CAP native"); ++i)
+            CHECK(ticks(1));
+        CHECK(has_info(host.logs, "CAP native"));
+        CHECK(has_info(host.logs, "POI 1 2"));
+        CHECK(has_info(host.logs, "BOTH give label (stock game text hash or name) or text (free text), not both"));
+        CHECK(has_info(host.logs, "LABELS number number"));
+        CHECK(title.live.size() == 4u && title.labels.size() == 3u);
+        bool stock_named = false;
+        bool stock_hash = false;
+        for (const auto& [id, hash] : title.labels) {
+            stock_named = stock_named || hash == vise::core::joaat("BLIP_SAFEHOUSE");
+            stock_hash = stock_hash || hash == 0x12345678u;
+        }
+        CHECK(stock_named && stock_hash);
+        CHECK(key_of("PengVIn Point") != 0u);
+
+        // A text the title would not set makes no blip and holds no key.
+        CHECK(has_info(host.logs, "UNSET nil true"));
+        CHECK(title.refused_id != 0 && title.refused_hash != 0u);
+        CHECK(!is_live(title.refused_id));
+        CHECK(!vise::core::game_ui_text_is_ours(title.refused_hash));
+        CHECK(has_info(host.logs, "NUL false invalid_arg"));
+
+        CHECK(ticks(1));
+        // The handle the title dropped and handed out again gave its key back.
+        CHECK(has_info(host.logs, "DROPPED false"));
+        CHECK(has_info(host.logs, "RECYCLED true"));
+        CHECK(key_of("Dropped") != 0u && !vise::core::game_ui_text_is_ours(key_of("Dropped")));
+        // A blip the title dropped without handing its id out gave its key back.
+        CHECK(has_info(host.logs, "VANISHED false"));
+        CHECK(key_of("Vanished") != 0u && !vise::core::game_ui_text_is_ours(key_of("Vanished")));
+        // A removal still queued when the id is handed out again does not
+        // reach the new blip.
+        CHECK(has_info(host.logs, "FLEETING true"));
+        CHECK(has_info(host.logs, "REBORN true"));
+        CHECK(key_of("Fleeting") != 0u && !vise::core::game_ui_text_is_ours(key_of("Fleeting")));
+        CHECK(has_info(host.logs, "LATER true"));
+        // A removed point whose blip the title could not be asked about kept its key.
+        CHECK(has_info(host.logs, "UNKNOWN true"));
+        CHECK(vise::core::game_ui_text_is_ours(key_of("Unknown")));
+        CHECK(vise::core::game_ui_text_is_ours(key_of("Later")));
+
+        CHECK(ticks(1));
+        const uint32_t reborn = key_of("Reborn");
+        CHECK(reborn != 0u && vise::core::game_ui_text_is_ours(reborn));
+        CHECK(std::any_of(title.labels.begin(), title.labels.end(), [&](const auto& label) {
+            return label.second == reborn && is_live(label.first);
+        }));
+
+        // Once the title can remove "Later" and answer about "Unknown", the
+        // next update gives both keys back.
+        title.allow_later = true;
+        title.exists_ok = true;
+        for (const auto& [id, hash] : title.labels) {
+            if (hash == key_of("Unknown"))
+                title.live.erase(std::remove(title.live.begin(), title.live.end(), id),
+                                 title.live.end());
+        }
+        CHECK(ticks(1));
+        CHECK(!vise::core::game_ui_text_is_ours(key_of("Later")));
+        CHECK(!vise::core::game_ui_text_is_ours(key_of("Unknown")));
+        CHECK(!std::any_of(title.labels.begin(), title.labels.end(), [&](const auto& label) {
+            return label.second == key_of("Later") && is_live(label.first);
+        }));
+
+        // close_all gave back the key of the blip it removed and kept the one
+        // the title would not remove.
+        CHECK(ticks(1));
+        CHECK(has_info(host.logs, "CLOSED"));
+        const uint32_t gone = key_of("Gone");
+        const uint32_t stuck = key_of("Stuck");
+        CHECK(gone != 0u && !vise::core::game_ui_text_is_ours(gone));
+        CHECK(stuck != 0u && vise::core::game_ui_text_is_ours(stuck));
+
+        // Another script cannot release keys it does not hold.
+        CHECK(ticks(1));
+        CHECK(has_info(host.logs, "OTHER released 0"));
+        CHECK(has_info(host.logs, "KEPT"));
+        const uint32_t kept = key_of("Kept");
+        CHECK(kept != 0u && vise::core::game_ui_text_is_ours(kept));
+
+        // Reload gives back the key of the blip it removes and keeps the refused key.
+        CHECK(dir.write("labels.luau", "vise.log('RELOADED')\n"));
+        std::filesystem::last_write_time(dir.path / "labels.luau",
+            std::filesystem::file_time_type::clock::now() + std::chrono::seconds(2), ec);
+        for (int i = 0; i < 8 && !has_info(host.logs, "RELOADED"); ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(has_info(host.logs, "RELOADED"));
+        CHECK(!vise::core::game_ui_text_is_ours(kept));
+        CHECK(vise::core::game_ui_text_is_ours(stuck));
+
+        CHECK(dir.write("labels.luau", R"(
+            local UI = require("game_ui")
+            local words = string.rep("a", 255)
+            local count = 0
+            vise.on_tick(function()
+                if count == 128 then return end
+                count += 1
+                local id, warning = UI.map.poi("Point " .. count, {7, 8, 9}, "custom", {text = words})
+                assert(id == count and warning == nil, tostring(warning))
+                if count == 128 then vise.log("full text map saved") end
+            end)
+        )"));
+        CHECK(std::filesystem::remove(dir.path / "other.luau"));
+        std::filesystem::last_write_time(dir.path / "labels.luau",
+            std::filesystem::file_time_type::clock::now() + std::chrono::seconds(4), ec);
+        for (int i = 0; i < 136 && !has_info(host.logs, "full text map saved"); ++i)
+            CHECK(ticks(1));
+        CHECK(has_info(host.logs, "full text map saved"));
+        CHECK(dir.write("labels.luau", R"(
+            local UI = require("game_ui")
+            local rows = vise.storage.get("gameui_map_pois")
+            assert(#UI.map.list_pois() == 128 and rows[128].text == string.rep("a", 255))
+            vise.on_tick(UI.update)
+            vise.log("full text map loaded")
+        )"));
+        std::filesystem::last_write_time(dir.path / "labels.luau",
+            std::filesystem::file_time_type::clock::now() + std::chrono::seconds(6), ec);
+        for (int i = 0; i < 8 && !has_info(host.logs, "full text map loaded"); ++i)
+            CHECK(ticks(1));
+        CHECK(has_info(host.logs, "full text map loaded"));
+        CHECK(ticks(1));
+        const auto full_map_key = map_labels_hash_of(title, std::string(255u, 'a'));
+        CHECK(full_map_key != 0u);
+        CHECK(std::count_if(title.live.begin(), title.live.end(), [&](int32_t id) {
+            return title.labels.at(id) == full_map_key;
+        }) == 128);
+        CHECK(bind(nullptr) == VISE_OK);
+    }
+
+    // A core table ending at phone_app_poll answers not_supported to
+    // text keys, and so does a table that leaves them out.
+    CHECK(dir.write("labels.luau", R"(
+        local GameUI = require("game_ui")
+        local _, why = vise.gameui.text_key("Words")
+        local _, release_why = vise.gameui.text_key_release(1)
+        assert(release_why == why)
+        local _, refused = GameUI.blip({ coords = { 1, 2, 3 }, text = "Words" })
+        vise.log("OLD " .. string.sub(vise.gameui.status(), 1, 4) .. " " .. tostring(why) .. " "
+            .. tostring(GameUI.capabilities.text_keys) .. " " .. tostring(refused ~= nil))
+    )"));
+    runtime.hud_ready = true;
+    vise::core::game_ui_set_text_ready(runtime, false);
+    api = vise::core::make_game_ui_api(runtime);
+    {
+        const std::size_t old_size = offsetof(vise_gameui_api_v1, text_key);
+        std::vector<std::byte> old_table(old_size);
+        std::memcpy(old_table.data(), api, old_size);
+        const auto old_size32 = static_cast<uint32_t>(old_size);
+        std::memcpy(old_table.data() + offsetof(vise_gameui_api_v1, size), &old_size32,
+                    sizeof(old_size32));
+        Host host;
+        host.core.set_native_registry(&registry);
+        const auto bind = host.module.symbol<vise_luau_set_gameui_bridge_fn>(
+            "vise_luau_set_gameui_bridge");
+        CHECK(host.start());
+        CHECK(bind(reinterpret_cast<const vise_gameui_api_v1*>(old_table.data())) == VISE_OK);
+        CHECK(host.watch(dir.path) == VISE_OK);
+        for (int i = 0; i < 4 && host.logs.infos.empty(); ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0);
+        CHECK(has_info(host.logs, "OLD hud= not_supported false true"));
+        CHECK(bind(nullptr) == VISE_OK);
+    }
+    {
+        vise_gameui_api_v1 absent = *api;
+        absent.text_key = nullptr;
+        absent.text_key_release = nullptr;
+        Host host;
+        host.core.set_native_registry(&registry);
+        const auto bind = host.module.symbol<vise_luau_set_gameui_bridge_fn>(
+            "vise_luau_set_gameui_bridge");
+        CHECK(host.start());
+        CHECK(bind(&absent) == VISE_OK);
+        CHECK(host.watch(dir.path) == VISE_OK);
+        for (int i = 0; i < 4 && host.logs.infos.empty(); ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(has_info(host.logs, "OLD hud= not_supported false true"));
+        CHECK(bind(nullptr) == VISE_OK);
+    }
+
+    // Without the bridge, text is refused, never hashed as a stock label.
+    {
+        Host host;
+        host.core.set_native_registry(&registry);
+        CHECK(host.start());
+        CHECK(host.watch(dir.path) == VISE_OK);
+        for (int i = 0; i < 4 && host.logs.infos.empty(); ++i)
+            CHECK(host.core.dispatch(0.25) == VISE_OK);
+        CHECK(has_info(host.logs, "OLD game game ui bridge unavailable false true"));
+    }
+
+    vise::core::game_ui_text_reset();
+    return true;
+}
+
 } // namespace
 
 bool contains_line(const std::vector<std::string>& lines, std::string_view text)
@@ -9183,6 +9634,8 @@ int main(int argc, char** argv)
         return audio_opus_tests() ? 0 : 1;
     if (scenario == "game_ui_map_points")
         return game_ui_map_points_tests() ? 0 : 1;
+    if (scenario == "game_ui_labels")
+        return game_ui_labels_tests() ? 0 : 1;
     if (scenario == "error_messages")
         return error_messages_tests() ? 0 : 1;
     if (scenario == "phone_canvas")
@@ -9196,7 +9649,7 @@ int main(int argc, char** argv)
     if (scenario == "gameui_atlas")
         return gameui_atlas_tests() ? 0 : 1;
     std::fputs(
-        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, module_reload, settings_callbacks, gameui_cleanup, gameui_pages, gameui_ownership, gameui_demo, gameui_choices, menu_owners, menu_bridge_and_libs, list_menu_helpers, directory_watch, unload, audio_opus, game_ui_map_points, error_messages, phone_canvas, phone_contacts, ui_kit, or gameui_atlas\n",
+        "Expected unit, events, storage, input, linux_evdev_input, diagnostics, showcases, timers_hashes, require_and_config, module_reload, settings_callbacks, gameui_cleanup, gameui_pages, gameui_ownership, gameui_demo, gameui_choices, menu_owners, menu_bridge_and_libs, list_menu_helpers, directory_watch, unload, audio_opus, game_ui_map_points, game_ui_labels, error_messages, phone_canvas, phone_contacts, ui_kit, or gameui_atlas\n",
         stderr);
     return 2;
 }

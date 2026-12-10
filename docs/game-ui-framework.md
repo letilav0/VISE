@@ -102,6 +102,7 @@ partial bridge shows up in the detailed keys (`phone_apps`, `settings_rows`, ...
 | Text labels (`set_label`, `label`, `clear_label`) | **Luau** | - | - |
 | Minimap blips (`blip`, `remove_blip`) | **Luau** | - | 10 |
 | Map categories and POIs (`map.*`) | **Luau** | - | 10 |
+| Free-text labels on blips and POIs (`text`) | - | **Native** (`text_keys`) | 10 |
 | Overlay image (`image`) | **Luau**, if this build has `vise.ui.draw_image` | - | 8 |
 | Overlay sound (`sound`) | **Luau**, if this build has `vise.audio.play` | - | 9 |
 
@@ -111,8 +112,8 @@ is `"native"` while `capabilities.hint` stays `"luau"`. That is deliberate: the
 hint box is not the tip/toast/banner/big/card/choice family and the native table
 has no hint kind. The detailed capability keys are
 `notice_kinds`, `phone_apps`, `phone_contacts`, `phone_reminders`, `phone_messages`, `phone_feed`,
-`phone_wallpaper`, `phone_pictures`, `pause_rows`, `settings_rows` and
-`radio_stations`. `capabilities.map` is `"luau"` while the blip natives are
+`phone_wallpaper`, `phone_pictures`, `pause_rows`, `settings_rows`,
+`radio_stations` and `text_keys`. `capabilities.map` is `"luau"` while the blip natives are
 available and `false` otherwise.
 
 ### Why these surfaces need a bridge
@@ -373,6 +374,11 @@ tick under the script that made it, so `remove_blip`, `map.remove_poi` and
 `map.clear` answer `true` for it. A script that unloads before that tick
 leaves the blip on the map.
 
+A blip can carry a label. `label` is a stock game text label name (hashed
+with `vise.joaat`) or `u32` hash, as on POIs; `text` is the blip's own words
+(see free-text labels below). Give one or neither; a `label` that is neither a
+name nor a `u32` is refused.
+
 `image` draws through `vise.ui.draw_image` from a `vise.ui.on_hud` /
 `vise.ui.on_menu` callback, not from the tick. `sound` calls `vise.audio.play`.
 Both return `false` when this build does not have the API.
@@ -393,11 +399,15 @@ GameUI.map.close() -> boolean, err?
 ```
 
 `map.blip` is `GameUI.blip` with `coords` first; `opts` takes the same
-`style`, `color`, `sprite` and `scale` hashes. `map.category` registers or
-overrides a category: `label` (a game text label name or hash), `sprite`,
-`style`, `colour` (also accepted as `color`) and `scale`. Fields left out keep
-their current value. `map.poi` names a point in a category; `opts.label`
-overrides the category label and `opts.persist` (default `true`) saves it.
+`style`, `color`, `sprite`, `scale`, `label` and `text` options.
+`map.category` registers or overrides a category: `label` (a stock game text
+label name or `u32` hash), `text` (free text; not with `label`), `sprite`,
+`style`, `colour` (also accepted as `color`) and `scale`. Setting `text` clears
+the category's `label`, and setting `label` clears its `text`. Fields left out
+keep their current value. `map.poi` names a point in a category; `opts.label` or
+`opts.text` (not both) overrides the category's label, and `opts.persist`
+(default `true`) saves it. A point with neither shows the category's label, if
+it has one.
 
 Built-in categories and their verified hashes:
 
@@ -440,10 +450,32 @@ Verified blip natives used or documented (build 1.0.2.1):
 | `MAP::_PLAYER_ADD_ROUTE_TO_BLIP` | `0x0CC0B6F6B3F609C7` | `i32,i32->` | route (not used) |
 | `MAP::_SET_VERTICAL_INDICATOR_ON_BLIP` | `0xB4FE99E6417FB9C0` | `i32,b->b` | short range (not used) |
 
-`opts.label` is a game text label, not free text: the label hash goes through
-`_BLIP_SET_TEXT_BY_HASH`, so arbitrary words show nothing unless the title
-already has that label. `GameUI.set_label` can only rewrite labels the game
-already has.
+`opts.label` is a game text label, not free text: a `u32` hash or a label name
+hashed with `vise.joaat`, which shows nothing unless the title already has that
+label. `GameUI.set_label` can only rewrite labels the game already has.
+
+**Free-text labels.** For arbitrary words, pass `text = "..."` (UTF-8, 1..255
+bytes, no control characters). It needs the native bridge's text lookup hook
+(`capabilities.text_keys == "native"`); without it `text` returns an error
+instead of hashing the words. The words get a key from `vise.gameui.text_key`,
+which the blip holds until it is gone: `remove_blip`, `map.remove_poi`,
+`map.clear` and `close_all` give it back once the title removed the blip, and
+the blip is still tracked (with its key) when the title refused, so the next
+`GameUI.update` or `close_all` tries again. Reload and removal also attempt
+cleanup. Blips the title still refuses to remove keep their words.
+
+`text` is for names: a place's or a point's own words, not a value that
+changes (a distance, a countdown, a score). Each different text keeps its key
+and its words until the game exits, because the title may still be reading them
+after the blip is gone, so every new text uses up one of 1024 keys for the rest
+of the session. The same words again (another blip, a reload) reuse their key.
+The 1024 are labels' own, apart from the bridge's page, row and station words,
+so a full pool affects labels only. Past it, `vise.gameui.text_key` returns
+`false, "out_of_memory"` and a blip or POI with new `text` returns `nil` and
+that reason; words that have a key still get it, and blips placed already keep
+their words.
+Raw `vise.gameui.text_key` callers that unload without releasing also leave
+their key referenced for the session.
 
 Custom POIs (default `persist = true`) are saved as JSON under the
 `gameui_map_pois` key in `vise.storage`, at most 128. The script's total storage
@@ -625,8 +657,13 @@ VISE overlay.
 - Labels: 255 bytes; one label can be lent to one menu row at a time.
 - Blips: styles, colours and sprites are joaat hashes; `remove_blip` zeroes a
   4-byte out-ref.
-- Map POIs: at most 128 saved; a `label` must be a game text label, and the
-  built-in categories have no sprite because no POI sprite hash is verified.
+- Free-text labels (`text`): the native bridge's text hook; 1..255 bytes; at
+  most 1024 different texts a session (fewer where the title has its own texts
+  under some of the pool's hashes), kept until the game exits. For names, not
+  for values that change. A key is checked against the title's texts loaded
+  when it is first used; a text table the title loads later is not.
+- Map POIs: at most 128 saved; the built-in categories have no sprite because
+  no POI sprite hash is verified.
 - Radio: read-only in Luau. No string station setter in the exposed 1.0.2.1
   natives.
 - Notice kinds, HUD types/cards, groups, pages, movies, phone, pause, Settings

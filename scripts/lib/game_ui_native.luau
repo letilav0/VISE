@@ -10,7 +10,8 @@
 -- facade keeps its Luau fallbacks when the bridge is missing, offline or partial.
 --
 -- Routed to native: notice kinds, HUD types/cards, interaction groups, pages,
--- phone entries, pause rows, Settings sections/rows and radio stations/tiles.
+-- phone entries, pause rows, Settings sections/rows, radio stations/tiles and
+-- free-text keys.
 -- Stays Luau: the hint box (the native table has no hint kind), interaction
 -- prompts with at/entity (the native prompt is at the player only), the list
 -- menu / ask page, text labels, blips, image and sound.
@@ -951,6 +952,36 @@ local function build(g: NativeTable): any
         return true, nil
     end
 
+    if fn(g, "text_key") and fn(g, "text_key_release") then
+        function provider.text_key(text: string): (any, any)
+            if state_for(g) ~= state then
+                return false, "game ui bridge changed"
+            end
+            if type(text) ~= "string" then
+                return false, "text is not a string"
+            end
+            local hash, err = call(g.text_key, text)
+            if hash == false or hash == nil then
+                return false, err or "the native bridge refused the text key"
+            end
+            if type(hash) ~= "number" or hash == 0 then
+                return false, "the native bridge returned no text key"
+            end
+            return hash, nil
+        end
+
+        function provider.text_key_release(hash: number): (boolean, string?)
+            if state_for(g) ~= state then
+                return false, "game ui bridge changed"
+            end
+            local ok, err = call(g.text_key_release, hash)
+            if ok ~= true then
+                return false, err or "the native bridge refused the text key release"
+            end
+            return true, nil
+        end
+    end
+
     -- Surface truth from the native status line, so the facade does not claim a
     -- surface the native bridge still refuses. The status format is the core's
     -- own; only the tokens below are read.
@@ -975,6 +1006,11 @@ local function build(g: NativeTable): any
         end
         if has("pages=ready") or has("pages=symbols_ok") then
             c.page = "native"
+        end
+        if fn(g, "text_key") and fn(g, "text_key_release") and has("text=ready") then
+            c.text_keys = "native"
+        else
+            c.text_keys = false
         end
         if has("radio=ready") or has("radio=symbols_ok") then
             c.radio_stations = "native"

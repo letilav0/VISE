@@ -63,11 +63,14 @@ NUL-terminated UTF-8, at most 255 bytes, no control characters.
 
 The struct only grows at its end. After `picture_bind` come `game_atlas`,
 `texture_set_request`, and `texture_set_release` ([pictures.md](pictures.md)), then
-`phone_is_open`, `phone_screen_rect`, and `phone_set_screen_rect`.
+`phone_is_open`, `phone_screen_rect`, `phone_set_screen_rect`,
+`phone_contact_add`, `phone_contact_remove`, `phone_contact_poll`, and
+`phone_app_poll`.
 
 `text_key` and `text_key_release` follow `phone_app_poll`. Check that
 `size >= offsetof(field) + sizeof(field)` and the function pointer is non-null
-before calling either function.
+before calling either function. The Luau plugin binds older tables and returns
+`not_supported` when either entry is missing.
 
 `text_key` returns a key for nonempty text on the game thread. Equal text shares
 a key. Each successful call takes a reference, and `text_key_release` drops
