@@ -13,6 +13,8 @@ add_library(vise_offline_core STATIC
     src/hook_memory.cpp
     src/interaction_text.cpp
     src/outfit_collections.cpp
+    src/model_outfits.cpp
+    src/outfit_items.cpp
     src/vehicle_create.cpp
     src/timecycle_vars.cpp
     src/inline_hook.cpp

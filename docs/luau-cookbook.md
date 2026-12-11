@@ -843,6 +843,177 @@ end)
 - After a fault in the game's code the native turns itself off until the game restarts; calls then raise an error.
 - Offered when the game's profile has `hooks.outfit_collections` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
 
+## Dressing a Ped in a Model's Outfit
+
+An outfit collection only takes clothes the game has loaded: `MISC::_INSERT_OUTFIT_COLLECTION_ITEM` returns `false` for the others. The clothes of a ped model's outfits, such as a police model's uniform, are loaded while a ped of that model is near, and the game's own way to ask for them, `MISC::_REQUEST_OUTFIT_FROM_MODEL`, is a script task a mod can't wait on. `VISE::_REQUEST_MODEL_OUTFIT` asks the game to load one of a model's outfits and hands back the outfit request; once it has streamed in, the outfit's clothes go into a collection and onto a ped as in [Dressing a Ped From an Outfit Collection](#dressing-a-ped-from-an-outfit-collection).
+
+This example puts a police uniform over the player's own clothes on `F8`. The clothes are the mod's own data: the item and variant hashes of the pieces it wants, here those of the street uniform of one police model.
+
+```luau
+local MODEL = "0x9A48388B0AD1E29F" -- vise-validate: model-hash (s_m_x_pg_policeambient_00)
+local OUTFIT = 0xDC7E739B -- one of that model's outfits
+-- The pieces, each as "0x<variant><item>", the form MISC::_INSERT_OUTFIT_COLLECTION_ITEM takes.
+local PIECES = {
+    "0x44E21C9003B49E0F", "0x1E2F08344EFA7DCE", "0x44E21C90B324B7E8", -- vise-validate: ignore
+    "0x8B3A54BCB7591832", "0x44E21C909774A3AB", "0x44E21C9004E13C86", -- vise-validate: ignore
+}
+local NONE = string.rep("\0", 16) -- what a refused request comes back as
+local GIVE_UP_S = 15
+
+local function player(): string
+    return vise.native.call("PLAYER::PLAYER_PED_ID", "->h")
+end
+
+type Step = "idle" | "streaming" | "loading"
+local step: Step = "idle"
+local outfit: string? = nil -- the model outfit request
+local coll: number? = nil -- own clothes plus the uniform
+local look: string? = nil -- the collection's request
+local waited = 0
+
+-- Releases everything this example holds.
+local function let_go()
+    if coll ~= nil then
+        pcall(vise.native.call, "MISC::_RELEASE_OUTFIT_COLLECTION", "i32->", coll)
+    end
+    if outfit ~= nil then
+        pcall(vise.native.call, "MISC::_RELEASE_OUTFIT_REQUEST", "h->", outfit)
+    end
+    coll, outfit, look, step = nil, nil, nil, "idle"
+end
+
+vise.on_unload(function(reason: string)
+    if reason ~= "shutdown" then
+        let_go()
+    end
+end)
+
+-- The player's clothes with the uniform's pieces over them, loading. False when
+-- a piece was refused or the load was not taken.
+local function dress(): boolean
+    local c = vise.native.call("MISC::_REQUEST_OUTFIT_COLLECTION", "->i32")
+    coll = c
+    vise.native.call("MISC::_COPY_PED_OUTFIT_TO_COLLECTION", "h,i32->b", player(), c)
+    for _, piece in PIECES do
+        if not vise.native.call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "i32,u64->b", c, piece) then
+            return false
+        end
+    end
+    return vise.native.call("VISE::_LOAD_OUTFIT_COLLECTION", "i32->b", c)
+end
+
+local function tick(dt: number)
+    if step == "idle" then
+        if vise.input.just_pressed("F8") then
+            local req = vise.native.call("VISE::_REQUEST_MODEL_OUTFIT", "u64,u32->h", MODEL, OUTFIT)
+            if req == NONE then
+                vise.log("the game refused the model's outfit")
+                return
+            end
+            outfit, waited, step = req, 0, "streaming"
+        end
+        return
+    end
+    waited += dt
+    if waited > GIVE_UP_S then
+        vise.log("the uniform did not load in time")
+        let_go()
+    elseif step == "streaming" then
+        if vise.native.call("MISC::_HAS_OUTFIT_REQUEST_LOADED", "h->b", outfit) then
+            if dress() then
+                step, waited = "loading", 0
+            else
+                vise.log("a piece of the uniform was refused")
+                let_go()
+            end
+        end
+    else
+        look = look or vise.native.call("MISC::_GET_APPEARANCE_OF_OUTFIT_COLLECTION", "i32->h", coll)
+        if vise.native.call("MISC::_HAS_OUTFIT_REQUEST_LOADED", "h->b", look) then
+            vise.native.call("INVENTORY::_APPLY_INVENTORY_ITEM_TO_PED", "h,h,b->b", player(), look, false)
+            let_go() -- the player is dressed: both requests can go
+        end
+    end
+end
+
+vise.on_tick(function(dt: number)
+    if not vise.native.available() then
+        return
+    end
+    -- An error in a tick handler turns the handler off for good, so the steps run under pcall.
+    local ok, err = pcall(tick, dt)
+    if not ok then
+        vise.log("uniform: " .. tostring(err))
+        pcall(let_go)
+    end
+end)
+```
+
+- It returns the request as a 16-byte `"h"` value, or 16 zero bytes when the model is not known, the outfit is not one of its own, or the game refused the request. Do not pass a refused request to any other native.
+- The outfit is one of the model's own: `PED::_GET_EQUIPPED_OUTFIT_FOR_PED` gives it for a ped of that model. Outfit hashes are names many models share, each with its own clothes for it, so the model decides which clothes load. VISE checks the model's list of outfits first, as the game's own `MISC::_REQUEST_OUTFIT_FROM_MODEL` does.
+- Release every request that was not refused with `MISC::_RELEASE_OUTFIT_REQUEST`: until then the game keeps that outfit's clothes in memory. A ped that is already dressed keeps its clothes when the request goes; keep the request while your mod may still put pieces of the outfit into a collection.
+- VISE gives the game no callbacks for the request, the same as `MISC::_REQUEST_OUTFIT_PRELOAD` does for the game's preset outfits: poll `MISC::_HAS_OUTFIT_REQUEST_LOADED`.
+- Tested in game 1.0.2.1 with no police officer anywhere near: a collection took two to four of the six pieces above before the request and all six once it had streamed in (0.3 to 0.5 s later); the player then wore the whole uniform, cap, sunglasses and belt included, and got their own clothes back from a copy made beforehand. A made-up outfit hash and an unknown model came back as 16 zero bytes.
+- After a fault in the game's code the native turns itself off until the game restarts; calls then raise an error.
+- Offered when the game's profile has `hooks.model_outfits` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
+
+## Reading an Outfit Collection's Items
+
+The game's natives add items to an outfit collection, remove them and filter them by tag, but none lists them: a script can copy a ped's look into a collection and still not know what is in it. `VISE::_GET_OUTFIT_COLLECTION_ITEM` reads one item of a collection by its index, in the form `MISC::_INSERT_OUTFIT_COLLECTION_ITEM` takes back.
+
+This example logs what the player wears on `F7` and marks the items that carry the tag `skin`.
+
+```luau
+local NONE = "0x0000000000000000" -- past the last item
+
+-- Every item of a collection, each as "0x<variant><item>".
+local function items_of(c: number): { string }
+    local out = {}
+    for i = 0, 1023 do
+        local item = vise.native.call("VISE::_GET_OUTFIT_COLLECTION_ITEM", "i32,i32->u64", c, i)
+        if item == NONE then
+            break
+        end
+        table.insert(out, item)
+    end
+    return out
+end
+
+-- True when the item carries the tag. No native lists an item's tags, so the
+-- item gets a collection of its own and the tag filter says whether it took it out.
+local function has_tag(item: string, tag: number): boolean
+    local c = vise.native.call("MISC::_REQUEST_OUTFIT_COLLECTION", "->i32")
+    local has = vise.native.call("MISC::_INSERT_OUTFIT_COLLECTION_ITEM", "i32,u64->b", c, item)
+        and vise.native.call("MISC::_REMOVE_OUTFIT_COLLECTION_ITEMS_WITH_TAG", "i32,u32->b", c, tag)
+    vise.native.call("MISC::_RELEASE_OUTFIT_COLLECTION", "i32->", c)
+    return has
+end
+
+local SKIN = vise.joaat("skin")
+
+vise.on_tick(function()
+    if not vise.native.available() or not vise.input.just_pressed("F7") then
+        return
+    end
+    local me = vise.native.call("PLAYER::PLAYER_PED_ID", "->h")
+    local c = vise.native.call("MISC::_REQUEST_OUTFIT_COLLECTION", "->i32")
+    vise.native.call("MISC::_COPY_PED_OUTFIT_TO_COLLECTION", "h,i32->b", me, c)
+    for _, item in items_of(c) do
+        vise.log(item .. (if has_tag(item, SKIN) then "  skin" else ""))
+    end
+    vise.native.call("MISC::_RELEASE_OUTFIT_COLLECTION", "i32->", c)
+end)
+```
+
+- It returns `"0x0000000000000000"` past the last item, for a negative index, and for a handle that is not a live collection. Like every `u64` return this is a string, not `nil`, so compare with it.
+- A copied look holds the ped's body as well as its clothes: head, skin, hair and teeth are items too. Put a copy with its body taken out on a ped and the ped loses its head. Tell the two apart by tag before you move items from one look to another.
+- `MISC::_REMOVE_OUTFIT_COLLECTION_ITEMS_WITH_TAG` takes out one item per call and returns `false` once none is left: call it until then to take out every item with a tag.
+- Tags seen on the protagonists' items in game 1.0.2.1 (`vise.joaat` of the name): body `head`, `heads`, `hair`, `hairstyles`, `eyes`, `skin`, `teeth`, `stubble`; clothes `tops`, `tshirts`, `bras`, `bikini`, `bottoms`, `shorts`, `skirts`, `shoes`, `footwear`, `accessories`, `necklaces`, `bracelets`, `watches`, `piercings`. One item often carries several. Some items carry none of these names.
+- VISE reads the game's record of the collection while it holds the lock the game itself takes for these records, and only on the game's script thread. It never changes a collection.
+- Tested in game 1.0.2.1: the 38 items of Lucia's own look, read in one tick; 12 of them carry a body tag and 10 a clothes tag.
+- After a fault in the game's code the native releases the lock and turns itself off until the game restarts; calls then raise an error.
+- Offered when the game's profile has `hooks.outfit_items` (`profiles/1.0.2.1.json` does). Calling it on a VISE without it raises an error, so wrap the call in `pcall` if your mod should run there too.
+
 ## Putting a Vehicle in the World
 
 `VISE::_CREATE_VEHICLE` puts a vehicle of any model in the world. The game's own create native, `VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC`, hands back a script task that a mod has no way to make or wait on, so VISE hands the same request to the game's vehicle create queue directly. The model has to be loaded first, and the vehicle appears a tick or two later.

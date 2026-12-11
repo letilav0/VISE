@@ -68,6 +68,8 @@ VISE_BUILTIN_NATIVE_NAMES: frozenset[str] = frozenset(
         "VISE::_CLEAR_TEXT_LABEL",
         "VISE::_ADD_TEXT_MESSAGE",
         "VISE::_LOAD_OUTFIT_COLLECTION",
+        "VISE::_REQUEST_MODEL_OUTFIT",
+        "VISE::_GET_OUTFIT_COLLECTION_ITEM",
         "VISE::_CREATE_VEHICLE",
         "VISE::_CREATE_PED",
         "VISE::_SHOW_OBJECTIVE",

@@ -11,6 +11,8 @@
 #include <vise/text_labels.hpp>
 #include <vise/text_messages.hpp>
 #include <vise/outfit_collections.hpp>
+#include <vise/model_outfits.hpp>
+#include <vise/outfit_items.hpp>
 #include <vise/timecycle_vars.hpp>
 #include <vise/vehicle_create.hpp>
 
@@ -381,6 +383,8 @@ bool test_profile_locators_find_their_layout()
     CHECK(loaded.profile.text_labels.has_value());
     CHECK(loaded.profile.text_messages.has_value());
     CHECK(loaded.profile.outfit_collections.has_value());
+    CHECK(loaded.profile.model_outfits.has_value());
+    CHECK(loaded.profile.outfit_items.has_value());
     CHECK(loaded.profile.vehicle_create.has_value());
     CHECK(loaded.profile.timecycle_vars.has_value());
     CHECK(loaded.profile.objective_text.has_value());
@@ -390,6 +394,8 @@ bool test_profile_locators_find_their_layout()
     const std::span<const LocatorStep> labels_locator = loaded.profile.text_labels->locate;
     const std::span<const LocatorStep> messages_locator = loaded.profile.text_messages->locate;
     const std::span<const LocatorStep> outfits_locator = loaded.profile.outfit_collections->locate;
+    const std::span<const LocatorStep> model_outfits_locator = loaded.profile.model_outfits->locate;
+    const std::span<const LocatorStep> outfit_items_locator = loaded.profile.outfit_items->locate;
     const std::span<const LocatorStep> vehicles_locator = loaded.profile.vehicle_create->locate;
     const std::span<const LocatorStep> timecycle_locator = loaded.profile.timecycle_vars->locate;
     const std::span<const LocatorStep> objective_locator = loaded.profile.objective_text->locate;
@@ -399,13 +405,16 @@ bool test_profile_locators_find_their_layout()
     CHECK(check_locator(labels_locator).empty());
     CHECK(check_locator(messages_locator).empty());
     CHECK(check_locator(outfits_locator).empty());
+    CHECK(check_locator(model_outfits_locator).empty());
+    CHECK(check_locator(outfit_items_locator).empty());
     CHECK(check_locator(vehicles_locator).empty());
     CHECK(check_locator(timecycle_locator).empty());
     CHECK(check_locator(objective_locator).empty());
 
     for (const auto locator : {context_locator, hint_locator, text_locator, labels_locator,
-                               messages_locator, outfits_locator, vehicles_locator,
-                               timecycle_locator, objective_locator}) {
+                               messages_locator, outfits_locator, model_outfits_locator,
+                               outfit_items_locator, vehicles_locator, timecycle_locator,
+                               objective_locator}) {
         Image image(0x80000u, 0x1000u, 0x60000u);
         const auto placed = lay_out(locator, image, 0x2000u, 0x70000u);
         const auto result = locate_code(locator, image.view());
@@ -523,6 +532,34 @@ bool test_profile_locators_find_their_layout()
     CHECK(outfits_hook.request == outfits_placed.find("request")->second);
     CHECK(!outfit_collections_from_located(partial, outfits_hook));
     CHECK(!outfit_collections_from_located(failed, outfits_hook));
+
+    // The model outfits' result fills ModelOutfitsHook.
+    Image model_outfits_image(0x80000u, 0x1000u, 0x60000u);
+    const auto model_outfits_placed =
+        lay_out(model_outfits_locator, model_outfits_image, 0x2000u, 0x70000u);
+    const auto model_outfits_located =
+        locate_code(model_outfits_locator, model_outfits_image.view());
+    ModelOutfitsHook model_outfits_hook{};
+    CHECK(model_outfits_from_located(model_outfits_located, model_outfits_hook));
+    CHECK(model_outfits_hook.outfits == model_outfits_placed.find("outfits")->second);
+    CHECK(model_outfits_hook.outfit_id == model_outfits_placed.find("outfit_id")->second);
+    CHECK(model_outfits_hook.request == model_outfits_placed.find("request")->second);
+    CHECK(!model_outfits_from_located(partial, model_outfits_hook));
+    CHECK(!model_outfits_from_located(failed, model_outfits_hook));
+
+    // The outfit items' result fills OutfitItemsHook.
+    Image outfit_items_image(0x80000u, 0x1000u, 0x60000u);
+    const auto outfit_items_placed =
+        lay_out(outfit_items_locator, outfit_items_image, 0x2000u, 0x70000u);
+    const auto outfit_items_located = locate_code(outfit_items_locator, outfit_items_image.view());
+    OutfitItemsHook outfit_items_hook{};
+    CHECK(outfit_items_from_located(outfit_items_located, outfit_items_hook));
+    CHECK(outfit_items_hook.lock == outfit_items_placed.find("lock")->second);
+    CHECK(outfit_items_hook.enter == outfit_items_placed.find("enter")->second);
+    CHECK(outfit_items_hook.leave == outfit_items_placed.find("leave")->second);
+    CHECK(outfit_items_hook.record == outfit_items_placed.find("record")->second);
+    CHECK(!outfit_items_from_located(partial, outfit_items_hook));
+    CHECK(!outfit_items_from_located(failed, outfit_items_hook));
 
     // The vehicle create result fills VehicleCreateHook.
     Image vehicles_image(0x80000u, 0x1000u, 0x60000u);

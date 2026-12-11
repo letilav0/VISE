@@ -145,6 +145,34 @@ struct OutfitCollectionsHook {
     std::vector<LocatorStep> locate;
 };
 
+// What VISE::_REQUEST_MODEL_OUTFIT needs to load one of a ped model's
+// outfits: the game function that gives a model's list of outfits
+// (`outfits`), the one that makes the id of one of them (`outfit_id`), and the
+// one that asks for an outfit by its id (`request`: out, id, owner, context,
+// two callback delegates). Given only as code patterns: `locate` (see
+// vise/code_locator.hpp) needs steps of those three names, and VISE fills the
+// fields in from the running game.
+struct ModelOutfitsHook {
+    uint32_t outfits = 0;
+    uint32_t outfit_id = 0;
+    uint32_t request = 0;
+    std::vector<LocatorStep> locate;
+};
+
+// What VISE::_GET_OUTFIT_COLLECTION_ITEM needs to read an outfit collection's
+// items: the lock the game holds while it uses a collection record (`lock`,
+// data), the functions that take and drop that lock (`enter`, `leave`), and
+// the one that gives the record of a collection handle (`record`). Given only
+// as code patterns: `locate` (see vise/code_locator.hpp) needs steps of those
+// four names, and VISE fills the fields in from the running game.
+struct OutfitItemsHook {
+    uint32_t lock = 0;
+    uint32_t enter = 0;
+    uint32_t leave = 0;
+    uint32_t record = 0;
+    std::vector<LocatorStep> locate;
+};
+
 // What VISE::_CREATE_VEHICLE needs to put a vehicle in the world: the game
 // function its create queue takes requests through (`submit`: request,
 // callbacks, status; returns the request id). Given only as code patterns:
@@ -231,6 +259,8 @@ struct Profile {
     std::optional<TextLabelsHook> text_labels;
     std::optional<TextMessagesHook> text_messages;
     std::optional<OutfitCollectionsHook> outfit_collections;
+    std::optional<ModelOutfitsHook> model_outfits;
+    std::optional<OutfitItemsHook> outfit_items;
     std::optional<VehicleCreateHook> vehicle_create;
     std::optional<TimecycleVarsHook> timecycle_vars;
     std::optional<GameWatchdogHook> game_watchdog;
