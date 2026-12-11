@@ -7,6 +7,8 @@
 #include <vise/hud_hint.hpp>
 #include <vise/interaction_text.hpp>
 #include <vise/outfit_collections.hpp>
+#include <vise/model_outfits.hpp>
+#include <vise/outfit_items.hpp>
 #include <vise/vehicle_create.hpp>
 #include <vise/inline_hook.hpp>
 #include <vise/native_registry.hpp>
@@ -771,6 +773,106 @@ std::string offer_outfit_collections(const vise::core::OutfitCollectionsHook& ho
         registry.register_native(vise::core::outfit_collection_load_native_hash,
                                  &vise::core::outfit_collection_load_native, &state,
                                  vise::core::outfit_collection_load_native_name) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
+// VISE::_REQUEST_MODEL_OUTFIT's fault latch: one for the whole process, so a
+// core restart inside the same game keeps the native off after a fault.
+std::atomic<bool> g_model_outfits_faulted{false};
+
+// VISE::_REQUEST_MODEL_OUTFIT turns itself off after a fault; this says so.
+void log_model_outfits_fault(const void* target, const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::model_outfit_request_native_name) +
+                              ": game request faulted; it is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state` and registers VISE::_REQUEST_MODEL_OUTFIT. Returns why the native is
+// not offered, or "" when it is. The functions it calls must lie in executable
+// game code.
+std::string offer_model_outfits(const vise::core::ModelOutfitsHook& hook,
+                                uint64_t image_base,
+                                uint32_t image_size,
+                                vise::core::ModelOutfitsNative& state,
+                                vise::core::NativeRegistry& registry)
+{
+    if (!vise::core::resolve_model_outfits(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    for (const void* fn : {reinterpret_cast<const void*>(state.game.outfits),
+                           reinterpret_cast<const void*>(state.game.outfit_id),
+                           reinterpret_cast<const void*>(state.game.request)}) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(fn), image_base, image_size)) {
+            state.game = {};
+            return "an address is not executable game code";
+        }
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_model_outfits_fault;
+    state.fault_latch = &g_model_outfits_faulted;
+    if (registry.contains(vise::core::model_outfit_request_native_hash) ||
+        registry.register_native(vise::core::model_outfit_request_native_hash,
+                                 &vise::core::model_outfit_request_native, &state,
+                                 vise::core::model_outfit_request_native_name) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
+// VISE::_GET_OUTFIT_COLLECTION_ITEM's fault latch: one for the whole process,
+// so a core restart inside the same game keeps the native off after a fault.
+std::atomic<bool> g_outfit_items_faulted{false};
+
+// VISE::_GET_OUTFIT_COLLECTION_ITEM turns itself off after a fault; this says so.
+void log_outfit_items_fault(const void* target, const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::outfit_collection_item_native_name) +
+                              ": reading a collection faulted; it is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Resolves the addresses `hook` holds (found by its code patterns) into
+// `state` and registers VISE::_GET_OUTFIT_COLLECTION_ITEM. Returns why the
+// native is not offered, or "" when it is. The functions it calls must lie in
+// executable game code; the lock must not.
+std::string offer_outfit_items(const vise::core::OutfitItemsHook& hook,
+                               uint64_t image_base,
+                               uint32_t image_size,
+                               vise::core::OutfitItemsNative& state,
+                               vise::core::NativeRegistry& registry)
+{
+    if (!vise::core::resolve_outfit_items(hook, image_base, image_size, state.game))
+        return "an address lies outside the game";
+    for (const void* fn : {reinterpret_cast<const void*>(state.game.enter),
+                           reinterpret_cast<const void*>(state.game.leave),
+                           reinterpret_cast<const void*>(state.game.record)}) {
+        if (!is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(fn), image_base, image_size)) {
+            state.game = {};
+            return "an address is not executable game code";
+        }
+    }
+    if (is_exec_in_image_bounds(reinterpret_cast<uintptr_t>(state.game.lock), image_base, image_size)) {
+        state.game = {};
+        return "the lock lies in code, not data";
+    }
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_outfit_items_fault;
+    state.fault_latch = &g_outfit_items_faulted;
+    if (registry.contains(vise::core::outfit_collection_item_native_hash) ||
+        registry.register_native(vise::core::outfit_collection_item_native_hash,
+                                 &vise::core::outfit_collection_item_native, &state,
+                                 vise::core::outfit_collection_item_native_name) != VISE_OK) {
         state.game = {};
         return "it could not be registered";
     }
@@ -3005,6 +3107,8 @@ private:
             vise::core::TextLabelsNative text_labels_state{};
             vise::core::TextMessagesNative text_messages_state{};
             vise::core::OutfitCollectionsNative outfit_collections_state{};
+            vise::core::ModelOutfitsNative model_outfits_state{};
+            vise::core::OutfitItemsNative outfit_items_state{};
             vise::core::VehicleCreateNative vehicle_create_state{};
             TimecycleUpdateHook* timecycle_hook_state = nullptr;
             TimecycleHookRemoval timecycle_hook_removal{timecycle_hook_state};
@@ -3112,6 +3216,10 @@ private:
                 matched_profile->text_messages;
             std::optional<vise::core::OutfitCollectionsHook> outfit_collections_cfg =
                 matched_profile->outfit_collections;
+            std::optional<vise::core::ModelOutfitsHook> model_outfits_cfg =
+                matched_profile->model_outfits;
+            std::optional<vise::core::OutfitItemsHook> outfit_items_cfg =
+                matched_profile->outfit_items;
             std::optional<vise::core::VehicleCreateHook> vehicle_create_cfg =
                 matched_profile->vehicle_create;
             std::optional<vise::core::TimecycleVarsHook> timecycle_vars_cfg =
@@ -3126,6 +3234,8 @@ private:
             const bool locate_labels = text_labels_cfg.has_value();
             const bool locate_messages = text_messages_cfg.has_value();
             const bool locate_outfits = outfit_collections_cfg.has_value();
+            const bool locate_model_outfits = model_outfits_cfg.has_value();
+            const bool locate_outfit_items = outfit_items_cfg.has_value();
             const bool locate_vehicles = vehicle_create_cfg.has_value();
             const bool locate_timecycle = timecycle_vars_cfg.has_value();
             const bool locate_objective = objective_text_cfg.has_value();
@@ -3138,7 +3248,8 @@ private:
                                        "' has no hooks.game_watchdog; the game's watchdog keeps running");
             }
             if (locate_context || locate_hint || locate_text || locate_labels || locate_messages ||
-                locate_outfits || locate_vehicles || locate_timecycle || locate_watchdog ||
+                locate_outfits || locate_model_outfits || locate_outfit_items || locate_vehicles ||
+                locate_timecycle || locate_watchdog ||
                 locate_objective) {
                 const auto search_start = std::chrono::steady_clock::now();
                 std::string code_problem;
@@ -3150,6 +3261,8 @@ private:
                 vise::core::LocatorResult labels_located{};
                 vise::core::LocatorResult messages_located{};
                 vise::core::LocatorResult outfits_located{};
+                vise::core::LocatorResult model_outfits_located{};
+                vise::core::LocatorResult outfit_items_located{};
                 vise::core::LocatorResult vehicles_located{};
                 vise::core::LocatorResult timecycle_located{};
                 vise::core::LocatorResult watchdog_located{};
@@ -3161,6 +3274,8 @@ private:
                     labels_located.error = code_problem;
                     messages_located.error = code_problem;
                     outfits_located.error = code_problem;
+                    model_outfits_located.error = code_problem;
+                    outfit_items_located.error = code_problem;
                     vehicles_located.error = code_problem;
                     timecycle_located.error = code_problem;
                     watchdog_located.error = code_problem;
@@ -3190,6 +3305,18 @@ private:
                         outfits_located = locate_in_game(outfit_collections_cfg->locate,
                                                          matched_base, match->identity.image_size,
                                                          code_ranges);
+                    }
+                    if (locate_model_outfits) {
+                        model_outfits_located = locate_in_game(model_outfits_cfg->locate,
+                                                               matched_base,
+                                                               match->identity.image_size,
+                                                               code_ranges);
+                    }
+                    if (locate_outfit_items) {
+                        outfit_items_located = locate_in_game(outfit_items_cfg->locate,
+                                                              matched_base,
+                                                              match->identity.image_size,
+                                                              code_ranges);
                     }
                     if (locate_vehicles) {
                         vehicles_located = locate_in_game(vehicle_create_cfg->locate, matched_base,
@@ -3315,6 +3442,38 @@ private:
                                                     : outfits_located.error) +
                                 ")");
                         outfit_collections_cfg.reset();
+                    }
+                }
+                if (locate_model_outfits) {
+                    vise::core::ModelOutfitsHook located_model_outfits{};
+                    if (model_outfits_located.ok &&
+                        vise::core::model_outfits_from_located(model_outfits_located,
+                                                               located_model_outfits)) {
+                        model_outfits_cfg = std::move(located_model_outfits);
+                    } else {
+                        log(VISE_LOG_WARN,
+                            std::string(vise::core::model_outfit_request_native_name) +
+                                " not offered: its game code was not found (" +
+                                (model_outfits_located.ok ? std::string("an address has no step")
+                                                          : model_outfits_located.error) +
+                                ")");
+                        model_outfits_cfg.reset();
+                    }
+                }
+                if (locate_outfit_items) {
+                    vise::core::OutfitItemsHook located_outfit_items{};
+                    if (outfit_items_located.ok &&
+                        vise::core::outfit_items_from_located(outfit_items_located,
+                                                              located_outfit_items)) {
+                        outfit_items_cfg = std::move(located_outfit_items);
+                    } else {
+                        log(VISE_LOG_WARN,
+                            std::string(vise::core::outfit_collection_item_native_name) +
+                                " not offered: its game code was not found (" +
+                                (outfit_items_located.ok ? std::string("an address has no step")
+                                                         : outfit_items_located.error) +
+                                ")");
+                        outfit_items_cfg.reset();
                     }
                 }
                 if (locate_vehicles) {
@@ -3472,6 +3631,44 @@ private:
                 } else {
                     log(VISE_LOG_WARN,
                         std::string(vise::core::outfit_collection_load_native_name) +
+                            " not offered: " + refused);
+                }
+            }
+
+            // VISE::_REQUEST_MODEL_OUTFIT, one of a ped model's outfits loaded
+            // without a ped of that model: offered only when the profile's
+            // hooks.model_outfits code patterns found the game's functions.
+            if (model_outfits_cfg.has_value()) {
+                const std::string refused =
+                    offer_model_outfits(*model_outfits_cfg, matched_base,
+                                        match->identity.image_size, model_outfits_state,
+                                        native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        std::string(vise::core::model_outfit_request_native_name) +
+                            " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN,
+                        std::string(vise::core::model_outfit_request_native_name) +
+                            " not offered: " + refused);
+                }
+            }
+
+            // VISE::_GET_OUTFIT_COLLECTION_ITEM, the items of an outfit
+            // collection: offered only when the profile's hooks.outfit_items
+            // code patterns found the game's collection records and their lock.
+            if (outfit_items_cfg.has_value()) {
+                const std::string refused =
+                    offer_outfit_items(*outfit_items_cfg, matched_base,
+                                       match->identity.image_size, outfit_items_state,
+                                       native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        std::string(vise::core::outfit_collection_item_native_name) +
+                            " ready (found by the profile's code patterns)");
+                } else {
+                    log(VISE_LOG_WARN,
+                        std::string(vise::core::outfit_collection_item_native_name) +
                             " not offered: " + refused);
                 }
             }

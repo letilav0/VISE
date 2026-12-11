@@ -1088,7 +1088,9 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
         for (const auto& entry : hooks_val->object()) {
             if (entry.first == "hud_hint" || entry.first == "interaction_text" ||
                 entry.first == "text_labels" || entry.first == "text_messages" ||
-                entry.first == "outfit_collections" || entry.first == "vehicle_create" ||
+                entry.first == "outfit_collections" || entry.first == "model_outfits" ||
+                entry.first == "outfit_items" ||
+                entry.first == "vehicle_create" ||
                 entry.first == "timecycle_vars" ||
                 entry.first == "game_watchdog" || entry.first == "objective_text" ||
                 entry.first == "native_watch")
@@ -1481,6 +1483,72 @@ ProfileParseResult parse_profile_json(std::string_view json_text)
                                   "'hooks.outfit_collections.locate' needs a step named 'request'");
             }
             profile.outfit_collections = std::move(outfits);
+        }
+
+        if (const auto* mo_val = find_member(*hooks_val, "model_outfits")) {
+            if (mo_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.model_outfits' must be an object");
+            }
+            for (const auto& entry : mo_val->object()) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.model_outfits." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*mo_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.model_outfits' needs locate");
+            }
+            ModelOutfitsHook model_outfits{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.model_outfits.locate",
+                                                          model_outfits.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"outfits", "outfit_id", "request"}) {
+                if (!locator_has_step(model_outfits.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.model_outfits.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.model_outfits = std::move(model_outfits);
+        }
+
+        if (const auto* oi_val = find_member(*hooks_val, "outfit_items")) {
+            if (oi_val->kind != JsonValue::Kind::object) {
+                return make_error(ProfileError::invalid_field,
+                                  "field 'hooks.outfit_items' must be an object");
+            }
+            for (const auto& entry : oi_val->object()) {
+                if (entry.first != "locate") {
+                    return make_error(ProfileError::unknown_field,
+                                      "unknown field 'hooks.outfit_items." + entry.first + "'");
+                }
+            }
+            const auto* locate_val = find_member(*oi_val, "locate");
+            if (!locate_val) {
+                return make_error(ProfileError::missing_field,
+                                  "'hooks.outfit_items' needs locate");
+            }
+            OutfitItemsHook outfit_items{};
+            ProfileError kind = ProfileError::none;
+            if (const std::string problem = parse_locator(*locate_val, "hooks.outfit_items.locate",
+                                                          outfit_items.locate, kind);
+                !problem.empty()) {
+                return make_error(kind, problem);
+            }
+            for (const char* field : {"lock", "enter", "leave", "record"}) {
+                if (!locator_has_step(outfit_items.locate, field)) {
+                    return make_error(ProfileError::missing_field,
+                                      std::string("'hooks.outfit_items.locate' needs a step named '") +
+                                          field + "'");
+                }
+            }
+            profile.outfit_items = std::move(outfit_items);
         }
 
         if (const auto* vc_val = find_member(*hooks_val, "vehicle_create")) {

@@ -76,6 +76,69 @@
         }
       ]
     },
+    "model_outfits": {
+      "locate": [
+        {
+          "name": "from_model",
+          "scan": "41 57 41 56 56 57 53 48 83 EC 40 44 89 CE 4C 89 C7 89 D3 49 89 CE E8 ?? ?? ?? ?? 48 85 C0 74 ?? 8B 48 04 48 85 C9 74 ?? 48 8B 40 08 48 C1 E1 05 31 D2 39 1C 10 74 ?? 48 83 C2 20 48 39 D1 75 ?? 89 F1 48 83 C4 40 5B 5F 5E 41 5E 41 5F E9 ?? ?? ?? ?? 4C 8D 7C 24 34 4C 89 F2 41 89 D8 4C 89 F9 E8 ?? ?? ?? ?? 41 8B 57 08 49 8B 07 48 8D 4C 24 28 41 89 F0 89 51 08 48 89 FA 48 89 01 E8 ?? ?? ?? ??"
+        },
+        {
+          "name": "outfits",
+          "from": "from_model",
+          "rel32": "0x17",
+          "expect": "56 57 53 48 83 EC 20 48 8B 3D ?? ?? ?? ?? 48 85 FF 0F 94 C0 48 85 C9 0F 94 C2 08 C2"
+        },
+        {
+          "name": "outfit_id",
+          "from": "from_model",
+          "rel32": "0x61",
+          "expect": "56 48 83 EC 20 48 89 CE 48 B8 00 00 00 00 00 00 03 FF 44 89 01 48 89 41 04 45 85 C0 74 ??"
+        },
+        {
+          "name": "outfit_task",
+          "from": "from_model",
+          "rel32": "0x7E",
+          "expect": "41 57 41 56 41 55 41 54 56 57 53 48 81 EC 10 01 00 00"
+        },
+        {
+          "name": "request",
+          "from": "outfit_task",
+          "rel32": "0x158",
+          "expect": "56 57 48 83 EC 78 4C 89 C8 4C 8B 8C 24 B8 00 00 00 48 89 CF 48 8B 8C 24 B0 00 00 00 48 89 D6"
+        }
+      ]
+    },
+    "outfit_items": {
+      "locate": [
+        {
+          "name": "request",
+          "scan": "41 56 56 57 53 48 81 EC 98 00 00 00 89 CE 48 8D 0D ?? ?? ?? ?? 4D 89 CE 4C 89 C7 89 D3 E8 ?? ?? ?? ?? 89 F1 E8 ?? ?? ?? ?? 48 85 C0 74 ?? 80 78 7B 01"
+        },
+        {
+          "name": "lock",
+          "from": "request",
+          "rel32": "0x11"
+        },
+        {
+          "name": "enter",
+          "from": "request",
+          "rel32": "0x1E",
+          "expect": "41 57 41 56 56 57 55 53 48 83 EC 28 8B 69 1C 48 8B 19"
+        },
+        {
+          "name": "record",
+          "from": "request",
+          "rel32": "0x25",
+          "expect": "0F B7 C1 3B 05 ?? ?? ?? ?? 73 ?? C1 E0 07 48 8D 15 ?? ?? ?? ?? C1 E9 10"
+        },
+        {
+          "name": "leave",
+          "from": "request",
+          "rel32": "0xA9",
+          "expect": "48 8B 01 FF 49 10 75 ?? 49 B8 00 00 00 00 FF FF FF FF"
+        }
+      ]
+    },
     "vehicle_create": {
       "locate": [
         {

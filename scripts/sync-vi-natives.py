@@ -582,7 +582,8 @@ def build_luau_definitions(
     lines.extend(
         [
             "-- VISE host-provided built-in natives (hud_hint, interaction_text, text_labels,",
-            "-- text_messages, outfit_collections, vehicle_create, ped_create, objective_text).",
+            "-- text_messages, outfit_collections, model_outfits, outfit_items, vehicle_create,",
+            "-- ped_create, objective_text).",
             "type ViseBuiltinNativeName =",
             '    | "VISE::_SHOW_HINT"',
             '    | "VISE::_SET_INTERACTION_PROMPT_TEXT"',
@@ -590,6 +591,8 @@ def build_luau_definitions(
             '    | "VISE::_CLEAR_TEXT_LABEL"',
             '    | "VISE::_ADD_TEXT_MESSAGE"',
             '    | "VISE::_LOAD_OUTFIT_COLLECTION"',
+            '    | "VISE::_REQUEST_MODEL_OUTFIT"',
+            '    | "VISE::_GET_OUTFIT_COLLECTION_ITEM"',
             '    | "VISE::_CREATE_VEHICLE"',
             '    | "VISE::_CREATE_PED"',
             '    | "VISE::_SHOW_OBJECTIVE"',
@@ -1084,6 +1087,8 @@ VISE_BUILTIN_NATIVE_NAMES: tuple[str, ...] = (
     "VISE::_CLEAR_TEXT_LABEL",
     "VISE::_ADD_TEXT_MESSAGE",
     "VISE::_LOAD_OUTFIT_COLLECTION",
+    "VISE::_REQUEST_MODEL_OUTFIT",
+    "VISE::_GET_OUTFIT_COLLECTION_ITEM",
     "VISE::_CREATE_VEHICLE",
     "VISE::_CREATE_PED",
     "VISE::_SHOW_OBJECTIVE",

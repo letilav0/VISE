@@ -146,6 +146,16 @@ bool test_load_sample_profile()
     CHECK(p.outfit_collections->request == 0u);
     CHECK(p.outfit_collections->locate.size() == 1u);
     CHECK(p.outfit_collections->locate.front().name == "request");
+    CHECK(p.model_outfits.has_value());
+    CHECK(p.model_outfits->outfits == 0u && p.model_outfits->request == 0u);
+    CHECK(p.model_outfits->locate.size() == 5u);
+    CHECK(p.model_outfits->locate.front().name == "from_model");
+    CHECK(p.model_outfits->locate.back().name == "request");
+    CHECK(p.outfit_items.has_value());
+    CHECK(p.outfit_items->lock == 0u && p.outfit_items->record == 0u);
+    CHECK(p.outfit_items->locate.size() == 5u);
+    CHECK(p.outfit_items->locate.front().name == "request");
+    CHECK(p.outfit_items->locate.back().name == "leave");
     CHECK(p.vehicle_create.has_value());
     CHECK(p.vehicle_create->submit == 0u);
     CHECK(p.vehicle_create->locate.size() == 1u);

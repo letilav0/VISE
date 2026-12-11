@@ -37,6 +37,8 @@
 #include <vise/native_registry.hpp>
 #include <vise/objective_text.hpp>
 #include <vise/outfit_collections.hpp>
+#include <vise/model_outfits.hpp>
+#include <vise/outfit_items.hpp>
 #include <vise/pattern_scanner.hpp>
 #include <vise/profile.hpp>
 #include <vise/program_task_cache.hpp>
@@ -1234,7 +1236,7 @@ void fuzz_game_ui_key_and_locators(std::span<const uint8_t> bytes)
     }
 
     // 16b. Exercise all *_from_located adapters on fuzzed LocatorResult tables.
-    static constexpr std::array<std::string_view, 24u> kStepNames = {{
+    static constexpr std::array<std::string_view, 30u> kStepNames = {{
         "native_lock",
         "lock",
         "unlock",
@@ -1252,6 +1254,12 @@ void fuzz_game_ui_key_and_locators(std::span<const uint8_t> bytes)
         "objective_text",
         "create_vehicle",
         "outfit_table",
+        "outfits",
+        "outfit_id",
+        "request",
+        "enter",
+        "leave",
+        "record",
         "function",
         "unknown_step",
         "",
@@ -1275,6 +1283,8 @@ void fuzz_game_ui_key_and_locators(std::span<const uint8_t> bytes)
     vise::core::InteractionTextHook interaction_out{};
     vise::core::ObjectiveTextHook objective_out{};
     vise::core::OutfitCollectionsHook outfit_out{};
+    vise::core::ModelOutfitsHook model_outfits_out{};
+    vise::core::OutfitItemsHook outfit_items_out{};
     vise::core::TextLabelsHook labels_out{};
     vise::core::TextMessagesHook messages_out{};
     vise::core::VehicleCreateHook vehicle_out{};
@@ -1283,13 +1293,16 @@ void fuzz_game_ui_key_and_locators(std::span<const uint8_t> bytes)
     const bool inter_ok = vise::core::interaction_text_from_located(loc, interaction_out);
     const bool obj_ok = vise::core::objective_text_from_located(loc, objective_out);
     const bool outfit_ok = vise::core::outfit_collections_from_located(loc, outfit_out);
+    const bool model_outfits_ok = vise::core::model_outfits_from_located(loc, model_outfits_out);
+    const bool outfit_items_ok = vise::core::outfit_items_from_located(loc, outfit_items_out);
     const bool labels_ok = vise::core::text_labels_from_located(loc, labels_out);
     const bool msgs_ok = vise::core::text_messages_from_located(loc, messages_out);
     const bool veh_ok = vise::core::vehicle_create_from_located(loc, vehicle_out);
 
     if (!loc.ok) {
         VISE_FUZZ_ASSERT("locators",
-                         !hud_ok && !inter_ok && !obj_ok && !outfit_ok &&
+                         !hud_ok && !inter_ok && !obj_ok && !outfit_ok && !model_outfits_ok &&
+                             !outfit_items_ok &&
                              !labels_ok && !msgs_ok && !veh_ok,
                          text);
     }
