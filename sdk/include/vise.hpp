@@ -298,6 +298,36 @@ public:
         return api_->resolve_native_name(api_->ctx, view(name), out_hash);
     }
 
+    [[nodiscard]] bool has_fibers() const noexcept { return has_capability("fibers"); }
+
+    /* ABI 1.2: run fn(user) on the script thread; it may call wait(). */
+    vise_status_t spawn_fiber(vise_fiber_fn fn, void *user,
+                              vise_handle_t *out_handle) const noexcept
+    {
+        if (!has_slot(offsetof(vise_host_api_v1, spawn_fiber), sizeof(api_->spawn_fiber)) ||
+            !api_->spawn_fiber)
+            return VISE_ERR_NOT_SUPPORTED;
+        if (!fn || !out_handle)
+            return VISE_ERR_INVALID_ARG;
+        return api_->spawn_fiber(api_->ctx, fn, user, out_handle);
+    }
+
+    vise_status_t cancel_fiber(vise_handle_t handle) const noexcept
+    {
+        if (!has_slot(offsetof(vise_host_api_v1, cancel_fiber), sizeof(api_->cancel_fiber)) ||
+            !api_->cancel_fiber)
+            return VISE_ERR_NOT_SUPPORTED;
+        return api_->cancel_fiber(api_->ctx, handle);
+    }
+
+    /* Valid only inside a fiber this plugin started. */
+    vise_status_t wait(uint32_t milliseconds) const noexcept
+    {
+        if (!has_slot(offsetof(vise_host_api_v1, wait), sizeof(api_->wait)) || !api_->wait)
+            return VISE_ERR_NOT_SUPPORTED;
+        return api_->wait(api_->ctx, milliseconds);
+    }
+
 private:
     [[nodiscard]] bool has_slot(std::size_t offset, std::size_t slot_size) const noexcept
     {

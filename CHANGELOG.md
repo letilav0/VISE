@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - **`Install-VISE.cmd` keeps your changes:** upgrading overwrote scripts you had edited and turned disabled plugins and scripts back on, and uninstalling deleted edited scripts. Edited scripts are now kept by both, disabled items stay disabled, and an `xinput1_4.dll` VISE did not install is backed up on upgrade and left in place on uninstall.
 
+### Added
+- **`wait` for C++ plugins (issue #72):** ABI 1.2 appends `spawn_fiber`, `cancel_fiber` and `wait` to `vise_host_api_v1`, plus a `vise_fiber_fn` type and the `"fibers"` capability. A fiber is a function the host runs on the script thread right after the tick callbacks; it can call `invoke_native` and `wait(ms)` (0 to 60000 ms of game time), so waiting for a model to load no longer needs a state machine across ticks. Up to 16 fibers are live across all plugins, a plugin's fibers are cancelled when it stops, and a fault inside one stops that plugin like a fault in a tick callback. Fibers run on Windows and Linux; elsewhere `spawn_fiber` returns `VISE_ERR_NOT_SUPPORTED`. `vise::Host` gains `has_fibers`, `spawn_fiber`, `cancel_fiber` and `wait`. Plugins built against ABI 1.0 or 1.1 keep working. Documented in `docs/abi.md` and `docs/modding-guide.md`; covered by `vise.offline.core.plugin_fibers`.
+
 ---
 
 ## [0.4.0] - 2026-12-11

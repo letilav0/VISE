@@ -70,6 +70,17 @@ void invoke_tick_thunk(void* user)
     ctx.callback(ctx.user, ctx.dt_seconds);
 }
 
+struct FiberInvokeContext {
+    vise_fiber_fn fn;
+    void* user;
+};
+
+void invoke_fiber_thunk(void* user)
+{
+    const auto& ctx = *static_cast<const FiberInvokeContext*>(user);
+    ctx.fn(ctx.user);
+}
+
 struct UiInvokeContext {
     vise_ui_fn callback;
     void* user;
@@ -174,6 +185,7 @@ void Core::erase_ui(UiSlot& slot) noexcept
 
 void Core::clear(Plugin& owner) noexcept
 {
+    cancel_fibers(owner);
     for (auto& slot : slots_) {
         if (slot.owner == &owner)
             erase(slot);
@@ -239,6 +251,129 @@ vise_status_t Core::add_ui(Plugin& owner, vise_str_view_t tab_name, vise_ui_fn c
     return VISE_OK;
 }
 
+void Core::fiber_entry(void* user) noexcept
+{
+    auto& slot = *static_cast<FiberSlot*>(user);
+    Core& core = *slot.core;
+    FiberInvokeContext invoke_ctx{slot.fn, slot.user};
+    core.running_fiber_ = &slot;
+    core.active_callback_owner_ = slot.owner;
+    const auto report = vise::core::invoke_guarded(invoke_fiber_thunk, &invoke_ctx);
+    core.active_callback_owner_ = nullptr;
+    core.running_fiber_ = nullptr;
+    if (report.faulted) {
+        slot.faulted = true;
+        slot.report = report;
+    }
+    slot.finished = true;
+}
+
+vise_status_t Core::add_fiber(Plugin& owner, vise_fiber_fn fn, void* user,
+                              vise_handle_t& handle) noexcept
+{
+    FiberSlot* available = nullptr;
+    for (auto& slot : fiber_slots_) {
+        if (!slot.owner) {
+            available = &slot;
+            break;
+        }
+    }
+    if (!available)
+        return VISE_ERR_OUT_OF_MEMORY;
+
+    *available = FiberSlot{};
+    available->core = this;
+    const auto status = fibers_.spawn(&fiber_entry, available, &available->handle);
+    if (status != VISE_OK) {
+        *available = FiberSlot{};
+        return status;
+    }
+    available->owner = &owner;
+    available->fn = fn;
+    available->user = user;
+    handle = available->handle;
+    return VISE_OK;
+}
+
+Core::FiberSlot* Core::find_fiber(vise_handle_t handle) noexcept
+{
+    if (handle.id == 0u)
+        return nullptr;
+    for (auto& slot : fiber_slots_) {
+        if (slot.owner && !slot.cancelled && slot.handle.id == handle.id &&
+            slot.handle.generation == handle.generation)
+            return &slot;
+    }
+    return nullptr;
+}
+
+void Core::cancel_fibers(Plugin& owner) noexcept
+{
+    for (auto& slot : fiber_slots_) {
+        if (slot.owner != &owner)
+            continue;
+        (void)fibers_.cancel(slot.handle);
+        // A fiber that is running now is destroyed when it next waits or returns.
+        if (running_fiber_ == &slot)
+            slot.cancelled = true;
+        else
+            slot = FiberSlot{};
+    }
+}
+
+void Core::cancel_all_fibers() noexcept
+{
+    for (auto& slot : fiber_slots_) {
+        if (slot.owner)
+            cancel_fibers(*slot.owner);
+    }
+}
+
+void Core::run_fibers(double dt_seconds) noexcept
+{
+    if (fibers_.active_count() == 0u) {
+        fiber_thread_ = std::thread::id{};
+        return;
+    }
+
+    // A suspended fiber can only come back on the thread it started on.
+    const auto self = std::this_thread::get_id();
+    if (fiber_thread_ == std::thread::id{}) {
+        fiber_thread_ = self;
+    } else if (fiber_thread_ != self) {
+        log(VISE_LOG_WARN, "plugin fibers cancelled: the script thread changed");
+        cancel_all_fibers();
+        fiber_thread_ = std::thread::id{};
+        return;
+    }
+
+    const auto status = fibers_.tick(dt_seconds);
+    if (status != VISE_OK) {
+        log(VISE_LOG_ERROR, "plugin fibers cancelled: the scheduler could not run");
+        cancel_all_fibers();
+        return;
+    }
+
+    // Free finished fibers, then deal with owners whose fiber faulted or asked to stop.
+    for (auto& slot : fiber_slots_) {
+        if (!slot.owner)
+            continue;
+        auto* const owner = slot.owner;
+        if (slot.faulted) {
+            owner->last_fault_ = slot.report;
+            log_fault_message(sink_, log_context_, "plugin fiber faulted: ", slot.report);
+            owner->quarantine();
+        } else if (slot.finished || slot.cancelled) {
+            slot = FiberSlot{};
+        }
+        if (owner->state_ == Plugin::State::stop_requested) {
+            in_script_tick_ = false;
+            owner->stop();
+            in_script_tick_ = true;
+        }
+    }
+}
+
 vise_status_t Core::dispatch(double dt_seconds) noexcept
 {
     if (lifecycle_active_ || dispatching_)
@@ -266,6 +401,7 @@ vise_status_t Core::dispatch(double dt_seconds) noexcept
             }
         }
     }
+    run_fibers(dt_seconds);
     in_script_tick_ = false;
     dispatching_ = false;
     return VISE_OK;
@@ -313,7 +449,8 @@ Core::Plugin::Plugin(Core& core) noexcept
     : core_(core),
       api_{sizeof(vise_host_api_v1), VISE_ABI_MAJOR, VISE_ABI_MINOR, this,
            log, register_tick, unregister_tick, query, register_ui, unregister_ui,
-           invoke_native, invoke_interface, resolve_native_name}
+           invoke_native, invoke_interface, resolve_native_name,
+           spawn_fiber, cancel_fiber, wait}
 {
 }
 
@@ -531,7 +668,13 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
     const bool active = plugin.state_ == State::starting || plugin.state_ == State::running;
     const std::string_view capability =
         name.data ? std::string_view(name.data, name.len) : std::string_view{};
+#if defined(_WIN32) || defined(__linux__)
+    constexpr bool fibers_supported = true;
+#else
+    constexpr bool fibers_supported = false;
+#endif
     *out = active && (capability == "script_tick" ||
+                      (fibers_supported && capability == "fibers") ||
                       (plugin.core_.overlay_enabled_ && capability == "overlay") ||
                       (plugin.core_.native_registry_ != nullptr && capability == "natives"));
     return VISE_OK;
@@ -680,6 +823,62 @@ vise_status_t VISE_CALL Core::Plugin::resolve_native_name(void* ctx, vise_str_vi
 
     *out_hash = *found;
     return VISE_OK;
+}
+
+vise_status_t VISE_CALL Core::Plugin::spawn_fiber(void* ctx, vise_fiber_fn fn, void* user,
+                                                   vise_handle_t* out) noexcept
+{
+    if (!out)
+        return VISE_ERR_INVALID_ARG;
+    *out = {};
+    if (!ctx || !fn)
+        return VISE_ERR_INVALID_ARG;
+
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ != State::starting && plugin.state_ != State::running)
+        return VISE_ERR_UNAVAILABLE;
+    return plugin.core_.add_fiber(plugin, fn, user, *out);
+}
+
+vise_status_t VISE_CALL Core::Plugin::cancel_fiber(void* ctx, vise_handle_t handle) noexcept
+{
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    if (plugin.state_ == State::stopped)
+        return VISE_ERR_NOT_FOUND;
+
+    auto* slot = plugin.core_.find_fiber(handle);
+    if (!slot || slot->owner != &plugin)
+        return VISE_ERR_NOT_FOUND;
+
+    const auto status = plugin.core_.fibers_.cancel(slot->handle);
+    if (plugin.core_.running_fiber_ == slot)
+        slot->cancelled = true;
+    else
+        *slot = FiberSlot{};
+    return status;
+}
+
+vise_status_t VISE_CALL Core::Plugin::wait(void* ctx, uint32_t milliseconds) noexcept
+{
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
+    auto& plugin = *static_cast<Plugin*>(ctx);
+    auto& core = plugin.core_;
+    FiberSlot* const slot = core.running_fiber_;
+    if (plugin.state_ != State::running || !slot || slot->owner != &plugin)
+        return VISE_ERR_UNAVAILABLE;
+    if (milliseconds > static_cast<uint32_t>(vise::core::FiberScheduler::max_wait_ms))
+        return VISE_ERR_INVALID_ARG;
+
+    // The host runs other callbacks while this fiber is suspended.
+    core.running_fiber_ = nullptr;
+    core.active_callback_owner_ = nullptr;
+    const auto status = vise::core::FiberScheduler::yield_ms(static_cast<double>(milliseconds));
+    core.running_fiber_ = slot;
+    core.active_callback_owner_ = &plugin;
+    return status;
 }
 
 } // namespace vise::offline

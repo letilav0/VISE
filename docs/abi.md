@@ -2,7 +2,7 @@
 
 The public interface is `sdk/include/vise.h`. `vise.hpp` is a header-only C++20 wrapper over the same types. Nothing in the wrapper crosses a DLL boundary as a C++ object: no STL containers, no exceptions, no vtables of our own.
 
-Current version: **1.1** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 1`). ABI 1.1 is strictly append-only and remains backward compatible with compiled ABI 1.0 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
+Current version: **1.2** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 2`). ABI 1.1 and 1.2 are strictly append-only and remain backward compatible with compiled ABI 1.0 and 1.1 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
 
 ## Game UI bridge
 
@@ -56,6 +56,14 @@ ABI 1.1 appends three native dispatch functions directly after `unregister_ui` o
 - `resolve_native_name(ctx, name, out_hash)` — resolves a canonical native name from the loaded build native map; read-only and valid during both `vise_plugin_init` and tick callbacks.
 
 Arguments and return values cross `invoke_native` and `invoke_interface` through the fixed-capacity, allocation-free `vise_native_ctx_v1` struct (`size`, `arg_count` up to `VISE_NATIVE_MAX_ARGS = 16`, `return_count` up to `VISE_NATIVE_MAX_RETURNS = 4`, `flags = 0`, `args[16]`, `returns[4]`). Each 64-bit slot matches an 8-byte RAGE script stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). Plugins must check `query_capability("natives")` before calling native APIs and may call `invoke_native` / `invoke_interface` only on the active script thread (`VISE_ERR_UNAVAILABLE` during init, overlay UI dispatch, and shutdown). See [docs/natives-abi-1.1.md](natives-abi-1.1.md) for slot encoding rules and error codes.
+
+ABI 1.2 appends three fiber functions after `resolve_native_name`, so a plugin can wait in the middle of a function instead of splitting it across ticks:
+
+- `spawn_fiber(ctx, fn, user, out_handle)` starts `fn(user)` on the script thread. It first runs on the next tick, after the tick callbacks, and may call `invoke_native` and `wait`. The fiber ends when `fn` returns. Up to 16 fibers are live across all plugins (`VISE_ERR_OUT_OF_MEMORY` when none is free).
+- `cancel_fiber(ctx, handle)` ends a fiber the plugin started. Stopping a plugin cancels all of its fibers.
+- `wait(ctx, milliseconds)` suspends the calling fiber for at least that many milliseconds of game time (0 to 60000; 0 resumes on the next tick). It returns `VISE_ERR_UNAVAILABLE` outside a fiber of the calling plugin.
+
+`query_capability("fibers")` is `1` where the host can run fibers (Windows and Linux) and `0` elsewhere, where `spawn_fiber` returns `VISE_ERR_NOT_SUPPORTED`. A suspended fiber is destroyed without unwinding its C++ frames, so keep objects with destructors out of a fiber that may be cancelled. See [Waiting for the game](modding-guide.md#waiting-for-the-game-spawn_fiber-and-wait-abi-12).
 
 `ctx` is an opaque host pointer. Pass it back as the first argument of every function in the vtable. The C++ `vise::Host` wrapper (along with `vise::NativeCall`) does this for you. The host table and its context stay valid through plugin shutdown and until all registered callbacks have been cleared.
 

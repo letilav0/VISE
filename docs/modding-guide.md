@@ -408,6 +408,37 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host)
 - If `vise_plugin_init` returns an error, release any resources already registered before returning; the host does not call `vise_plugin_shutdown` on failed init.
 - Inside `vise_plugin_shutdown`, you may log and unregister handles, but cannot register new ticks.
 
+#### Waiting for the game (`spawn_fiber` and `wait`, ABI 1.2)
+
+A tick callback has to return, so code that waits for the game (loading a model before creating a vehicle, for example) would otherwise be split into a state machine across ticks. A fiber can wait in the middle of a function the way Luau's `WAIT` does:
+
+```cpp
+#include <vise.hpp>
+
+static void VISE_CALL spawn_car(void* user)
+{
+    const vise::Host host(static_cast<const vise_host_api_v1*>(user));
+
+    // request the model, then wait for it to load
+    for (int i = 0; i < 50 && !model_loaded(); ++i)
+        host.wait(100);
+
+    // create the vehicle: invoke_native works inside a fiber
+}
+
+// In vise_plugin_init, after api.check():
+vise_handle_t fiber{};
+if (api.has_fibers())
+    api.spawn_fiber(&spawn_car, const_cast<vise_host_api_v1*>(host), &fiber);
+```
+
+- The fiber runs on the script thread right after the tick callbacks, so `invoke_native` works in it. It first runs on the next tick after `spawn_fiber`.
+- `wait(ms)` takes 0 to 60000 and suspends only this fiber. `wait(0)` resumes on the next tick. Anywhere outside a fiber it returns `VISE_ERR_UNAVAILABLE`.
+- Up to 16 fibers can be live across all plugins; `spawn_fiber` returns `VISE_ERR_OUT_OF_MEMORY` when none is free. `query_capability("fibers")` is `0` where the host has no fibers (everything but Windows and Linux).
+- When the fiber returns it ends. `cancel_fiber` ends one early, and stopping the plugin cancels all of its fibers. A suspended fiber is destroyed without unwinding its C++ frames, so keep objects with destructors (`std::string`, `std::vector`) out of a fiber that may be cancelled.
+- A fault inside a fiber is handled like a fault in a tick callback: the plugin is stopped and the others keep running.
+- Fibers stay on the thread they first ran on. If the host later dispatches from another thread, they are cancelled.
+
 ### Testing Locally (`vise-sdk-host.exe` & Linux `.so`)
 
 - **Windows x64**: Build and run `vise-sdk-host.exe` with the absolute `.asi` path:

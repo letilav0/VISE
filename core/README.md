@@ -88,7 +88,10 @@ as tick dispatch.
   `KERNEL32.dll`-only Win32 fiber scheduler (`FiberScheduler`, up to 16
   generation-handled fibers, host-time `yield_ms(ms)` up to 60,000 ms,
   deterministic registration-order execution, safe self-cancel, and pre-existing
-  host fiber preservation; returns `VISE_ERR_NOT_SUPPORTED` on non-Windows).
+  host fiber preservation; Linux uses `ucontext`; other platforms return
+  `VISE_ERR_NOT_SUPPORTED`). Native plugins reach it through ABI 1.2
+  (`spawn_fiber`, `cancel_fiber`, `wait`), run by `Core::dispatch` after the
+  tick callbacks.
 - **SEH fault guard** (`<vise/fault_guard.hpp>`): `KERNEL32.dll`-only
   structured exception boundary (`invoke_guarded`, `FaultReport`,
   `fault_code_name`, `format_fault_report`) isolating unhandled OS faults while

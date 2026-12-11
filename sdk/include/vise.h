@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 1
+#define VISE_ABI_MINOR 2
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -76,6 +76,10 @@ typedef void (VISE_CALL *vise_tick_fn)(void *user, double dt_seconds);
 /* Called on the overlay thread once the shared UI is up. May be a no-op
  * until the DX12 host lands. */
 typedef void (VISE_CALL *vise_ui_fn)(void *user);
+
+/* Entry point of a fiber (ABI 1.2). Runs on the script thread, and may call
+ * vise_host_api_v1::wait to suspend itself. The fiber ends when it returns. */
+typedef void (VISE_CALL *vise_fiber_fn)(void *user);
 
 /* Fixed-capacity, allocation-free call context for ABI 1.1 native and
  * typed interface calls. Each 64-bit slot matches an 8-byte RAGE script
@@ -160,6 +164,36 @@ typedef struct vise_host_api_v1 {
         void *ctx,
         vise_str_view_t name,
         uint64_t *out_hash);
+
+    /* --- Appended in ABI 1.2 --- */
+
+    /* Start a fiber that runs fn(user) on the script thread. It first runs on
+     * the next tick, after the tick callbacks, and may call invoke_native and
+     * wait. Up to 16 fibers can be live across all plugins. Returns
+     * VISE_ERR_OUT_OF_MEMORY when none is free and VISE_ERR_NOT_SUPPORTED when
+     * the host has no fibers (query_capability("fibers") is 0). A plugin's
+     * fibers are cancelled when it is stopped. */
+    vise_status_t (VISE_CALL *spawn_fiber)(
+        void *ctx,
+        vise_fiber_fn fn,
+        void *user,
+        vise_handle_t *out_handle);
+
+    /* Cancel a fiber this plugin started. A suspended fiber is destroyed
+     * without unwinding its C++ frames, so keep objects with destructors out
+     * of a fiber that may be cancelled. Cancelling the running fiber ends it
+     * once it waits or returns. */
+    vise_status_t (VISE_CALL *cancel_fiber)(
+        void *ctx,
+        vise_handle_t handle);
+
+    /* Suspend the calling fiber for at least `milliseconds` (0 to 60000) of
+     * game time. 0 resumes on the next tick. Valid only inside a fiber of this
+     * plugin: VISE_ERR_UNAVAILABLE anywhere else, VISE_ERR_INVALID_ARG for a
+     * value out of range. */
+    vise_status_t (VISE_CALL *wait)(
+        void *ctx,
+        uint32_t milliseconds);
 } vise_host_api_v1;
 
 typedef struct vise_plugin_info_v1 {
