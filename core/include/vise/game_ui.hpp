@@ -341,6 +341,31 @@ typedef struct vise_gameui_api_v1 {
 
     // Consume one home-grid launch. Returns zero when no launch is pending.
     vise_status_t (VISE_CALL* phone_app_poll)(void* ctx, uint32_t id, uint32_t* out_opened_id);
+    /* Script data in the title's story saves, one blob per name (1..64
+     * printable ASCII characters, at most 16 names, 4096 bytes each).
+     * save_data_get copies the name's current payload, and from then on the
+     * name is read at every load. The generation starts at 0 and goes up each
+     * time the title loads a story save, whose blobs then become the payloads
+     * (present 0: the save had none of that name). save_data_set replaces the
+     * name's payload for the next save, only while `generation` is current
+     * and the name was read at its load or asked for before any (else
+     * NOT_FOUND). INVALID_ARG: a bad name; OUT_OF_MEMORY: too many names, or
+     * `capacity` too small; UNAVAILABLE when the game save API could not be
+     * wrapped. */
+    vise_status_t (VISE_CALL* save_data_get)(
+        void* ctx,
+        const char* name,
+        uint64_t* out_generation,
+        char* buffer,
+        uint32_t capacity,
+        uint32_t* out_size,
+        int32_t* out_present);
+    vise_status_t (VISE_CALL* save_data_set)(
+        void* ctx,
+        const char* name,
+        uint64_t generation,
+        const char* data,
+        uint32_t size);
 } vise_gameui_api_v1;
 
 #ifdef __cplusplus

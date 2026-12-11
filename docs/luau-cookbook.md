@@ -1143,3 +1143,39 @@ end)
 ```
 
 Living World does exactly this: the records and the simulation cover the whole city, and only the three nemeses nearest the player are peds. When the player leaves, the ped is deleted and the record keeps its last position. That is enough for a world that feels alive without simulating a hundred actors at once.
+
+---
+
+## Data in the Player's Saves
+
+`vise.storage` keeps one file for every playthrough. Data that belongs to one playthrough, such as a career's totals, goes into the player's story saves instead: `vise.gameui.save_get` and `save_set` keep up to 4096 bytes under a name of your own in every story save the player makes, and give them back when that save loads.
+
+```luau
+local NAME = "My Mod Stats" -- your own name, 1 to 64 printable ASCII characters
+local seen = -1
+local stats = { trips = 0 }
+
+local function encode(t) return tostring(t.trips) end
+local function decode(s) return { trips = tonumber(s) or 0 } end
+
+vise.on_tick(function()
+    local gen, payload = vise.gameui.save_get(NAME)
+    if type(gen) ~= "number" then return end -- false, reason: not available
+    if gen ~= seen then
+        -- a story save was loaded (or this is the first look): take its data
+        seen = gen
+        stats = if payload ~= nil then decode(payload) else { trips = 0 }
+    end
+end)
+
+local function add_trip()
+    stats.trips += 1
+    -- false, "not_found" when a load came between: the loaded data wins
+    vise.gameui.save_set(NAME, seen, encode(stats))
+end
+```
+
+- The generation starts at 0 and goes up each time the player loads a story save. `save_set` takes effect only while the generation you pass is current, so data from before a load never overwrites the loaded save's.
+- The payload you set goes into every story save the player makes from then on, autosaves included. A loaded save without your name gives nil, and the next save then holds none of it either until you set it.
+- Ask for your name early (`save_get` on your first tick): a name first asked for after a load is read only from the next load on, and until then `save_set` answers `false, "not_found"`.
+- At most 16 names, 4096 bytes each. The game ignores and keeps blobs it does not know. Windows only; elsewhere both answer `false, "game ui bridge unavailable"` or `"unavailable"`.
