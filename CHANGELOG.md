@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - **`Install-VISE.cmd` keeps your changes:** upgrading overwrote scripts you had edited and turned disabled plugins and scripts back on, and uninstalling deleted edited scripts. Edited scripts are now kept by both, disabled items stay disabled, and an `xinput1_4.dll` VISE did not install is backed up on upgrade and left in place on uninstall.
 
+### Added
+- **More row types and later changes for plugin menus (issue #70):** menu extension ABI 1.2 appends `register_int`, `register_float`, `register_list`, `register_header` and `register_info` to `vise_menu_ext_v1`, plus `set_int`, `set_float`, `set_list_index`, `set_info_text`, `set_label`, `set_description` and `set_visible` to change a row after it is registered. The rows use vise-menu's existing sliders, choices and headings, count towards the 512-item limit and are removed by `unregister_item` and `unregister_submenu`. A hidden row keeps its value and handle. Plugins built against ABI 1.0 or 1.1 keep working. The sample plugin and `docs/sdk-quickstart.md` show the new rows; the registry is covered by `vise.offline.menu_portable_unit`.
+
 ---
 
 ## [0.4.0] - 2026-12-11
