@@ -2,6 +2,7 @@
 
 #include <vise.h>
 #include <vise/fault_guard.hpp>
+#include <vise/fiber_scheduler.hpp>
 #include <vise/native_registry.hpp>
 
 #include <array>
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <thread>
 
 namespace vise::offline {
 
@@ -65,6 +67,10 @@ public:
 
     // Each dispatch uses the registration order at its start. Removals take
     // effect immediately, and new registrations begin on the next dispatch.
+    // After the tick callbacks, every plugin fiber that is due runs (see
+    // spawn_fiber in vise.h). Fibers always resume on the thread that first
+    // ran one; if a later dispatch comes from another thread they are
+    // cancelled.
     vise_status_t dispatch(double dt_seconds) noexcept;
     vise_status_t dispatch_ui(UiTabObserver observer = nullptr,
                               void* observer_context = nullptr) noexcept;
@@ -108,6 +114,10 @@ public:
                                                         vise_native_ctx_v1*) noexcept;
         static vise_status_t VISE_CALL resolve_native_name(void*, vise_str_view_t,
                                                            uint64_t*) noexcept;
+        static vise_status_t VISE_CALL spawn_fiber(void*, vise_fiber_fn, void*,
+                                                   vise_handle_t*) noexcept;
+        static vise_status_t VISE_CALL cancel_fiber(void*, vise_handle_t) noexcept;
+        static vise_status_t VISE_CALL wait(void*, uint32_t) noexcept;
 
         Core& core_;
         const vise_host_api_v1 api_;
@@ -135,6 +145,26 @@ private:
         std::size_t tab_name_len = 0;
     };
 
+    struct FiberSlot {
+        Core* core = nullptr;
+        Plugin* owner = nullptr;
+        vise_fiber_fn fn = nullptr;
+        void* user = nullptr;
+        vise_handle_t handle{};
+        bool finished = false;
+        bool cancelled = false;
+        bool faulted = false;
+        vise::core::FaultReport report{};
+    };
+
+    static void fiber_entry(void* user) noexcept;
+    vise_status_t add_fiber(Plugin& owner, vise_fiber_fn fn, void* user,
+                            vise_handle_t& handle) noexcept;
+    FiberSlot* find_fiber(vise_handle_t handle) noexcept;
+    void cancel_fibers(Plugin& owner) noexcept;
+    void cancel_all_fibers() noexcept;
+    void run_fibers(double dt_seconds) noexcept;
+
     Slot* find(vise_handle_t handle) noexcept;
     void erase(Slot& slot) noexcept;
     UiSlot* find_ui(vise_handle_t handle) noexcept;
@@ -159,6 +189,10 @@ private:
     bool dispatching_ = false;
     bool in_script_tick_ = false;
     Plugin* active_callback_owner_ = nullptr;
+    vise::core::FiberScheduler fibers_;
+    std::array<FiberSlot, vise::core::FiberScheduler::max_fibers> fiber_slots_{};
+    FiberSlot* running_fiber_ = nullptr;
+    std::thread::id fiber_thread_{};
 };
 
 } // namespace vise::offline
