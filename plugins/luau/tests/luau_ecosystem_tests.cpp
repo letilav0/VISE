@@ -3007,6 +3007,40 @@ bool runtime_diagnostics_and_telemetry()
         host.plugin.stop();
     }
 
+    // A script with ~3.8 MB alive that makes ~200 KB of garbage a tick: Luau's
+    // own GC goal (200 %) lets its heap pass the 8 MiB budget before it
+    // collects; the host's lower goal and full collection near the budget keep
+    // every allocation within it.
+    {
+        Host host;
+        CHECK(host.start());
+        CHECK(host.queue(R"(
+            local base = string.rep("x", 1000)
+            local keep = table.create(3800)
+            for i = 1, 3800 do
+                keep[i] = base .. i
+            end
+            local n, most = 0, 0
+            vise.on_tick(function()
+                n += 1
+                local junk
+                for j = 1, 200 do
+                    junk = base .. n .. ":" .. j
+                end
+                most = math.max(most, gcinfo())
+                if n == 600 then
+                    assert(#keep == 3800 and #junk > 1000)
+                    vise.log("heap_room_ok")
+                end
+            end)
+        )") == VISE_OK);
+        for (int i = 0; i < 600; ++i)
+            CHECK(host.core.dispatch(1.0 / 60.0) == VISE_OK);
+        CHECK(host.logs.reload_failures == 0u && host.logs.tick_failures == 0u);
+        CHECK(host.logs.last_info() == "heap_room_ok");
+        host.plugin.stop();
+    }
+
     return true;
 }
 

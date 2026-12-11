@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Fixed
+- **Luau scripts no longer run out of memory while their heap is mostly garbage:** Luau collects only once its heap has grown to twice what was alive after the last collection, and a script's VM gets 8 MiB, so a script with a little over 3 MiB alive (a mod with several parts plus the UI kit) was refused memory, every tick failing with *Luau VM memory budget exceeded*, and then stayed stuck. Between ticks, a heap past half its budget now gets a lower goal (140 %), so Luau collects sooner, and one near its budget a full collection, logged the first three times. Covered by `vise.offline.luau_ecosystem_diagnostics`.
 - **`Install-VISE.cmd` keeps your changes:** upgrading overwrote scripts you had edited and turned disabled plugins and scripts back on, and uninstalling deleted edited scripts. Edited scripts are now kept by both, disabled items stay disabled, and an `xinput1_4.dll` VISE did not install is backed up on upgrade and left in place on uninstall.
 
 ---

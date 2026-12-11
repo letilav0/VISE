@@ -60,6 +60,20 @@ namespace {
 // room for that plus live data and still stops a runaway script quickly. A
 // live-byte cap would need Luau's internal count and a page cap besides.
 constexpr std::size_t vm_quota = 8 * 1024 * 1024;
+// Luau starts a collection when its heap reaches gcgoal % (LUAI_GCGOAL, 200) of
+// what the last one left alive, and nothing collects to make room for an
+// allocation: a script with a little over a third of its budget alive is refused
+// memory while most of its heap is garbage, and then stays stuck (a refused
+// allocation does no GC work). So, between ticks, a heap past half the budget
+// gets a lower goal (Luau collects sooner), and one near the budget a full
+// collection, at most once for each further 1/32 of the budget it grows.
+constexpr int gc_goal_default = 200;
+constexpr int gc_goal_tight = 140;
+constexpr std::size_t gc_tight_at = vm_quota / 2;
+constexpr std::size_t gc_loose_at = vm_quota * 3 / 8;
+constexpr std::size_t gc_full_at = vm_quota * 7 / 8;
+constexpr std::size_t gc_full_step = vm_quota / 32;
+constexpr unsigned gc_full_logged = 3;
 constexpr unsigned interrupt_limit = 20000;
 constexpr std::size_t handler_limit = 8;
 constexpr std::size_t log_limit = 16;
@@ -1045,6 +1059,7 @@ private:
     void release_thread(Handler& handler);
     void report(lua_State* vm, std::string_view phase);
     void reset_execution() noexcept;
+    void keep_heap_room() noexcept;
     void pump_gameui_settings();
 
     vise::Host host_;
@@ -1058,6 +1073,9 @@ private:
     bool enable_require_ = false;
     std::size_t used_ = 0;
     bool allocation_denied_ = false;
+    int gc_goal_ = gc_goal_default;      // the goal keep_heap_room last gave Luau
+    std::size_t gc_full_floor_ = 0;      // the heap after the last full collection
+    unsigned gc_full_count_ = 0;
     std::unique_ptr<lua_State, LuaStateDeleter> vm_;
     std::array<Handler, handler_limit> handlers_{};
     std::size_t handler_count_ = 0;
@@ -1186,6 +1204,39 @@ void Script::reset_execution() noexcept
 {
     interrupts_ = 0;
     allocation_denied_ = false;
+}
+
+void Script::keep_heap_room() noexcept
+{
+    auto* vm = vm_.get();
+    if (!vm)
+        return;
+    const int goal = used_ >= gc_tight_at ? gc_goal_tight
+                     : used_ < gc_loose_at ? gc_goal_default
+                                           : gc_goal_;
+    if (goal != gc_goal_) {
+        lua_gc(vm, LUA_GCSETGOAL, goal);
+        gc_goal_ = goal;
+    }
+    if (used_ < gc_full_at) {
+        gc_full_floor_ = 0;
+        return;
+    }
+    if (gc_full_floor_ != 0 && used_ < gc_full_floor_ + gc_full_step)
+        return;
+    const std::size_t before = used_;
+    lua_gc(vm, LUA_GCCOLLECT, 0);
+    gc_full_floor_ = used_;
+    if (++gc_full_count_ <= gc_full_logged) {
+        std::array<char, 160> text{};
+        const int length = std::snprintf(text.data(), text.size(),
+                                         "Luau heap near its %zu KiB budget: a full collection took it from %zu to %zu KiB",
+                                         vm_quota / 1024, before / 1024, used_ / 1024);
+        if (length > 0)
+            host_.log(VISE_LOG_INFO,
+                      std::string_view(text.data(), std::min<std::size_t>(static_cast<std::size_t>(length),
+                                                                          text.size() - 1)));
+    }
 }
 
 bool Script::load(const std::string& source, const char* chunk)
@@ -3140,6 +3191,7 @@ void Script::unload(UnloadReason reason)
 void Script::tick(double dt)
 {
     tick_log_count_ = 0;
+    keep_heap_room();
     for (std::size_t vk = 0; vk < input_watched_.size(); ++vk) {
         if (input_watched_[vk] != 0u) {
             input_prev_[vk] = input_curr_[vk];
