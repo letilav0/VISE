@@ -47,7 +47,7 @@ A stage-1 sweep (21 missions started once at their default stage and watched for
 | Fails, no thread | 7 | Gear Up, Just a Scratch, Clean Up After Donnie, Down to Earth, What's in the Bag?, Car Service, Girls' Trip |
 | Crashed the game | 4 | Pipework, Coming Home, Clear Skies, Just Moved In |
 
-The Prologue's stage-0 start plays the intro cutscene, but the game died twice 3-8 s in and ran in full once under different graphics settings; treat it as unreliable. After two failed starts the game crashed shortly after the retry (Just a Scratch). Recalibration and Just Moved In rest on a low-confidence mission-to-script pairing.
+The Prologue's stage-0 start plays the intro cutscene, but the game died twice 3-8 s in and ran in full once under different graphics settings; treat it as unreliable. After two failed starts the game crashed shortly after the retry (Just a Scratch).
 
 ## 6. Reading the script store and threads live
 
@@ -58,6 +58,6 @@ The Prologue's stage-0 start plays the intro cutscene, but the game died twice 3
 
 ## 7. Recording native calls
 
-A recording is a binary log: a 16-byte header, then 64 bytes per call (RVA, script key, frame, argument count, return count, thread id, five argument cells, first return cell). Cells are typed: an integer is `0x100000000 * tag + value`, so mask with `0xFFFFFFFF` before comparing hashes. Floats are raw bits; pointers differ between runs. Calls made from script threads carry the script and thread; about a third (14,000 of 42,000 in a 5 s recording) come from other contexts and carry only a pointer key. A start is heavy: 1.1 million calls (71 MB) for about a minute; cap every readout.
+A recording is a binary log: a 16-byte header, then 64 bytes per call (RVA, script key, frame, argument count, return count, thread id, five argument cells, zero past the argument count, then the first return cell). Cells are typed: an integer is `0x100000000 * tag + value`, so mask with `0xFFFFFFFF` before comparing hashes. Floats are raw bits; pointers differ between runs. Calls made from script threads carry the script and thread; about a third (14,000 of 42,000 in a 5 s recording) come from other contexts and carry only a pointer key. A start is heavy: 1.1 million calls (71 MB) for about a minute; cap every readout.
 
 Method that worked: (1) arm one launch-data capture per script involved, plus a full recording, while nothing runs (a capture armed after the event records nothing); (2) make the event happen once and dump helper scripts during it (they unload within minutes); (3) read script starts first, then one script's calls with return values, then a window of frames around the event; (4) replay from code with the captured data, the messages, the scene and the GUID, with the player near the scene. To attribute calls without script names, pause one thread and record again: pausing the Lawyer Up launcher removed 55 of 443 distinct calls.

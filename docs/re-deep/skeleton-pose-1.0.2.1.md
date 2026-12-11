@@ -39,7 +39,7 @@ All **[code]**; a build that uses it was **not yet seen in game** when written (
 
 **State:**
 
-- `*state` is the bone array, stride `0x30` (rotation `float[4]`, position `float[4]`, scale `float[4]`): local transforms at `slot*0x30`, model-space transforms at `(posed + 1 + slot)*0x30`; the array is `posed*0x60` bytes long.
+- `*state` is the bone array, stride `0x30` (rotation `float[4]`, position `float[4]`, scale `float[4]`): local transforms at `slot*0x30`, model-space transforms at `(posed + 1 + slot)*0x30`. The last model-space transform (slot `posed - 1`) starts at `posed*0x60` and ends at `posed*0x60 + 0x30`, so the transforms span `posed*0x60 + 0x30` bytes and the slot table below starts right where they end.
 - `*(u32*)(state+0x1D8)` is the **posed bone count** (bones that have a slot), not a buffer index.
 - `*(u32*)(state+0x14)` is the number of bone groups; group pointers are at `state+0x18+8*g`; a group's bone count is a `u16` at `group+0x6C`. **The skeleton's bone count is those added up.** The pass does not read a bone-count field.
 - The **slot table** is `i16` per bone at `*state + posed*0x60 + 0x30`; `-1` skips the bone. It is indexed by the **posed count, not the bone count** (a first build had that wrong and was caught by re-reading `0x04DA5950` before any run). Slots are handed out in bone order, so the s-th posed bone has slot `s`.
@@ -61,14 +61,14 @@ Ground and capsule collision come from the ped's root transform, not from the bo
 ## 5. Recipe: reading a ped's bone rotations
 
 1. Hook the pass entry `0x04DA5740` and save `rdx` and `r8` before the prologue runs (the thunk must capture the real second and third arguments).
-2. For each bone `b` with `slot != -1`, take `records[12*b + 2] & 0x7FFF` as the rotation channel; the rotation is `frame[channel*4 ...]` as four floats. Skip a channel that is all ones.
+2. For each bone `b` with `slot != -1`, take the `u16` at byte `12*b + 2` of `records`, `& 0x7FFF`, as the rotation index; it counts floats, so the rotation is the four floats `((float*)frame)[index]` to `[index + 3]`, i.e. the 16 bytes at byte address `frame + index*4`. Skip a channel that is all ones.
 3. Mask the index with `0x7FFF`. A bone with bit 15 set has no track and reads one shared stand-in channel; several bones may read the same channel.
 4. Resolve which skeleton you are in by comparing `rcx` with `ped_skeleton_of(ped)` for the ped of interest.
 5. Log `skeleton seen once: <bones> bones, <posed> posed`; a small posed count is the first thing to check when nothing is drawn.
 
 ## 5a. Replicating a pose onto another ped
 
-Because the pass recomputes every bone from the animation frame (section 2), a pose is copied by the **frame channels**, not by writing bones afterwards. Method that worked: read the source ped's rotations at its pass entry (section 5), carry them per bone, and write them into the **copy's** frame channels at the copy's pass entry, for all posed bones (section 7). Bones that move by position (many clothing bones) need their positions too. Any animation then shows on the copy, because the pose is copied and not the task that produced it **[played, seen on screen, 2026-12-11]**. Clothing needs its own feed (section 6).
+Because the pass recomputes every bone from the animation frame (section 2), a pose is copied by the **frame channels**, not by writing bones afterwards. Method that worked: read the source ped's rotations at its pass entry (section 5), carry them per bone, and write them into the **copy's** frame channels at the copy's pass entry, for all posed bones (section 7). Bones that move by position (many clothing bones) need their positions too. Two kinds of bone are **not written** and are left to the copy's own animation, and the hook counts them in its log: a bone with no track of its own (bit 15 set; it reads the stand-in channel shared by all such bones), and a bone whose rotation channel another bone of the same skeleton also reads. A value written to a shared channel would turn every bone that reads it, and only the last write would survive. Any animation then shows on the copy, because the pose is copied and not the task that produced it **[played, seen on screen, 2026-12-11]**. Clothing needs its own feed (section 6).
 
 ## 6. Cloth: the symptom and the fix
 

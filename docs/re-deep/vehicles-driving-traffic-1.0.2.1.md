@@ -13,7 +13,8 @@
 | A vehicle or ped handle is **two cells** | 16-byte reference, all zero = none. `called`, 2026-12-06/08 |
 | A vec3 is **two cells** | x and y packed in the first cell, z in the low half of the second. `called`, 2026-12-06/08 |
 | An out pointer is one cell | it must stay valid across the call. `called`, 2026-12-06/08 |
-| `DELETE_VEHICLE` and `REMOVE_BLIP` take a pointer **to** the 16-byte reference | not the reference itself. `called`, 2026-12-06/08 |
+| `DELETE_VEHICLE` takes a pointer **to** the 16-byte reference | not the reference itself. `called`, 2026-12-06/08 |
+| `REMOVE_BLIP` takes a pointer **to** the blip id | the id is a 32-bit int (kept in the low half of an 8-byte cell), not an entity reference; the call zeroes it. `called`, 2026-12-06/08 |
 
 ## 2. Reading who is in what
 
@@ -37,7 +38,7 @@
 | `ENTITY::SET_ENTITY_HEADING` | | | Does **not** touch velocity, so it is the call to use for a pure turn while moving. `called`, 2026-12-06/08 |
 | `ENTITY::SET_ENTITY_VELOCITY` | | | About 0.23 us per call, the dearest of the common entity calls (others 0.05-0.10 us, 200 calls each). `called`, 2026-12-06/08 |
 
-Recipe, tilt a moving car without losing speed: read `GET_ENTITY_SPEED_VECTOR` first, `SET_ENTITY_ROTATION(veh, (pitch, roll, yaw), 2, false)`, then `SET_ENTITY_VELOCITY(veh, saved)` in the same tick. Doing it in the other order leaves the car at rest.
+Recipe, tilt a moving car without losing speed: read `GET_ENTITY_SPEED_VECTOR(veh, false)` first (relative = `false`, world frame; the only value we used), `SET_ENTITY_ROTATION(veh, (pitch, roll, yaw), 2, false)`, then `SET_ENTITY_VELOCITY(veh, saved)` in the same tick. Doing it in the other order leaves the car at rest.
 
 ## 4. Control inputs
 
@@ -46,7 +47,7 @@ Recipe, tilt a moving car without losing speed: read `GET_ENTITY_SPEED_VECTOR` f
 | `VEHICLE::TRY_GET_VEHICLE_CONTROL_INPUT_VALUE` | `0x2FB102F52A8CC950` | `0x03826A10` | `(veh, key, &out) -> bool`. Reads a driver's current input. Works for the four keys below. `called`, 2026-12-06/08 |
 | `VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT` | `0x67ECBD982B3D09A5` | `0x038268E0` | `(veh, key, value, 0)`; the key is a joaat of the input name. Turns the front wheels when held every frame (see section 11 for the override question). `called`, 2026-12-06/08 |
 | `VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS` | `0x25E1A7CCE49C0CF5` | `0x04A94110` | `(veh, true)` takes the inputs over; a vehicle with no input is then **held still**. `called`, 2026-12-06/08 |
-| `VEHICLE::_GET_VEHICLE_STEERING_ANGLE` | `0x44C7D18B3358FD04` | `0x04A87160` | `(veh) -> float`. Values read stayed inside -1..1 (1 = full lock). **Crashes on a vehicle with no driver** (section 5). Unit: see section 11. `called`, 2026-12-06/08 |
+| `VEHICLE::_GET_VEHICLE_STEERING_ANGLE` | `0x44C7D18B3358FD04` | `0x04A87160` | `(veh) -> float`. Values read stayed inside -1..1. **Crashes on a vehicle with no driver** (section 5). The scale (1 = full lock, or radians) is **not confirmed**: see section 11. `called`, 2026-12-06/08 |
 
 | Input | Key (joaat of the input name) | Seen |
 | :--- | :--- | :--- |
@@ -77,7 +78,7 @@ Behaviour numbers:
 
 | Native | Hash | RVA | Finding |
 | :--- | :--- | :--- | :--- |
-| `VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC` | `0xE964952958DEF7B3` | `0x04A80260` | 14 cells: a 96-byte block (model key at +0x00, `0xFFFFFFFF00000000` at +0x18, position at +0x20, heading radians at +0x30, flags `0x10100` at +0x38, `-1.0f` at +0x54, rest 0), then the type token. Returns a task object, not a vehicle: status byte at +0x12 (5 = done), result reference at +0x28. A wrong type token crashes the game. `called`, 2026-12-06/08 |
+| `VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC` | `0xE964952958DEF7B3` | `0x04A80260` | 14 cells. Cells 0-11 are a 96-byte block: cell 0 model key (+0x00), cell 3 `0xFFFFFFFF00000000` (+0x18, so -1 at +0x1C), cell 4 position x and y (+0x20), cell 5 position z (+0x28), cell 6 heading radians (+0x30), cell 7 flags `0x10100` (+0x38), cell 10 `-1.0f` in its high half (+0x54), the rest 0. Cell 12 is 0 (meaning unknown). Cell 13 is the type token. Returns a task object, not a vehicle: status byte at +0x12 (5 = done), result reference at +0x28. A wrong type token crashes the game. `called`, 2026-12-06/08 |
 | `VEHICLE::DELETE_VEHICLE` | `0x73B58F071DF56F62` | `0x04A80530` | **Crashes (0xC0000005) on world vehicles.** Fine on ones a script made. What worked: remove the occupants, `SET_ENTITY_AS_MISSION_ENTITY(e, true, true)`, then delete. Afterwards the car is gone from nearby lists at once while `DOES_ENTITY_EXIST` still reads true for that frame. 40-440 us each. `called`, 2026-12-06/08 |
 
 Bulk: 390 peds and vehicles were made in 6 minutes with none failing, about 0.3 ms per tick for the set. `called`, 2026-12-06/08.
@@ -88,7 +89,7 @@ A vehicle's look is the set of **mod items** fitted to it, not a paint index. `c
 
 | Native | Hash | RVA | Finding |
 | :--- | :--- | :--- | :--- |
-| `VEHICLE::GET_MOD_ITEMS_ON_VEHICLE` | `0xA94B764BC661FD57` | `0x04A844F0` | `(veh, &out)` returns a script array of item hashes (read it in the same tick, see the lists page). About 140 items per car. |
+| `VEHICLE::GET_MOD_ITEMS_ON_VEHICLE` | `0xA94B764BC661FD57` | `0x04A844F0` | `(veh, &out)` writes a pointer to a script array into `out[0]`: `u32` count at `+0x08`, `u32` element size at `+0x10`, elements from `+0x28`, the item hash in the low 4 bytes of each element. Same array form as the nearby lists ([world-time-density, section 6](./world-time-density-1.0.2.1.md#6-nearby-lists)); copy it in the same tick. About 140 items per car. |
 | `VEHICLE::ADD_MOD_ITEM_TO_VEHICLE` | `0xF8D9720AB9633C40` | `0x04A7E390` | `(veh, item, false)`; an item **replaces** whatever sits in its slot. |
 | `VEHICLE::REMOVE_MOD_ITEM_FROM_VEHICLE` | `0xBAF45734DD937C4E` | `0x04A8CF40` | `(veh, item)` |
 | `VEHICLE::GET_VEHICLE_DIRT_LEVEL` / `SET_VEHICLE_DIRT_LEVEL` | `0x08DEC77710F86AAA` / `0x116EA2F58A73CB9F` | `0x04A863A0` / `0x04A92AA0` | Dirt reads and writes as a float; copy it separately from the items. |

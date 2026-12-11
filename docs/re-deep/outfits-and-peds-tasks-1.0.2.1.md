@@ -18,7 +18,7 @@ A collection is a script-side set of `(kit, state)` items. Handle layout: **gene
 | `_RELEASE_OUTFIT_COLLECTION` | `0x8D7FC24751107432` | - | Releasing twice, or releasing `-1`, is safe. **[called]** |
 | `_INSERT_OUTFIT_COLLECTION_ITEM` | `0x702229C7017811F7` | `0x03E82810` | `(collection, item)`. The item is a **value**, not a pointer: kit hash in the low 32 bits, state hash in the high 32 bits (state `base` is `0x44E21C90`). An unknown state is refused; inserting the same item twice leaves one. **[called]** |
 | `_GET_ELEMENTS_OF_OUTFIT` | `0x279EBA5C6B88DD2F` | `0x03E85370` | `(collection, out, flags) -> bool`. **The out argument receives a three-cell (24-byte) value. A smaller buffer is overrun and the game crashes a few seconds later; 32 bytes was safe for 30 reads in a row [crash, called].** The first 8 bytes hold a pointer to a script array: count at `+0x08`, element size 8 at `+0x10`, elements from `+0x28`, each `{kit u32, state u32}`, which is exactly what the insert takes back. The array is reclaimed at the next wait: copy it in the same tick. Flag bit 0 = 1 includes the managed kits (body, head, hands, hair, body shape); 0 leaves them out. For one protagonist's full outfit: flag 0 returned false, flag 1 returned 36 kits. An empty or fully filtered list returns false and writes nothing. Handle `-1` returns false. |
-| `_COPY_PED_OUTFIT_TO_COLLECTION` | `0xB50C7619AE6B8700` | - | For the player, the collection held only the three worn clothing items (shoes, tank top, shorts); body, head, skin and body shape are base appearance and were absent. **[called]** Use one collection per copy: copying a second mode into the same collection is expected to clear the first **[code]**. |
+| `_COPY_PED_OUTFIT_TO_COLLECTION` | `0xB50C7619AE6B8700` | - | Listed with `_GET_ELEMENTS_OF_OUTFIT` flag 0, the player's copy showed only the three worn clothing items (shoes, tank top, shorts). Listed with flag 1, a copy also holds the managed kits (body, head and the rest): that list dressed a ped in full, body and head included (recipe below). **[called]** Use one collection per copy: copying a second mode into the same collection is expected to clear the first **[code]**. |
 | `_FETCH_OUTFIT_COLLECTION_KITS_ASYNC` | `0x7CB2C44217AD78A0` | `0x03E840E0` | `(collection, cancelToken, taskType)`; an async task (section 2). |
 | `_ADD_INVENTORY_ITEM_TO_PED` | `0xCB938A84ADA7AA53` | `0x03E829C0` | `(ped, collection, cancelToken, taskType)`; the call the scripts use to dress a ped. |
 | `_DOES_OUTFIT_EXIST` | `0x28E82D6395957260` | `0x03E83D50` | **`(hash, 0)` crashed the game [crash, called].** The first argument is an unchecked table index (`u8`), so a hash indexes far out of range. The correct order is **`(0, hash)`**. Same for `_DOES_KIT_EXIST` (`0x03E83CF0`, from code). |
@@ -27,12 +27,12 @@ A collection is a script-side set of `(kit, state)` items. Handle layout: **gene
 ### Recipe: dress a ped from a collection
 
 1. `_REQUEST_OUTFIT_COLLECTION`; keep the handle.
-2. Fill it: `_COPY_PED_OUTFIT_TO_COLLECTION` from a dressed ped, or `_INSERT_OUTFIT_COLLECTION_ITEM` per item.
-3. `_FETCH_OUTFIT_COLLECTION_KITS_ASYNC`; hold the task until it reports done. **Without the fetch, the add task ends at once with status `0xFFFF`.**
+2. Fill it with every kit, the managed ones included. The way that worked: copy the dressed source ped into a **separate** collection with `_COPY_PED_OUTFIT_TO_COLLECTION`, list that with `_GET_ELEMENTS_OF_OUTFIT(source, out, 1)` (flag 1 keeps body, head, hands, hair and body shape), copy the list out in the same tick, release the source collection, then `_INSERT_OUTFIT_COLLECTION_ITEM` each listed item into the collection from step 1.
+3. `_FETCH_OUTFIT_COLLECTION_KITS_ASYNC`; hold the task until it reports done. **Without the fetch, the add task ends at once with `0xFFFF` in the low 16 bits of its result at `+0x28`** (the collection it worked on; `0xFFFF` = none). The `u8` status byte at `+0x12` is not where that value shows.
 4. `_ADD_INVENTORY_ITEM_TO_PED(ped, collection, 0, taskType)`; hold the task.
 5. `_RELEASE_OUTFIT_COLLECTION`.
 
-Result **[called] early sessions:** a ped was dressed in a 40-item outfit about 1.1 s after it appeared. **Sending only clothes (flag 0) replaced the whole outfit** (a shirt and shorts with no body): include the managed kits (flag 1) when you want body and head kept.
+Result **[called] early sessions:** a ped was dressed in a 40-item outfit, body and head included, about 1.1 s after it appeared, with the items listed as in step 2. **Sending only clothes (a flag-0 list) replaced the whole outfit** (a shirt and shorts with no body): list with flag 1 so the managed kits go in too.
 
 ## 2. Async tasks and type tokens
 

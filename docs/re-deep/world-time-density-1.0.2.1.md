@@ -1,20 +1,20 @@
 # GTA VI `1.0.2.1` — World Clock, Time Scale, Pause, Population Density, Nearby Lists & Pools (In-Game Verified)
 
 > **Build:** `1.0.2.1` (`game_scarlett_master.exe`, Xbox Series package), offline single player, sessions 2026-12-06 to 2026-12-11.
-> **Scope:** behaviour seen when the time and population natives and globals were called, written or read in the running game: channel layout, preconditions, units, what failed.0.2.1.md](./ped-spawning-population-1.0.2.1.md).
+> **Scope:** behaviour seen when the time and population natives and globals were called, written or read in the running game: channel layout, preconditions, units, what failed. The ped side of population, from disassembly, is in [ped-spawning-population-1.0.2.1.md](./ped-spawning-population-1.0.2.1.md).
 > **Addresses:** RVAs are title-image RVAs (image base `0x140000000`). `image+X` is the module base plus `X`; it is the same value as the RVA, written this way when it is a data address. Heap addresses change each run and are not given.
 > **Tags:** `called` = native called and the result seen or read back; `read` = memory read live, nothing written; `written` = a global was written and the effect observed; `seen` = observed on screen. Each finding carries a date; "early sessions" = 2026-12-06 to 2026-12-08.
 
 ## 1. Slow motion: the time-scale channels
 
-`SET_TIME_SCALE` does not write one global. It writes **channel 0** and the game folds seven channels into the scale the frame timer uses.
+`SET_TIME_SCALE` does not write one global. It writes one of seven channels and the game folds the seven into the scale the frame timer uses. Below, channel *n* is the `f32` at `image+0x6DD88F0 + 4n` (n = 0..6).
 
 | Item | Where | Finding |
 | :--- | :--- | :--- |
-| `MISC::SET_TIME_SCALE` | hash `0xAF7AB7A9697D509F`, RVA `0x03E91720` | Writes its float into channel 0. `read`, 2026-12-10 |
-| Channels | seven `f32` at `image+0x6DD88F0` to `image+0x6DD890C` (step 4) | 1.0 in normal play. `read`, 2026-12-10 |
+| `MISC::SET_TIME_SCALE` | hash `0xAF7AB7A9697D509F`, RVA `0x03E91720` | Writes its float into channel 1 (`image+0x6DD88F4`; read from code, the native's own write was not watched live). 2026-12-10 |
+| Channels | seven `f32` at `image+0x6DD88F0` to `image+0x6DD8908` (step 4) | 1.0 in normal play. `read`, 2026-12-10 |
 | Applied scale | `f32` at `image+0x6DF5B80` | The fold of the seven channels: the **least** of them while the `u32` at `image+0xAB778B0` is 0, the **greatest** otherwise. The frame timer uses this value. `read`, 2026-12-10 |
-| Weapon wheel | channel 1 (`image+0x6DD88F8`) | Opening the wheel sets channel 1 to 0.10: applied scale 0.10, and the world timer advanced about 97 ms per real second. So the wheel is a script-style `SET_TIME_SCALE(0.1)`. `read`, 2026-12-10 |
+| Weapon wheel | channel 2 (`image+0x6DD88F8`) | Opening the wheel sets channel 2 to 0.10: applied scale 0.10, and the world timer advanced about 97 ms per real second. The lock below blocks it too, so it goes through the same guarded writer as `SET_TIME_SCALE`, but into a different channel (see Not confirmed). `read`, 2026-12-10 |
 | Time-scale lock | `u32` at `image+0x98F8278` | With the lock = 1, `SET_TIME_SCALE` **returns without writing**, and the frame-timer update treats a script scale below 1.0 as real time. Holding the weapon-wheel key left channels at 1.00, applied 1.000, clock at about real time. With the lock back at 0: 0.10 and 97 ms per second. `written`, 2026-12-10 |
 | Direct channel writers | channel 5 at `image+0x6DD8904` | A cinematic scale (crash / kill camera) is computed elsewhere and writes channel 5 **directly**, so the lock does **not** cover it. Not exercised in game. |
 
@@ -65,9 +65,10 @@ Numbers:
 What was seen (`called` and `written`, early sessions):
 
 - With all six natives called with 0 every frame, **only the three ped density globals** reached 0 (`f32` at `image+0x6DD5880`, `image+0x6DD5888`, `image+0x6DD588C`); none of the vehicle ones moved, and the crowd kept coming.
-- Writing 0.0 directly to **all eight** globals also stopped ped spawning: ped `image+0x6DD5894`, `+0x6DD58A0`, `+0x6DD58B8`, `+0x6DD5880`, `+0x6DD5888`, `+0x6DD588C`; vehicle `image+0x6DC9B8C`, `+0x6DC9B98`.
+- Writing 0.0 directly to eight globals every frame, with the six natives, stopped ped spawning. Six of them were taken as density multipliers: ped `image+0x6DD5880`, `+0x6DD5888`, `+0x6DD588C`, `+0x6DD5894`, `+0x6DD58A0`; vehicle `image+0x6DC9B8C`. The other two, `image+0x6DD58B8` and `image+0x6DC9B98`, came from the same unverified address list and are **not** population controls: VISE's static reports give `image+0x6DD58B8` as the AI melee-damage modifier ([inventory-weapons-combat-1.0.2.1.md](./inventory-weapons-combat-1.0.2.1.md)) and `image+0x6DC9B98` an unrelated scaler. Leave them out; zeroing them changes those settings for as long as the writes go on.
 - At rest they read 1.0, and the original values can be written back. After a clear, the only new traffic was cars driving in from beyond about 60 m.
-- Safe procedure: read all eight first; write only if each reads as a plausible float (0..10); remember the values found; write them back when done.
+- Cadence: the test wrote the zeros and called the six natives once on **every tick** of a script thread for as long as it wanted no crowd; VISE's population report has the game resetting the ped block `image+0x6DD5880..0x6DD589F` to 1.0 each frame, so a single write does not hold.
+- Procedure: read the six first; write only if each reads as a plausible float (0..10); remember the values found; write 0.0 every frame; write the found values back when done. Only the ped globals `+0x6DD5880`, `+0x6DD5888` and `+0x6DD588C` were seen to move under the natives; the effect of the six without the other two was not tested (see Not confirmed).
 
 Failure mode: relying on the six natives alone leaves the crowd coming and the vehicle globals untouched.
 
@@ -128,6 +129,8 @@ Walking the pools sees entities that the nearby lists never show (the lists stop
 - **Holding the pause bytes** at 0 to keep the world running in the Esc menu: untested; the first attempt was invalid.
 - **The 97 ms per second figure** is the world timer's advance at scale 0.1 as logged; its exact quantity (frame timer vs game timer) was not pinned down.
 - **Cinematic channel 5** being unaffected by the lock; the crash-camera pin was not run with that game setting on.
+- **Channel numbering.** Our live notes called the wheel's channel (`image+0x6DD88F8`) channel 1 and said the wheel is a script-style `SET_TIME_SCALE(0.1)`, while the native's code writes `image+0x6DD88F4`. Which channel a script's `SET_TIME_SCALE` call lands in was not watched live.
+- **Density globals.** That `image+0x6DD5894`, `+0x6DD58A0` and `+0x6DC9B8C` are density multipliers comes from an address list, not from our tests; the vehicle ones did not move under the vehicle natives. Zeroing the six without `image+0x6DD58B8` and `image+0x6DC9B98` was not run.
 - **Population types** other than 6 were not listed.
 - **Pool figures** (602 of 700) come from single logs.
 

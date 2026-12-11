@@ -28,7 +28,7 @@ Use when you want a static table (voices, weapons, interaction definitions, name
 8. **Intersect several seeds.** Group hits by `address >> 16` and keep the 64 KB pages where most seeds land (this found a definition table of five sorted hashes at stride `0x50`).
 9. **Verify against the game.** Every row must hold: each bank lands on `base + offset`; a decoded position equals the live position native; a road-node id resolves to the road through `GET_VEHICLE_NODE_POSITION`.
 
-Naming unknown hashes: release builds keep no name strings, so a text search finds only your own command buffer. Hash candidate names and intersect them with the dumped hash set. Most names use `joaat` of the lowercase name; **speech contexts use the unfinished one-at-a-time hash** (no final avalanche; `oaat("generic_greet")` = `0x9C023ECA`); weapons use `joaat("weapon_...")`; voices use `joaat` of the voice file name. **Model hashes are 64-bit** (`GET_ENTITY_MODEL`), so a 32-bit joaat does not name them. Candidate names come from other code and notes, or from 2-3 token combinations of a word list (about a million strings in seconds). A label from another tool is not a name until you have hashed it.
+Naming unknown hashes: the tables found this way hold hashes, not names, and a text search of the memory the heap search covers found only your own command buffer (the executable image does hold some name strings, but the search does not cover it). Hash candidate names and intersect them with the dumped hash set. Most names use `joaat` of the lowercase name; **speech contexts use the unfinished one-at-a-time hash** (no final avalanche; `oaat("generic_greet")` = `0x9C023ECA`); weapons use `joaat("weapon_...")`; voices use `joaat` of the voice file name. **Model hashes are 64-bit** (`GET_ENTITY_MODEL`), so a 32-bit joaat does not name them. Candidate names come from other code and notes, or from 2-3 token combinations of a word list (about a million strings in seconds). A label from another tool is not a name until you have hashed it.
 
 Pitfalls: another agent's search running makes a bare search return **their** result, so check that hits fit your seed; heap addresses and record positions move; an "overwritten" array was really a start `0x20` bytes off (recompute `known record - k × stride`); a list with a rising cost field and scattered points is a path-finding frontier, not a route; the player may be driving, so test the driver against the player before treating a car as ambient.
 
@@ -50,7 +50,7 @@ Pitfalls: a pool global can be a pointer to the header (one more hop; one wrong 
 
 A recording is a binary log of every native call scripts make: it answers which natives were called, with which arguments, in which frame, and by which script.
 
-**Format (decoded from files):** 16-byte header, then **64 bytes per call**: RVA (`u32`), script key (`u32`), frame (`u32`), argument count (`u8`), return count (`u8`), thread id (`u16`), five 8-byte cells (arguments first, then returns), and the first returned cell. `in game`, 2026-12-09.
+**Format (decoded from files):** 16-byte header, then **64 bytes per call**: RVA (`u32`), script key (`u32`), frame (`u32`), argument count (`u8`), return count (`u8`), thread id (`u16`), five 8-byte argument cells (cells past the argument count are zero), and the first returned cell. `in game`, 2026-12-09.
 
 **Cells are typed.** An integer is `0x100000000 × tag + value` (tag 1 mostly, tag 2 also occurs): always **mask with `0xFFFFFFFF` before comparing a hash**. A float is its raw bits, two `f32` often sharing a cell. Pointers differ between runs, so match them as wildcards. A tool that answers "no start of ..." usually forgot the mask.
 
@@ -82,7 +82,7 @@ A mission script holds a static dictionary of **stage hash to stage number**. Re
 4. **Record a confidence** (explicit order plus corroborated identity = high).
 5. **Start from the table in game:** add one entry to the mission's launch data (an object holding a flag byte and the stage hash); the runner warps the player to that stage's start and begins there, skipping stage 0 and the intro scene.
 
-Results: 105 scripts tabulated (103 high confidence, 1 medium, 1 low). A start at the table's stage 1 worked for 15 scripts and at stage 2 for one; the other 90 rows are a rule, not tested. A mission that takes over an intro scene by name waits at stage 0 forever without its launcher. Things that crashed: skipping a mission that was started this way, quitting with no mission script running, and starting a second mission within about 30 s of a restart (wait, from free roam).
+Results: 105 scripts tabulated (103 high confidence, 1 medium, 1 low); 99 have a stage 1 hash. Of 25 scripts started at the table's stage 1, 15 ran (Slam Dunk also at stage 2) and 10 gave no thread or crashed; the other 74 stage 1 rows are a rule, not tested. A mission that takes over an intro scene by name, started with no stage entry, waits at stage 0 forever without its launcher. Things that crashed: skipping a mission that was started this way, quitting with no mission script running, and starting a second mission within about 30 s of a restart (wait, from free roam).
 
 ## 6. Reading script threads live
 
@@ -120,7 +120,7 @@ Limits: one path per run (the inputs pick it); globals hold their **on-disk** va
 - Thread states 3-6 and the kind nibble of a wait handle are from decompiled code; only 2 (live) and 7 (finished) were observed.
 - The meaning of script-to-script method hashes is unknown; they are visible in recordings only.
 - The pause-delta method shows what a thread calls, not what it waits for.
-- Stage rows beyond the 16 started in game (15 at stage 1, 1 at stage 2) are a rule, not a test.
+- Stage 1 rows not started in game (74 of the 99 with a hash) are a rule, not a test.
 - The emulator method has one recorded test.
 
 ## 9. See also

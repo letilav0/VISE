@@ -8,11 +8,11 @@ What was seen when map blips were created from a mod and when the game's own sto
 
 | Finding | Verified |
 | :--- | :--- |
-| A **coordinate blip** (`BLIP_ADD_FOR_COORDS(style, pos)`) needs no entity, can be moved every tick with `SET_BLIP_COORDS`, and is removed with `REMOVE_BLIP(&handle)`. | made, moved, removed in game, 2026-12-06..08 and 2026-12-11 |
-| **Style `1`** with a position drew on the map (seen on screen). An earlier test of other styles found only `blip_style_objective` (`0x1857A152`) drawing; five others returned a handle and drew nothing. | seen on screen, 2026-12-11; style test 2026-12-06..08 |
+| A **coordinate blip** (`BLIP_ADD_FOR_COORDS(style, pos)`) needs no entity, follows a moving target when moved with `SET_BLIP_COORDS`, and is removed with `REMOVE_BLIP(&handle)`. | made, moved, removed in game, 2026-12-06..08 and 2026-12-11 |
+| **Style `1`** with a position drew on the map (seen on screen). An earlier test of other styles found only `blip_style_objective` (`0x1857A152`) drawing; six others returned a handle and drew nothing. | seen on screen, 2026-12-11; style test 2026-12-06..08 |
 | In a **store robbery** the cash bundles on the counter are ordinary **object-pool props**, made by engine code; no pickup-creation native is called. | native-call recording, 2026-12-10 |
-| Picking a bundle up **credits money with `_SET_ITEM_COUNT_FOR_PED`** and frees the prop's pool slot. | same recording, pool read before/after |
-| In an **NPC robbery** (the NPC throws cash with an animation) the money is the same direct credit and **no object exists**. | recording, 2026-12-10 |
+| Picking a bundle up comes with a `_SET_ITEM_COUNT_FOR_PED` call on the player and frees the prop's pool slot. That this call is what pays the money is not established (section 4). | same recording, pool read before/after |
+| In an **NPC robbery** (the NPC throws cash with an animation) the recording shows the same `_SET_ITEM_COUNT_FOR_PED` call and no object-creating native. Whether an object exists was not checked. | recording, 2026-12-10 |
 
 ---
 
@@ -21,7 +21,7 @@ What was seen when map blips were created from a mod and when the game's own sto
 | Native | Hash | RVA | Signature (profile) | Finding |
 | :--- | :--- | :--- | :--- | :--- |
 | `MAP::BLIP_ADD_FOR_COORDS` | `0x09692FFDAAB262AC` | `0x044BBFE0` | `u32,v3->i32` | Cells: `+0x00 u32 style hash`, `+0x08` packed 16-byte vec3 (position in two cells); returns a 4-byte blip handle. Style `1` with a position drew on the map (2026-12-11). Needs no entity, so it keeps marking a position when whatever it marks is not streamed in (used so in game, 2026-12-06..08). |
-| `MAP::SET_BLIP_COORDS` | `0x1DC2B631B0098B0A` | `0x044C28C0` | `i32,v3->b` | `(blip, pos)`. Called each tick on a blip that tracked a moving target: it moved with it. The cadence used was at most every 100 ms and only for moves of 0.5 m or more (seen on screen, 2026-12-11). |
+| `MAP::SET_BLIP_COORDS` | `0x1DC2B631B0098B0A` | `0x044C28C0` | `i32,v3->b` | `(blip, pos)`. Used on a blip that tracked a moving target: it moved with it (seen on screen, 2026-12-11). Our calls were throttled to moves of 0.5 m or more, at most every 100 ms; that is a choice of ours, not a requirement, and no other rate was tested. |
 | `MAP::REMOVE_BLIP` | `0xB8555AB50D3C3625` | `0x044C2080` | `u64->` (pointer) | Takes a **pointer to the handle cell**, not the handle; the handler dereferences a 32-bit value and writes 0 back on removal. Called with a handle cell in game (2026-12-06..08). Calling it with no current game script is expected to fault: the code reads the script context without a null check (static reading; the add native faulted the same way in such a setting). |
 | `MAP::DOES_BLIP_EXIST` | `0xBF7F4C4E327D05E8` | `0x044BDB20` | `i` | Used as the existence check before re-creating a tracked blip. We did not log a case of the game dropping a blip, so the drop path is unexercised. |
 | `MAP::SET_BLIP_SPRITE` | `0xF812ADA38B08B2CD` | `0x044C29C0` | `i32,u32,b->` | **Not called by us.** Static: takes a third boolean (update the label from the sprite). |
@@ -56,12 +56,12 @@ Recorded with a native-call recording of the live game on 2026-12-10 (a store ro
 
 - You threaten the clerk; he lays bundles on the counter (**3 seen**); you take each with the on-screen prompt.
 - The bundles are **ordinary object-pool props**, models `prop_am_com_cash_pile_used_02a`, `_03a`, `_04a` (stored as 64-bit hashes), made by engine code. **No `CREATE_PICKUP*`, `_CREATE_PICKUP_OBJECT_ASYNC` or `_SET_LOOT_CASH_AMOUNT` call appears anywhere in the recording.** So pickup natives will not find them.
-- Picking one up credits the money: the story script calls `_SET_ITEM_COUNT_FOR_PED` on the player, and **the prop's object-pool slot is freed** (read before and after). A pick-up can therefore be seen as a bundle prop leaving the pool near the player.
+- Picking one up: the story script calls `_SET_ITEM_COUNT_FOR_PED` on the player, and **the prop's object-pool slot is freed** (read before and after). The call is seen at the moment of payment; that it is what changes the cash was not measured (section 4). A pick-up can therefore be seen as a bundle prop leaving the pool near the player.
 - The pool is the object pool (the one world doors point into): items `0x110` bytes, capacity 27,500, pointer at `image+0xABBE2E8`; an item's model is read through its archetype pointer (`*(*(slot+0x20)+0x60)` in the notes). The route was used for doors; walking it for props was written but **not run against a robbery in game** (section 5).
 
 ### 3.2 NPC robbery
 
-The NPC "throws" cash with an animation. The money arrives as the **same direct credit** by `_SET_ITEM_COUNT_FOR_PED`; **no object is created**, so there is nothing in the pool to find.
+The NPC "throws" cash with an animation. The recording shows the same `_SET_ITEM_COUNT_FOR_PED` call on the player and no pickup- or object-creating native. The recording holds native calls only and the object pool was not read during this robbery, so whether an object (made by engine code, as in the store) exists is **not confirmed** (section 5).
 
 ---
 
@@ -69,10 +69,10 @@ The NPC "throws" cash with an animation. The money arrives as the **same direct 
 
 | Native | Hash | RVA | Signature (profile) | Finding |
 | :--- | :--- | :--- | :--- | :--- |
-| `PED::_SET_ITEM_COUNT_FOR_PED` (kb aliases `_SET_INTERACTION_ITEM_FOR_PED`, `_SET_INTERACTION_ANIM_NODE`) | `0xB6F2FCB5C3519AD7` | `0x04BD7370` | `e,i,i->` (4 cells) | **Observed**, not called by us: the story script calls it on the player when a cash bundle is taken (and on direct NPC-robbery credits). Static look: stores an int pair on the ped's interaction task; the story script passes two fields of an inventory-change entry. **Which int is the item and which is the count is not confirmed**, and the name is disputed (low-confidence static evidence). |
+| `PED::_SET_ITEM_COUNT_FOR_PED` (kb aliases `_SET_INTERACTION_ITEM_FOR_PED`, `_SET_INTERACTION_ANIM_NODE`) | `0xB6F2FCB5C3519AD7` | `0x04BD7370` | `e,i,i->` (4 cells) | **Observed**, not called by us: the story script calls it on the player when a cash bundle is taken (and in the NPC robbery). The call coincides with the payment; that it changes the cash is an inference, not a measurement. Static look: stores an int pair on the ped's interaction task; the story script passes two fields of an inventory-change entry. **Which int is the item and which is the count is not confirmed**, and the name is disputed (low-confidence static evidence). |
 | `_TRY_GET_INVENTORY_ITEM_COUNT` / `_INVENTORY_GET_ITEM_QUANTITY_WITH_ITEMID` / `_..._WITH_GUID` | `0xBC924BC5DB36A6E2` / `0x0368842118780FA2` / `0xFDC7DDEE3681F2DC` | `0x04BFA3D0` / `0x03E8A820` / `0x03E8A760` | | **Not called.** Names only, from static work. |
 
-Use of this section: to detect "the player was paid", **hook or record `_SET_ITEM_COUNT_FOR_PED`** and compare the cash the script reads before and after; do not rely on the pick-up natives, which never run for these robberies.
+Use of this section: to detect "the player was paid", **hook or record `_SET_ITEM_COUNT_FOR_PED`** and compare the cash the script reads before and after; do not rely on the pick-up natives, which never run for these robberies. This before/after check has **not been run**: it is the way to confirm the credit, not a confirmed result.
 
 ---
 
@@ -83,4 +83,5 @@ Use of this section: to detect "the player was paid", **hook or record `_SET_ITE
 - Waypoint natives (`IS_WAYPOINT_ACTIVE`, `GET_WAYPOINT_COORDS`, `SET_NEW_WAYPOINT_AT_COORD`, `SET_WAYPOINT_OFF`): not called.
 - Detection of cash bundles by a pool walk (new prop = bundle; vanished prop while the player stands within 3.5 m = pick-up) was designed and unit-tested, but never run against a robbery. Whether decor cash piles outside robberies trigger false hits is unknown.
 - Whether a prop made by `CREATE_OBJECT_NO_OFFSET` (the async object create) can stand in for a bundle: the call was never made, and its type hash was not checked.
-- The argument meaning of `_SET_ITEM_COUNT_FOR_PED` (item id versus count) and whether the credit is absolute or a delta.
+- Whether `_SET_ITEM_COUNT_FOR_PED` is what changes the player's cash (seen only alongside payment; the cash before/after comparison was not run), its argument meaning (item id versus count), and whether a credit is absolute or a delta.
+- Whether an NPC robbery creates any object: the recording holds native calls only, and no pool read was made during one.

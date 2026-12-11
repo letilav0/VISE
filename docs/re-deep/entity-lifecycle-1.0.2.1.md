@@ -44,8 +44,8 @@ Example: `entity(0x1111,0x2222), vec3(1,2,3), true, -1, -1.0` is the cells `0x11
 | Native | Hash | RVA | Finding |
 | :--- | :--- | :--- | :--- |
 | `PED::_CREATE_PED_OUTFIT_VARIANT` (alias `_CREATE_PED_ADVANCED`) | `0x84FAC91ED5FE7B56` | `0x04BC8CF0` | 14 cells (table 2.2). Returns a **task object pointer, not a ped**. Player models and NPC models both work. A ped arrived 4 to 270 frames later. Called from a native hook, 2026-12-06..08. |
-| `VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC` | `0xE964952958DEF7B3` | `0x04A80260` | 14 cells: a 96-byte setup block, then the type token (table 2.3). Works. Same sessions. |
-| outfit fetch / add natives (`_FETCH_OUTFIT_COLLECTION_KITS_ASYNC` `0x7CB2C44217AD78A0`, `_ADD_INVENTORY_ITEM_TO_PED` `0xCB938A84ADA7AA53`) | | | Same task-object and token scheme with the outfit type hash. Without the fetch task first, the add task ends at once with status `0xFFFF`. |
+| `VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC` | `0xE964952958DEF7B3` | `0x04A80260` | 14 cells: a 96-byte setup block (cells 0-11), a cell that was 0 in every working call (12), then the type token (13) (table 2.3). Works. Same sessions. |
+| outfit fetch / add natives (`_FETCH_OUTFIT_COLLECTION_KITS_ASYNC` `0x7CB2C44217AD78A0`, `_ADD_INVENTORY_ITEM_TO_PED` `0xCB938A84ADA7AA53`) | | | Same task-object and token scheme with the outfit type hash. Without the fetch task first, the add task ends at once with `0xFFFF` in the low 16 bits of its result at `+0x28` (the collection it worked on; `0xFFFF` = none). The status byte at `+0x12` is a `u8` and is not where `0xFFFF` shows. |
 
 ### 2.2 Ped create: 14 cells (as the game's own calls fill them)
 
@@ -64,17 +64,20 @@ Example: `entity(0x1111,0x2222), vec3(1,2,3), true, -1, -1.0` is the cells `0x11
 
 This agrees with the static finding that cell 7 of this native is never read. Verified in game, 2026-12-06..08.
 
-### 2.3 Vehicle create: 14 cells, a 96-byte block then the token
+### 2.3 Vehicle create: 14 cells, a 96-byte block, a zero cell, then the type token
 
 | Cell (byte offset) | Value |
 | :--- | :--- |
 | 0 (+0x00) | model key (u64) |
+| 1, 2 (+0x08, +0x10) | 0 |
 | 3 (+0x18) | `0xFFFFFFFF_00000000` (-1 at +0x1C) |
 | 4-5 (+0x20) | position (vec3 packing) |
 | 6 (+0x30) | heading, float, radians |
 | 7 (+0x38) | flags `0x10100` |
+| 8, 9 (+0x40, +0x48) | 0 |
 | 10 (+0x50) | `0xBF800000_00000000` (-1.0f at +0x54) |
-| all others in the block | 0 |
+| 11 (+0x58) | 0 (last cell of the 96-byte block) |
+| 12 | 0 in every working call (meaning not confirmed) |
 | 13 | type token for vehicle type hash `0xB160382E3F59FF92` |
 
 ### 2.4 The type token
@@ -82,7 +85,7 @@ This agrees with the static finding that cell 7 of this native is never read. Ve
 The async natives take, as the **last argument**, the index of the result type in the type table of the **calling script's program**. Read from the game's own task builder (RVA `0x192D3C0`) and confirmed by reproducing its calls (2026-12-06..08):
 
 - Current program: title TLS block (`gs:[0x58]` -> TLS array -> the title's static TLS slot) `+0x1478` = script context; its vtable `+0x20` (fifth virtual) returns the program. With no script thread current there is no program: this is why the hook point in section 1 matters.
-- Program type table: u32 count at program `+0x144`, pointer at `+0x148` to 24-byte range entries `{module u64, ?, first token u32, end u32}`. A module's type records are `0x88` bytes at `[module+0x30]`, with the 64-bit type hash at record `+0x10`. **Token = index of the record whose hash matches.** For the ped task it was 43802 of 46,527 types (the value is per program; search it, do not hard-code it).
+- Program type table: u32 count at program `+0x144`, pointer at `+0x148` to 24-byte range entries `{module u64, ?, first token u32, end u32}`. A module's type records are `0x88` bytes at `[module+0x30]`, with the 64-bit type hash at record `+0x10`. **Token = the range's first token plus the index of the matching record in that module's records** (record `k` of a range has token `first + k`). For the ped task it was 43802 of 46,527 types (the value is per program; search it, do not hard-code it).
 - Type hashes: ped `0x50C400F33D4A0D55`, vehicle `0xB160382E3F59FF92`, outfit `0xAF22FD63D109E336` (the last found by logging the game's own outfit calls at load).
 - **There is no type check.** An outfit native given the ped token crashed the game.
 
@@ -105,7 +108,7 @@ Verified in game, 2026-12-06..08 (390 peds and vehicles made in 6 minutes, none 
 
 1. From a hook on a frequently called native (section 1), find the type table of the current program and the token for `0x50C400F33D4A0D55`. Cache it per program.
 2. Make sure the model is loaded; build the 14 cells of 2.2 with the token last; call the native. Keep the returned task pointer; pin it.
-3. Each frame: resolve the task from its handle (2.5). Status 5 and error 0 -> read the reference at +0x28. Error non-zero -> refused, unpin and retry later.
+3. Each frame: resolve the task from its handle (2.5). Status 5 -> copy the task's first `0x40` bytes, then unpin, whatever the error says. Then error 0 -> the reference at +0x28 of the copy is the entity; error non-zero -> refused, retry later. A task that is not done is never unpinned.
 4. Practical limits that worked: give up after 600 frames, retry after 10 s, stop after 3 failures in a row (arrival was 4 to 270 frames).
 5. **A created ped arrives hidden** (`IS_ENTITY_VISIBLE` false, alpha 0). Call `SET_ENTITY_VISIBLE` (`0x37B27ED0E86B4B03`, RVA `0x03C14F80`)`(e, true)` and `SET_ENTITY_ALPHA` (`0xE2618458F20896D4`, RVA `0x03C12E30`)`(e, 255, false)`; both are needed. Observed 2026-12-06..08.
 6. Claim it: `SET_ENTITY_AS_MISSION_ENTITY` (`0xF7D1A79123E63D77`, RVA `0x03C12F00`)`(e, true, true)` so the game does not remove it, and so it can be deleted (section 3).

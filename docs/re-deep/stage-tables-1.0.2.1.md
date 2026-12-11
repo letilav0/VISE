@@ -1,11 +1,11 @@
 # GTA VI Xbox Series `1.0.2.1` - Mission Stage Tables (Stage Hash to Stage Number)
 
-Every mission script holds a static dictionary of **stage hash to stage number**. With one stage hash added to a mission's launch data, the mission runner warps the player to that stage and starts there (how: [script-engine-and-mission-starts](script-engine-and-mission-starts-1.0.2.1.md) section 4; how the table is read: [reverse-engineering-methods](reverse-engineering-methods-1.0.2.1.md) section 5). This page lists the stage 1 hash of each of the 105 mission scripts we read.
+Every mission script holds a static dictionary of **stage hash to stage number**. With one stage hash added to a mission's launch data, the mission runner warps the player to that stage and starts there (how: [script-engine-and-mission-starts](script-engine-and-mission-starts-1.0.2.1.md) section 4; how the table is read: [reverse-engineering-methods](reverse-engineering-methods-1.0.2.1.md) section 5). This page lists the 105 mission scripts we read and the stage 1 hash of the 99 that have one (`-` marks the six with one stage or none).
 
 Build `1.0.2.1` (Xbox Series package), offline single player. Tables were read offline from the scripts; the start results are from runs in game on 2026-12-09 and 2026-12-11.
 
-- **Stage 1** is the first stage after the opening stage 0, and what a start from code uses by default. Stage 0 of a mission with an open-world intro waits for an intro scene that only a launcher provides, so start at stage 1.
-- **Tested** lists only runs that were done (25 scripts): `started` means a mission thread was running after the start (objectives were not checked for every row), `no thread` means the start was answered with no thread, `crashed` means the game died. A start at stage 2 also worked for Slam Dunk.
+- **Stage 1** is the first stage after the opening stage 0. A start from code with the generic launch record plus a stage entry holding the stage 1 hash begins at stage 1; the generic record with no stage entry begins at stage 0. Stage 0 of a mission with an open-world intro waits for an intro scene that only a launcher provides, so start at stage 1.
+- **Tested** lists only runs that were done (29 scripts, 25 of them started at stage 1): `stage 0` means a start with no stage entry, `started` means a mission thread was running after the start (objectives were not checked for every row), `waits at stage 0` means the thread ran but stayed at stage 0 with no objectives, `no thread` means the start was answered with no thread, `crashed` means the game died. A start at stage 2 also worked for Slam Dunk.
 - **Not tested** rows are the stage hash as read from the script, with a rule that stage 1 is the first objective. It was not started in game. The medium and low confidence rows are marked: their table or mission pairing is weaker.
 - Scripts are named by their bare script name; a script's hash is the `joaat` of that name. Hashes are written as read from the script.
 
@@ -27,15 +27,15 @@ Build `1.0.2.1` (Xbox Series package), offline single player. Tables were read o
 | `billionairered` | Caught Slipping | `0x5b0d6be0` | not tested |
 | `billionairemotel` | Checking Out | `0x6b65eb07` | not tested |
 | `moneykidnap` | Child's Play | `0x345b1ee5` | not tested (medium confidence) |
-| `pilotrecoverstash` | Clean Up After Donnie/Donnie's Drop | `-` | tested: stage 1 no thread |
+| `pilotrecoverstash` | Clean Up After Donnie/Donnie's Drop | `-` | tested: stage 0 no thread |
 | `introplaneshepherd` | Clear Skies | `0x3422abae` | tested: stage 1 crashed |
 | `airportheistdrone` | Close Surveillance | `0x8557b271` | not tested |
 | `hangoutpartnerfreeroamintro` | Coffee Break | `0x6b65eb07` | not tested |
 | `introprison` | Coming Home | `0x33824f3b` | tested: stage 1 crashed |
-| `mny_car_live` | Company Cars | `0x288da332` | not tested |
+| `mny_car_live` | Company Cars | `0x288da332` | tested: stage 0 started (its intro scene made from code) |
 | `bankheistprepacquireexplosives` | Company Property | `0x16b33aa7` | not tested |
 | `clubvideo` | Cooties | `0x00b2df18` | not tested |
-| `credit_check` | Credit Check | `0x527eb29c` | not tested |
+| `credit_check` | Credit Check | `0x527eb29c` | tested: stage 0 waits at stage 0, stage 1 started |
 | `robberboatchase` | Crosstown Traffic | `0x244d0579` | not tested |
 | `billionairefun` | Day Release | `0x87596796` | tested: stage 1 started |
 | `clubdeal` | Dealer's Choice | `0x34a583c8` | not tested |
@@ -57,7 +57,7 @@ Build `1.0.2.1` (Xbox Series package), offline single player. Tables were read o
 | `airportheistcateringtruck` | Fully Catered | `0xa077df16` | not tested |
 | `gunshoptutorial` | Gear Up | `0x7232f359` | tested: stage 0 no thread, stage 1 no thread, stage 2 no thread |
 | `moteldrivetotown` | Girls' Trip | `0xa531e517` | tested: stage 1 no thread |
-| `gone_fishing` | Gone Fishing | `0x33824f3b` | not tested |
+| `gone_fishing` | Gone Fishing | `0x33824f3b` | tested: stage 0 started (it warps the player itself) |
 | `clublaunchparty` | Headliners | `0x2b3a99c3` | not tested |
 | `airportheisttailbodybuilders` | Heavy Lifting | `0x33824f3b` | not tested |
 | `dealermissingperson` | Here, Kitty Kitty | `0xc66eea94` | not tested |
@@ -69,7 +69,7 @@ Build `1.0.2.1` (Xbox Series package), offline single player. Tables were read o
 | `keysmodshoptutorial` | Just a Scratch | `0xd16aeb92` | tested: stage 1 no thread |
 | `motelshoppinglist` | Just Moved In | `0x27eb33d7` | tested: stage 1 crashed |
 | `keysbossshoprent` | Lab Fees | `0xee1c0c23` | tested: stage 1 started |
-| `dirtdiggerdatatheft` | Lawyer Up | `0x33824f3b` | not tested |
+| `dirtdiggerdatatheft` | Lawyer Up | `0x33824f3b` | tested: stage 0 waits at stage 0 |
 | `airportheisttrainingmontage` | Making Gainz | `0x6db6bc29` | not tested |
 | `luciasmomhouseflip` | Mami Knows Best | `0xbfa9d4df` | not tested |
 | `robbergetvehicle` | Meet the Heders | `0x25fa704f` | not tested |
@@ -90,7 +90,7 @@ Build `1.0.2.1` (Xbox Series package), offline single player. Tables were read o
 | `bankheistprepstealsafe` | Safe Word | `0xceef416b` | not tested |
 | `bankheistpreprescuesafecracker` | Security Expert | `0xbfa9d4df` | not tested |
 | `bankheistsetup` | Sinfrontera National Bank | `0xb88073d9` | not tested |
-| `slam_dunk` | Slam Dunk | `0xdf503d08` | tested: stage 1 started, stage 2 started |
+| `slam_dunk` | Slam Dunk | `0xdf503d08` | tested: stage 0 waits at stage 0, stage 1 started, stage 2 started |
 | `luciasmomm7` | South Leonida Real Estate | `0xa80d4197` | not tested |
 | `dealersyntheticscook` | Spin on This | `0xed466d90` | not tested |
 | `billionaireconfront` | Starting From Zero | `0x33824f3b` | not tested |
@@ -121,5 +121,5 @@ Build `1.0.2.1` (Xbox Series package), offline single player. Tables were read o
 
 - Whether stage 1 is the right first objective for each mission. Only Slam Dunk and Credit Check had their objectives recorded and seen on screen at stage 1.
 - Mission to script pairings marked medium or low confidence may be wrong.
-- Missions with a launcher (for example Lawyer Up): the mission waits at stage 0 until its launcher runs, whatever stage is asked for.
+- Missions with a launcher (for example Lawyer Up): started with no stage entry, the mission waits at stage 0 until its launcher runs. A start of Lawyer Up with a stage entry was not tried.
 - The stage hashes after stage 1: not listed here; they come from the same table.

@@ -36,13 +36,13 @@ Layout as the game's own calls fill it (traced and replayed **[hook, called] 202
 | `+0x2C` | 16 | entity spoken to (all zero = none) |
 | `+0x40` | 8 | `0x0001010100000002` as scripts pass it |
 
-Native cells that speak: `[ptr or 0, 0, context, 0xA7D938A5_FFFFFFFF, 0x4_00000000, 2, spokenTo (2 cells), 0x0001010100000002]`. A request byte at `+0x12 == 1` lets a "high" context through. Failure results seen inside the decision function (`0x02A9AB50`): `0x4B-0x4F` ok, `0x3E` no line, `0x3B` random chance dropped it, `0x16` context level too high, `0x46` duplicate, `2` no context. **[hook] 2026-12-07/08**
+The struct as 8-byte cells from `+0x00`, as scripts fill it with no entity spoken to: `[0, ptr or 0, context, 0xA7D938A5_FFFFFFFF, 0x4_00000000, 2, 0, 0, 0x0001010100000002]` (cell 1 is `+0x08`, cell 2 is `+0x10`, cell 8 is `+0x40`). The 16-byte entity spoken to starts at byte `+0x2C`, so it fills the high half of cell 5, cell 6 and the low half of cell 7. A request byte at `+0x12 == 1` lets a "high" context through. Failure results seen inside the decision function (`0x02A9AB50`): `0x4B-0x4F` ok, `0x3E` no line, `0x3B` random chance dropped it, `0x16` context level too high, `0x46` duplicate, `2` no context. **[hook] 2026-12-07/08**
 
 Shop example: a script calls the native once when the player leaves a shop's browse screen; not every exit plays a line (second try: call made, nothing heard). **[hook, heard] 2026-12-08**
 
-## 3. Forcing any context on any ped (what worked)
+## 3. Forcing a context the native refuses (what worked)
 
-The native refuses non-default contexts. The engine's own submit path does not. Steps that played the line, **[heard] 2026-12-08, 5 of 5 on a shopkeeper and 5 of 5 on a spawned street ped; the game also drew its subtitle**:
+The native refuses non-default contexts. The engine's own submit path does not. It still needs a ped with an ambient voice whose bank holds the context: the player stays silent until given a voice, and a context missing from the voice's bank plays nothing (below and section 5). Steps that played the line, **[heard] 2026-12-08, 5 of 5 on a shopkeeper and 5 of 5 on a spawned street ped; the game also drew its subtitle**:
 
 1. Allocate a zeroed, 16-byte-aligned block of `0x1E0` bytes (the request).
 2. `0x007D1E30(req)` - request init (the same function the interaction code uses).
@@ -79,7 +79,7 @@ Example contexts that played on a street ped (whole hashes, **[heard] 2026-12-08
 | A forced line on a spawned ped draws its subtitle with speaker tag and text (taunt on a street vagrant). | **[seen] 2026-12-08** |
 | Each loaded voice has an in-memory text table: sorted 16-byte rows `[u32 key, u32 0, u64 pointer to string object]`; the string object holds a vtable and a `char*`. One street voice had 417 rows. Lookup is a binary search in `0x00C3F620` called from `0x0375D2A6`; the text copy is made at `0x03758710`. | **[mem, hook] 2026-12-08** |
 | Text may carry timing tags `~sl:DELAY:DUR~` between sentences. | **[mem] 2026-12-08** |
-| The same text tables exist as `.zldbmt` resources per voice and per language, with identical keys across languages. One protagonist voice held 15,200 rows. Parsing: the formats tooling in the repo. | **[checked against the in-memory key and text] 2026-12-08** |
+| The same text tables exist as `.zldbmt` resources per voice and per language, with identical keys across languages. One protagonist voice held 15,200 rows. Layout of a resource once decoded from its archive: a block of sorted 16-byte rows `[u32 key, u32 0, u64 (text index << 24) | 1]` and a block of NUL-separated UTF-8 strings in index order; the two blocks are found from adjacent descriptors `(u32 0x101, u32 size, u64 ptr)` (rows) and `(u32 0x10, u32 size, u64 ptr)` (texts), where `ptr` is `0x50000000` plus the file offset. | **[checked against the in-memory key and text] 2026-12-08** |
 | Which key a context resolves to changes between plays of the same context (the variation is picked per play), so log the key rather than assuming one. | **[hook] 2026-12-08** |
 
 ## 7. Recipes
@@ -88,7 +88,7 @@ Example contexts that played on a street ped (whole hashes, **[heard] 2026-12-08
 
 **Read what a ped is saying.** Poll `_GET_PLAYING_SPEECH_CONTEXT` (context while speaking, 0 otherwise) and `_GET_LAST_PLAYED_SPEECH_FOR_PED` (last context). Neither gives the variation; the exact line key is only visible by hooking `0x02A91C10`.
 
-**Learn the voice and context list without dumping tables.** Hash a known voice file name, search memory for the value, keep the hit inside a run of same-shaped records, and walk it (method: the research tooling's table-hunting guide).
+**Learn the voice and context list without dumping tables.** Hash a known voice file name, search memory for the value, keep the hit inside a run of same-shaped records, and walk it, following its pointers.
 
 ## 8. Not confirmed
 
