@@ -130,6 +130,7 @@ WINDOWS_RESERVED_NAMES = frozenset(
 )
 
 MANIFEST_FILE_NAME = ".vise-manage-manifest.json"
+CMD_MANIFEST_FILE_NAME = ".vise-install-manifest.json"  # written by Install-VISE.cmd
 MANIFEST_SCHEMA = "vise.manage-manifest.v1"
 
 PRIMARY_RUNNER_EXES: Tuple[str, ...] = (
@@ -1585,6 +1586,14 @@ def discover_default_bundle(platform: str) -> Dict[str, bytes]:
                     break
             break
 
+    if ("vise_core.dll" if platform == "windows" else "libvise_core.so") not in entries:
+        names = ("build", "build/luau-x64", "build-release") if platform == "windows" else ("build-linux", "build")
+        raise CliError(
+            f"No --bundle provided and no {platform} VISE build or runner bundle archive was found under: "
+            + ", ".join(str(repo_root / n) for n in names)
+            + ". Build VISE first or pass --bundle <dir_or_zip_or_tar.gz>."
+        )
+
     # Always pull profiles from repo if present
     profiles_dir = repo_root / "profiles"
     if profiles_dir.is_dir():
@@ -1593,11 +1602,6 @@ def discover_default_bundle(platform: str) -> Dict[str, bytes]:
             if p.is_file():
                 entries[f"profiles/{prof_name}"] = p.read_bytes()
 
-    if not entries:
-        raise CliError(
-            "No --bundle provided and no local VISE build or runner bundle archive was found. "
-            "Pass --bundle <dir_or_zip_or_tar.gz>."
-        )
     return entries
 
 
@@ -1680,17 +1684,29 @@ def _atomic_write(dest: Path, data: bytes) -> None:
             tmp.unlink()
 
 
-def _read_installed_hashes(manifest_path: Path) -> Dict[str, str]:
-    """path -> sha256 that the previous install wrote; empty if there is no readable manifest."""
-    try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        return {str(e["path"]): str(e["sha256"]).lower() for e in data["files"]}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+def _read_installed_hashes(target_dir: Path) -> Dict[str, str]:
+    """path -> sha256 that the last install wrote; empty if there is no readable manifest.
+
+    Install-VISE.cmd keeps its own manifest. Each installer removes the other's after
+    installing, so when both exist the newer one is the one that describes the files.
+    """
+    paths = [target_dir / name for name in (MANIFEST_FILE_NAME, CMD_MANIFEST_FILE_NAME)]
+    for path in sorted((p for p in paths if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if path.name == CMD_MANIFEST_FILE_NAME:
+                return {str(rel): str(sha).lower() for rel, sha in data["file_hashes"].items()}
+            return {str(e["path"]): str(e["sha256"]).lower() for e in data["files"]}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return {}
 
 
 def _install_rel(target_dir: Path, rel: str) -> str:
-    """Where rel belongs: a plugin or script the user disabled is updated in .disabled/."""
+    """Where rel belongs: a plugin or script the user disabled is updated in .disabled/,
+    and the proxy of a toggled-off VISE is updated in xinput1_4.dll.off."""
+    if rel == "xinput1_4.dll" and (target_dir / f"{rel}.off").is_file() and not (target_dir / rel).exists():
+        return f"{rel}.off"
     folder, _, name = rel.partition("/")
     if folder in ("plugins", "scripts") and name and "/" not in name:
         disabled = f"{folder}/.disabled/{name}"
@@ -1710,6 +1726,77 @@ def _pre_vise_backup_path(target_dir: Path, source: Path, data: bytes) -> Path:
             return candidate
         candidate = base.with_name(f"{base.name}-{counter}")
         counter += 1
+
+
+def _newest_pre_vise_backup(dest: Path) -> Optional[Path]:
+    pattern = re.compile(re.escape(f"{dest.name}.pre-vise.bak") + r"(?:-(\d+))?")
+    found: List[Tuple[int, Path]] = []
+    if dest.parent.is_dir():
+        for path in dest.parent.iterdir():
+            match = pattern.fullmatch(path.name)
+            if match and path.is_file() and not path.is_symlink():
+                found.append((int(match.group(1) or 1), path))
+    return max(found)[1] if found else None
+
+
+def cmd_uninstall(args: argparse.Namespace) -> int:
+    target_dir = Path(args.target).resolve()
+    recorded = _read_installed_hashes(target_dir)
+    if not recorded:
+        raise CliError(f"'{target_dir}' has no install record, so nothing was removed.")
+
+    actions: List[Dict[str, str]] = []
+    removals: List[Tuple[Path, str]] = []  # (file, name it was installed as)
+    for rel, installed_sha in sorted(recorded.items()):
+        # The record is a file on disk: only act on names VISE itself installs.
+        if not any(_is_installable_vise_file(rel, p) for p in ("windows", "linux")):
+            actions.append({"action": "keep", "path": rel, "detail": "not a file VISE installs"})
+            continue
+        dest = ensure_safe_write_target(target_dir, target_dir / _install_rel(target_dir, rel))
+        if not dest.is_file():
+            continue
+        if sha256_file(dest) != installed_sha:
+            actions.append({"action": "keep", "path": rel, "detail": "changed since install"})
+            continue
+        removals.append((dest, rel))
+        actions.append({"action": "remove", "path": rel})
+        backup = _newest_pre_vise_backup(dest)
+        if backup is not None:
+            actions.append({"action": "restore", "path": rel, "detail": f"from {backup.name}"})
+
+    if not args.dry_run:
+        if os.name == "nt":  # a running game keeps its DLLs open; find out before changing anything
+            for dest, _ in removals:
+                try:
+                    with open(dest, "r+b"):
+                        pass
+                except OSError as exc:
+                    raise CliError(
+                        f"Cannot remove '{dest}': {exc.strerror}. Close the game and retry; nothing was changed."
+                    ) from exc
+        for dest, rel in removals:
+            backup = _newest_pre_vise_backup(dest)
+            dest.unlink()
+            if backup is not None:
+                os.replace(backup, ensure_safe_write_target(target_dir, target_dir / rel))
+        for name in (MANIFEST_FILE_NAME, CMD_MANIFEST_FILE_NAME):
+            (target_dir / name).unlink(missing_ok=True)
+        # Drop folders the removal emptied, never the target itself.
+        emptied = {parent for dest, _ in removals for parent in dest.parents if target_dir in parent.parents}
+        for folder in sorted(emptied, key=lambda p: len(p.parts), reverse=True):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass  # still holds the user's files
+
+    if args.json:
+        print(json.dumps({"target": str(target_dir), "dry_run": args.dry_run, "actions": actions}, indent=2))
+    else:
+        for action in actions:
+            detail = f" ({action['detail']})" if "detail" in action else ""
+            print(f"{action['action']:8} {action['path']}{detail}")
+        print("Dry run: nothing was changed." if args.dry_run else "Uninstall complete.")
+    return 0
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -1804,9 +1891,10 @@ def cmd_install(args: argparse.Namespace) -> int:
     has_vise_markers = (
         (target_dir / "vise_core.dll").is_file()
         or (target_dir / MANIFEST_FILE_NAME).is_file()
+        or (target_dir / CMD_MANIFEST_FILE_NAME).is_file()
         or (target_dir / ".vise-stage-manifest.json").is_file()
     )
-    installed = _read_installed_hashes(target_dir / MANIFEST_FILE_NAME)
+    installed = _read_installed_hashes(target_dir)
     destinations: Dict[str, str] = {}
     kept: Dict[str, str] = {}  # user-edited scripts: rel -> sha256 originally installed
     backups: List[Tuple[Path, Path]] = []
@@ -1858,6 +1946,17 @@ def cmd_install(args: argparse.Namespace) -> int:
     ]
 
     if not args.dry_run:
+        if os.name == "nt":  # a running game keeps its DLLs open; find out before changing anything
+            for rel in sorted(selected):
+                dest = target_dir / destinations.get(rel, rel)
+                if rel not in kept and dest.is_file():
+                    try:
+                        with open(dest, "r+b"):
+                            pass
+                    except OSError as exc:
+                        raise CliError(
+                            f"Cannot write '{dest}': {exc.strerror}. Close the game and retry; nothing was changed."
+                        ) from exc
         target_dir.mkdir(parents=True, exist_ok=True)
         for source, backup in backups:
             if not backup.exists():
@@ -1867,30 +1966,41 @@ def cmd_install(args: argparse.Namespace) -> int:
             ini_backup_action["detail"] = f"existing vise.ini -> {ini_backup.name}"
 
         manifest_files: List[Dict[str, str]] = []
-        for rel, payload in sorted(selected.items()):
-            if rel in kept:
-                manifest_files.append({"path": rel, "sha256": kept[rel]})
-                continue
-            dest = ensure_safe_write_target(target_dir, target_dir / destinations.get(rel, rel))
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write(dest, payload)
-            if platform == "linux" and (rel == "libvise_core.so" or rel.endswith(".so")):
-                try:
-                    os.chmod(dest, 0o755)
-                except OSError:
-                    pass
-            manifest_files.append({"path": rel, "sha256": sha256_bytes(payload)})
 
-        # Ensure standard VISE subdirectories exist
-        for sub_path in standard_subdirs:
-            sub_path.mkdir(parents=True, exist_ok=True)
+        def write_manifest() -> None:
+            manifest = {"schema": MANIFEST_SCHEMA, "platform": platform, "files": manifest_files}
+            _atomic_write(manifest_path, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+            (target_dir / CMD_MANIFEST_FILE_NAME).unlink(missing_ok=True)
 
-        manifest = {
-            "schema": MANIFEST_SCHEMA,
-            "platform": platform,
-            "files": manifest_files,
-        }
-        _atomic_write(manifest_path, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
+        try:
+            for rel, payload in sorted(selected.items()):
+                if rel in kept:
+                    manifest_files.append({"path": rel, "sha256": kept[rel]})
+                    continue
+                dest = ensure_safe_write_target(target_dir, target_dir / destinations.get(rel, rel))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(dest, payload)
+                if platform == "linux" and (rel == "libvise_core.so" or rel.endswith(".so")):
+                    try:
+                        os.chmod(dest, 0o755)
+                    except OSError:
+                        pass
+                manifest_files.append({"path": rel, "sha256": sha256_bytes(payload)})
+
+            # Ensure standard VISE subdirectories exist
+            for sub_path in standard_subdirs:
+                sub_path.mkdir(parents=True, exist_ok=True)
+
+            write_manifest()
+        except OSError as exc:
+            # Keep the manifest true to the disk, or the next upgrade takes VISE's own files for user edits.
+            done = {entry["path"] for entry in manifest_files}
+            manifest_files += [{"path": r, "sha256": h} for r, h in installed.items() if r not in done]
+            try:
+                write_manifest()
+            except OSError:
+                pass
+            raise CliError(f"Install stopped partway: {exc}. Close the game and retry.") from exc
 
     result = {
         "schema": "vise.install.v1",
@@ -6036,6 +6146,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_install.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     p_install.set_defaults(func=cmd_install)
+
+    # uninstall
+    p_uninstall = sub.add_parser(
+        "uninstall",
+        help="Remove the files the installer wrote, keeping anything changed since.",
+    )
+    p_uninstall.add_argument("--target", required=True, help="Runner directory VISE was installed into.")
+    p_uninstall.add_argument("--dry-run", action="store_true", help="List what would happen and change nothing.")
+    p_uninstall.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_uninstall.set_defaults(func=cmd_uninstall)
 
     # doctor
     p_doctor = sub.add_parser(
