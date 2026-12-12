@@ -1238,7 +1238,7 @@ public:
         return lookup(hash) != nullptr;
     }
 
-    void reset() noexcept
+    void reset(bool keep_labels = false) noexcept
     {
         std::lock_guard<std::mutex> guard(mutex_);
         for (std::size_t i = 0; i < text_hook_max_entries; ++i) {
@@ -1258,12 +1258,14 @@ public:
         for (std::size_t i = 0; i < label_max_entries; ++i) {
             label_hashes_[i].store(0u, std::memory_order_release);
             auto& slot = labels_[i];
-            slot.entry.text.store(nullptr, std::memory_order_release);
-            slot.entry.vtable = nullptr;
-            slot.text.fill('\0');
-            slot.length = 0u;
             slot.refs = 0u;
-            slot.title_owned = false;
+            if (!keep_labels) {
+                slot.entry.text.store(nullptr, std::memory_order_release);
+                slot.entry.vtable = nullptr;
+                slot.text.fill('\0');
+                slot.length = 0u;
+                slot.title_owned = false;
+            }
         }
     }
 
@@ -9714,7 +9716,7 @@ bool init_game_ui(
     }
     runtime.hud_disabled.store(false, std::memory_order_release);
     runtime.prompt_disabled.store(false, std::memory_order_release);
-    game_ui_text_reset();
+    TextHook::instance().reset(true);
     game_ui_page_events_reset();
     {
         std::lock_guard<std::mutex> guard(runtime.track_mutex);

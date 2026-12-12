@@ -10,7 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#ifndef _WIN32
+#ifdef __linux__
 #include <csignal>
 #endif
 #include <cstddef>
@@ -514,6 +514,7 @@ bool fake_text_missing(uint32_t)
     return false;
 }
 
+#if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
 bool fake_text_exists_faults(uint32_t)
 {
 #ifdef _WIN32
@@ -524,6 +525,7 @@ bool fake_text_exists_faults(uint32_t)
     return false;
 #endif
 }
+#endif
 
 void* fake_title_text_lookup(void*, uint32_t hash, uint8_t, void*)
 {
@@ -2085,12 +2087,31 @@ bool test_text_key_lifecycle()
 
     CHECK(api->text_key(api->ctx, "PengVIn", &second) == VISE_OK);
     CHECK(second == first && game_ui_text_is_ours(first));
-    CHECK(api->text_key_release(api->ctx, first) == VISE_OK);
     CHECK(api->text_key_release(api->ctx, other) == VISE_OK);
+
+    // Core restart drops holds without clearing or reusing label slots.
+    uint32_t hud_verified = 0u;
+    uint32_t hud_missing = 0u;
+    CHECK(!init_game_ui(runtime, 0u, 0u, "unknown", {}, nullptr, &fake_thread_ready,
+                        &fake_script_ready, nullptr, nullptr, hud_verified, hud_missing));
+    configure_runtime(runtime, nullptr);
+    runtime.page_symbols_ok = true;
+    game_ui_set_text_ready(runtime, true);
+    CHECK(!game_ui_text_is_ours(first));
+    record[0x18] = 0;
+    CHECK(get_text(entry, 0, record));
+    CHECK(std::strcmp(*reinterpret_cast<const char**>(record + 0x18u), "PengVIn") == 0);
+    uint32_t after_restart = 0u;
+    CHECK(api->text_key(api->ctx, "After restart", &after_restart) == VISE_OK);
+    CHECK(after_restart != first && after_restart != other);
+    CHECK(api->text_key(api->ctx, "PengVIn", &second) == VISE_OK);
+    CHECK(second == first);
+    CHECK(api->text_key_release(api->ctx, after_restart) == VISE_OK);
+    CHECK(api->text_key_release(api->ctx, second) == VISE_OK);
 
     // Each slot keeps its words for the session, so distinct words run out
     // at 1024 and already given words still get their key.
-    uint32_t taken = 2u;
+    uint32_t taken = 3u;
     for (int i = 0; taken < 1024u; ++i, ++taken) {
         const std::string text = "tick_label_" + std::to_string(i);
         uint32_t k = 0u;
@@ -2202,6 +2223,7 @@ bool test_bridge_pool_full()
     return true;
 }
 
+#if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
 bool test_text_key_title_fault()
 {
     reset_fake();
@@ -2224,6 +2246,7 @@ bool test_text_key_title_fault()
     game_ui_text_reset();
     return true;
 }
+#endif
 
 bool test_page()
 {
@@ -3927,7 +3950,9 @@ int main()
         !test_texture_sets_go_back_on_the_game_thread() ||
         !test_text_hook() || !test_text_hook_bounds() || !test_text_key_lifecycle() ||
         !test_label_pool_full() || !test_bridge_pool_full() || !test_label_skips_title_text() ||
+#if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
         !test_text_key_title_fault() ||
+#endif
         !test_page() ||
         !test_radio() || !test_phone_validation() || !test_phone_contacts_unverified() ||
         !test_phone_contacts_bridge() || !test_phone_contacts_item_source_sync() ||
