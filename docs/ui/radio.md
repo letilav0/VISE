@@ -88,6 +88,9 @@ vise.gameui.picture_load(path, name?) -> key string | false, reason
 vise.gameui.picture_release(key) -> true | false, reason
 vise.gameui.picture_bind(asset_key, picture_key) -> true | false, reason
 
+vise.gameui.save_get(name) -> generation, payload | nil  (false, reason on a refusal)
+vise.gameui.save_set(name, generation, payload) -> true | false, reason
+
 vise.gameui.phone.app_add(name, label?, icon?) -> id | false, reason
 vise.gameui.phone.app_remove(id) -> true | false, reason
 vise.gameui.phone.reminder_add(title, body?) -> id | false, reason

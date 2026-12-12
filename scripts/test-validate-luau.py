@@ -1509,6 +1509,8 @@ class ValidateLuauScriptsTests(unittest.TestCase):
                 local id = vise.gameui.notice("tip", "Hi", "Body", nil, 5)
                 vise.gameui.cancel(id)
                 vise.gameui.phone.app_add("demo", "Demo")
+                local gen, stats = vise.gameui.save_get("Demo Stats")
+                vise.gameui.save_set("Demo Stats", gen, stats or "")
                 vise.gameui.pause.row_add("Demo")
                 local sec = vise.gameui.settings.section_add("Demo")
                 vise.gameui.settings.row_add(sec, "Flag", "bool", true)
