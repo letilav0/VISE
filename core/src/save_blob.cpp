@@ -40,8 +40,7 @@ constexpr std::uint64_t same_load_ms = 60000u;
 struct Entry {
     std::string data;
     bool present = false;
-    bool known = false; // read at the current generation's load, or asked for before any
-    std::uint64_t late_tried = 0u; // the generation a late read was tried at
+    bool known = false; // read for the current generation's load, or asked for before any
 };
 
 struct State {
@@ -63,6 +62,11 @@ State& state()
 }
 
 // The entry for `name`, made when there is room; null otherwise. Under the mutex.
+// A name first asked for after a load is read then from that load's container,
+// so whether it is known is settled when it is made and holds for the whole
+// generation. Not while the title reads a story save: that read decides.
+// The reader runs under the mutex: the title's hooks take it only outside the
+// runtime's own calls, so it never waits on a thread that holds the runtime.
 Entry* entry_for(State& s, std::string_view name)
 {
     const auto it = s.entries.find(name);
@@ -70,8 +74,20 @@ Entry* entry_for(State& s, std::string_view name)
         return &it->second;
     if (s.entries.size() >= save_blob_max_names)
         return nullptr;
-    Entry& made = s.entries[std::string(name)];
+    const auto [made_it, inserted] = s.entries.emplace(std::string(name), Entry{});
+    (void)inserted;
+    Entry& made = made_it->second;
     made.known = s.generation == 0u;
+    if (!made.known && !s.reading && s.late_reader && !s.last_read_container.empty()) {
+        std::string read;
+        const SaveBlobLateRead result = s.late_reader(s.last_read_container, made_it->first, read);
+        if (result != SaveBlobLateRead::failed) {
+            made.known = true;
+            made.present = result == SaveBlobLateRead::found;
+            if (made.present)
+                made.data = std::move(read);
+        }
+    }
     return &made;
 }
 
@@ -92,30 +108,10 @@ SaveBlobStatus save_blob_current(std::string_view name, std::uint64_t& generatio
     if (!save_blob_name_ok(name))
         return SaveBlobStatus::bad_name;
     State& s = state();
-    std::unique_lock lock(s.mutex);
-    Entry* entry = entry_for(s, name);
+    std::lock_guard lock(s.mutex);
+    Entry* const entry = entry_for(s, name);
     if (!entry)
         return SaveBlobStatus::too_many;
-    if (!entry->known && s.generation != 0u && entry->late_tried != s.generation && !s.reading &&
-        s.late_reader && !s.last_read_container.empty()) {
-        // The read leaves the lock, so a load meanwhile can make its result stale.
-        entry->late_tried = s.generation;
-        const std::uint64_t at = s.generation;
-        const std::string container = s.last_read_container;
-        const SaveBlobLateReader reader = s.late_reader;
-        lock.unlock();
-        std::string read;
-        const SaveBlobLateRead result = reader(container, std::string(name), read);
-        lock.lock();
-        entry = entry_for(s, name);
-        if (!entry)
-            return SaveBlobStatus::too_many;
-        if (result != SaveBlobLateRead::failed && at == s.generation && !s.reading && !entry->known) {
-            entry->known = true;
-            entry->present = result == SaveBlobLateRead::found;
-            entry->data = entry->present ? std::move(read) : std::string{};
-        }
-    }
     generation = s.generation;
     data = entry->data;
     present = entry->present;
@@ -414,9 +410,12 @@ SaveBlobLateRead late_read(const std::string& container, const std::string& blob
              static_cast<unsigned long>(hr));
         return SaveBlobLateRead::failed;
     }
+    struct Closer {
+        void* handle;
+        ~Closer() { g_close_container(g_object, handle); }
+    } closer{handle};
     std::vector<std::uint8_t> buffer(save_blob_max_bytes + 256u);
     const SaveBlobLateRead result = read_one(g_object, handle, blob, container, buffer, data);
-    g_close_container(g_object, handle);
     if (result != SaveBlobLateRead::failed)
         logf(false, "save blob: %s read late from %s: %s", blob.c_str(), container.c_str(),
              result == SaveBlobLateRead::found ? "found" : "none");

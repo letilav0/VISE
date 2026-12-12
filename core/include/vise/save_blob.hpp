@@ -17,10 +17,11 @@
 // replace the payload only for the generation it has seen, so a load that
 // happened meanwhile is never overwritten by older data. A name first asked
 // for after a load (the title reads the first save before scripts start) is
-// read then from the loaded container, once per load: VISE writes no name it
-// does not know, so that blob is still the one the load had. A name whose read
-// failed can be set, and its blob is written or deleted, only from the next
-// load on.
+// read then from the loaded container: VISE writes no name it does not know,
+// so that blob is still the one the load had. A name whose read failed, or
+// first asked for while the title reads a story save, stays unknown for that
+// load: it can be set, and its blob is written or deleted, only from the next
+// load on. Whether a name is known never changes within a generation.
 //
 // A failed blob write or delete never fails the title's save: that save keeps
 // the blob it had, and VISE logs a warning.
@@ -61,9 +62,9 @@ enum class SaveBlobStatus {
 // Generation 0 until the first story save is read. `present` is false when
 // the loaded save had no blob of that name (and nothing was set since).
 // `known` is false when the name could not be read for this generation's load
-// (its read failed, or the game was reading a story save): `present` and
-// `data` say nothing then, and save_blob_set refuses the name until the next
-// load. Asks for the name from now on.
+// (its read failed, or it was first asked for while the title read a story
+// save): `present` and `data` say nothing then, and save_blob_set refuses the
+// name until the next load. Asks for the name from now on.
 SaveBlobStatus save_blob_current(std::string_view name, std::uint64_t& generation,
                                  std::string& data, bool& present, bool& known);
 
@@ -73,7 +74,8 @@ SaveBlobStatus save_blob_set(std::string_view name, std::uint64_t generation, co
 enum class SaveBlobLateRead { found, absent, failed };
 
 // Reads `name`'s blob from the story save container `container` for a name
-// first asked for after that container's load. May block on file access.
+// first asked for after that container's load. May block on file access; runs
+// under the state's mutex, so it must not call back into save_blob.
 using SaveBlobLateReader = SaveBlobLateRead (*)(const std::string& container,
                                                 const std::string& name, std::string& data);
 
