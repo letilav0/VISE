@@ -1234,6 +1234,9 @@ private:
     std::vector<uint32_t> owned_groups_;
     std::vector<uint64_t> owned_pages_;
     std::vector<uint32_t> owned_phone_apps_;
+    // Label watches this script holds. The core counts holders and puts forced
+    // rows back when the last one lets go, so a reloaded script keeps them.
+    std::vector<uint32_t> owned_label_watches_;
     std::vector<uint32_t> owned_phone_contacts_;
     bool loading_ = true;
     std::string chunk_; // "@<file>.luau" for a watched script.
@@ -5082,7 +5085,18 @@ int Script::gameui_phone_label_watch(lua_State* vm)
     if (!read_gameui_hash(vm, 1, hash))
         return push_gameui_status(vm, VISE_ERR_INVALID_ARG);
     const int on = lua_isnoneornil(vm, 2) ? 1 : lua_toboolean(vm, 2);
-    return push_gameui_ok(vm, bridge->phone_label_watch(bridge->ctx, hash, on));
+    auto& owned = script(vm).owned_label_watches_;
+    const auto it = std::find(owned.begin(), owned.end(), hash);
+    if ((it != owned.end()) == (on != 0))
+        return push_gameui_ok(vm, VISE_OK);
+    const vise_status_t status = bridge->phone_label_watch(bridge->ctx, hash, on);
+    if (status == VISE_OK) {
+        if (on)
+            owned.push_back(hash);
+        else
+            owned.erase(it);
+    }
+    return push_gameui_ok(vm, status);
 }
 
 // vise.gameui.phone.label_show(hash, shown_hash) -> true | false, reason
@@ -5220,7 +5234,8 @@ void Script::release_gameui_entries() noexcept
     }
     if (!vm_ || (owned_prompts_.empty() && owned_pause_rows_.empty() &&
                  owned_groups_.empty() && owned_pages_.empty() &&
-                 owned_phone_contacts_.empty() && owned_phone_apps_.empty()))
+                 owned_phone_contacts_.empty() && owned_phone_apps_.empty() &&
+                 owned_label_watches_.empty()))
         return;
     const auto* bridge = gameui_bridge(vm_.get());
     if (bridge && bridge->prompt_hide) {
@@ -5248,6 +5263,12 @@ void Script::release_gameui_entries() noexcept
             (void)bridge->phone_app_remove(bridge->ctx, id);
     }
     owned_phone_apps_.clear();
+    if (bridge && gameui_bridge_has(*bridge, offsetof(vise_gameui_api_v1, phone_label_watch),
+                                    sizeof(bridge->phone_label_watch)) && bridge->phone_label_watch) {
+        for (const auto hash : owned_label_watches_)
+            (void)bridge->phone_label_watch(bridge->ctx, hash, 0);
+    }
+    owned_label_watches_.clear();
     if (bridge && gameui_contacts_present(*bridge)) {
         for (const auto id : owned_phone_contacts_)
             (void)bridge->phone_contact_remove(bridge->ctx, id);

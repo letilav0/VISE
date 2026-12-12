@@ -142,15 +142,20 @@ the phone's own fill window**.
   `phone.label_show(hash, other)` writes another label hash there and notifies, so the UI looks the text up
   again; `label_show(hash, hash)` restores. It writes only while the field still holds the watched hash or the
   one shown last (else `UNAVAILABLE` and the field is forgotten); the fields are forgotten when the home
-  unregisters. Only data-bound texts can change this way, not a layout's own texts.
+  unregisters or another home registers. Only data-bound texts can change this way, not a layout's own texts.
+  Writes run only on the game's script thread (`UNAVAILABLE` from a render callback). The core counts a watch's
+  holders: each script holds a label once, `label_watch(hash, false)` and the script's unload let go of it, and
+  the watch ends with its last holder (so a reloaded script that took it before the old one unloads keeps it).
 - **Rows a save lacks.** The Settings screen shows its plug-in section and its two plug-in rows only once the
   player has those plug-ins (gamemodes `func_8bd45` sets the bools `+0x48` `_showPluginSection`, `+0x49`
   `_plugin1Visible`, `+0x4A` `_plugin2Visible` of its data object; the first row's label is at `+0x50`; layout
   `phone/app_settings/screens/app_settings_main` in `data/ui/ui_content`). `phone.label_rows(hash, on)` with the
   watched label of the first row sets the two bytes 8 and 7 bytes before the label to 1 (section and first row;
   the byte 6 before it would show the second row) and notifies (at once if the field is known, else when the
-  screen builds), keeps the script's own values when it writes them again, and puts them back on `false`. Use it
-  only while a screen of yours is up.
+  screen builds), keeps the script's own values (0 or 1) when it writes them again, and puts them back on `false`
+  or when the watch ends. It forces only while the label still sits there and the bytes read 0 or 1. One label
+  at a time: turning rows on for another label puts the first one's back. Use it only while a screen of yours is
+  up.
 - **Crash risk.** This is the first core path that writes the title's script heap. It is not run in
   game. Every write is gated by the home class/name, the wrapper and item class type hashes, list
   bounds and null checks, and the whole fill runs under the fault guard; one fault turns the phone
