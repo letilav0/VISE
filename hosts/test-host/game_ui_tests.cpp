@@ -2933,6 +2933,81 @@ bool test_phone_app_grid()
     return true;
 }
 
+// Words of a stock screen's data object: a watched label is found where the
+// script writes it, shown as another label, and rows a save lacks are shown.
+bool test_phone_label_watch_show_rows()
+{
+    reset_fake();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    runtime.phone_symbols_ok = true;
+    game_ui_phone_hook_install(
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original));
+    game_ui_set_phone_ready(runtime, true);
+    const auto* api = make_game_ui_api(runtime);
+
+    alignas(8) uint8_t home[0x100]{};
+    alignas(8) uint8_t home_class[0x80]{};
+    *reinterpret_cast<void**>(home) = home_class;
+    *reinterpret_cast<uint32_t*>(home_class + 0x18u) = 0x910D6A0Fu;
+    uint64_t args[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home)};
+    void* cell[1] = {args};
+    game_ui_phone_register_object(cell, nullptr);
+
+    constexpr uint32_t row_label = 0xC0FFEE01u;
+    constexpr uint32_t ours = 0xC0FFEE02u;
+    CHECK(api->phone_label_watch(api->ctx, 0u, 1) == VISE_ERR_INVALID_ARG);
+    CHECK(api->phone_label_watch(api->ctx, row_label, 1) == VISE_OK);
+    CHECK(api->phone_label_show(api->ctx, row_label, ours) == VISE_ERR_UNAVAILABLE); // not seen yet
+    CHECK(api->phone_label_rows(api->ctx, 0xBADu, 1) == VISE_ERR_NOT_FOUND);
+
+    // The screen's data object: section and first-row bools at +0x48/+0x49,
+    // the first row's label at +0x50 behind a 2-byte field the notify names.
+    alignas(8) uint8_t screen[0x80]{};
+    std::memcpy(screen + 0x50u, &row_label, sizeof(row_label));
+    const auto notify = [](uint64_t field) {
+        uint64_t field_args[1] = {field};
+        void* field_cell[1] = {field_args};
+        game_ui_phone_field_changed(field_cell, nullptr);
+    };
+    const auto at = [&](std::size_t offset) { return reinterpret_cast<uint64_t>(screen) + offset; };
+    notify(at(0x4Eu));
+    const auto read_label = [&]() {
+        uint32_t value = 0u;
+        std::memcpy(&value, screen + 0x50u, sizeof(value));
+        return value;
+    };
+
+    std::size_t before = g_fake.phone_fields.size();
+    CHECK(api->phone_label_show(api->ctx, row_label, ours) == VISE_OK);
+    CHECK(read_label() == ours);
+    CHECK(g_fake.phone_fields.size() == before + 2u); // the label's field and the notified one
+    CHECK(g_fake.phone_fields[before] == at(0x50u) && g_fake.phone_fields[before + 1u] == at(0x4Eu));
+    CHECK(api->phone_label_show(api->ctx, row_label, row_label) == VISE_OK);
+    CHECK(read_label() == row_label);
+
+    // Rows: both bytes set and notified; the script's own write is kept for later.
+    CHECK(api->phone_label_rows(api->ctx, row_label, 1) == VISE_OK);
+    CHECK(screen[0x48u] == 1u && screen[0x49u] == 1u && screen[0x4Au] == 0u);
+    screen[0x48u] = 0u;
+    notify(at(0x48u));
+    CHECK(screen[0x48u] == 1u);
+    CHECK(api->phone_label_rows(api->ctx, row_label, 0) == VISE_OK);
+    CHECK(screen[0x48u] == 0u && screen[0x49u] == 0u);
+
+    // Another value in the field: the object moved, nothing is written.
+    const uint32_t other = 0x12345678u;
+    std::memcpy(screen + 0x50u, &other, sizeof(other));
+    CHECK(api->phone_label_show(api->ctx, row_label, ours) == VISE_ERR_UNAVAILABLE);
+    CHECK(read_label() == other);
+    CHECK(api->phone_label_watch(api->ctx, row_label, 0) == VISE_OK);
+    CHECK(api->phone_label_show(api->ctx, row_label, ours) == VISE_ERR_NOT_FOUND);
+    return true;
+}
+
 bool test_phone_wallpaper()
 {
     reset_fake();
@@ -3692,7 +3767,8 @@ int main()
         !test_radio() || !test_phone_validation() || !test_phone_contacts_unverified() ||
         !test_phone_contacts_bridge() || !test_phone_contacts_item_source_sync() ||
         !test_phone_wallpaper() ||
-        !test_phone_app_grid() || !test_thread_gate() || !test_prompt() ||
+        !test_phone_app_grid() || !test_phone_label_watch_show_rows() ||
+        !test_thread_gate() || !test_prompt() ||
         !test_prompt_without_natives() || !test_notice_refusal_frees() ||
         !test_pause_settings_validation() || !test_settings_value_change_and_section_count() ||
         !test_pause_parser_detour() || !test_null_ctx_and_out_param_zeroing() ||
