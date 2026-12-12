@@ -94,10 +94,13 @@ export type BlipOptions = {
     color: number?,
     sprite: number?,
     scale: number?,
+    label: string | number?,
+    text: string?,
 }
 
 export type MapCategoryOptions = {
     label: string | number?,
+    text: string?,
     sprite: number?,
     style: number?,
     colour: number?,
@@ -107,6 +110,7 @@ export type MapCategoryOptions = {
 
 export type MapPoiOptions = {
     label: string | number?,
+    text: string?,
     persist: boolean?,
 }
 
@@ -166,6 +170,7 @@ local prompts: { [number]: PromptEntry } = {}
 local menu_state: MenuEntry? = nil
 local updating = false
 local blips: { [number]: boolean } = {}
+local blip_text_keys: { [number]: () -> () } = {}
 local labels: { [number]: boolean } = {}
 
 local function log(message: string)
@@ -329,7 +334,9 @@ local function text_error(text: unknown, min_bytes: number): string?
     if #words > MAX_BYTES then
         return string.format("text is %d bytes; at most %d", #words, MAX_BYTES)
     end
-    if string.find(words, "%c") then
+    -- match the non-control prefix once to stay within the VM budget on map reload.
+    local _, prefix_end = string.find(words, "^%C*")
+    if prefix_end ~= #words then
         return "text has a control character"
     end
     return nil
@@ -855,9 +862,43 @@ end
 -- Blips, labels, image and sound
 -- ---------------------------------------------------------------------------
 
+local function release_blip_text_key(id: number)
+    local release = blip_text_keys[id]
+    if release ~= nil then
+        blip_text_keys[id] = nil
+        release()
+    end
+end
+
+-- Blips the game would not remove yet, tried again on every update.
+local leaving: { [number]: boolean } = {}
+
+local function acquire_blip_text_key(words: string): (number?, (() -> ())?, string?)
+    local bridge = provider()
+    local text_key = api_function(bridge, "text_key")
+    local release = api_function(bridge, "text_key_release")
+    if text_key == nil or release == nil then
+        return nil, nil, "free-text blip labels require the native bridge text hook"
+    end
+    local ok, hash, err = pcall(text_key, words)
+    if not ok then
+        return nil, nil, tostring(hash)
+    end
+    if type(hash) ~= "number" or hash == 0 then
+        return nil, nil, err or "the native bridge refused the text key"
+    end
+    return hash, function()
+        pcall(release, hash)
+    end, nil
+end
+
+local LABEL_TEXT_CONFLICT =
+    "give label (stock game text hash or name) or text (free text), not both"
+
 -- Adds a minimap blip at `coords = { x, y, z }` or on an `entity` handle.
 -- `style` is a joaat blip style (default BLIP_STYLE_WAYPOINT); `color` and `sprite` are
--- joaat hashes; `scale` is a positive number.
+-- joaat hashes; `scale` is a positive number; `label` is a stock game text hash or name;
+-- `text` is free text via the native text hook.
 function GameUI.blip(opts: BlipOptions): (number?, string?)
     if type(opts) ~= "table" then
         return nil, "opts is not a table"
@@ -881,6 +922,22 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
     if opts.scale ~= nil and (not is_finite_number(opts.scale) or opts.scale <= 0) then
         return nil, "scale is not a positive number"
     end
+    if opts.label ~= nil and opts.text ~= nil then
+        return nil, LABEL_TEXT_CONFLICT
+    end
+    local stock_label: number? = nil
+    if opts.label ~= nil then
+        stock_label = label_hash(opts.label)
+        if stock_label == nil then
+            return nil, "label is neither a name nor a u32 hash"
+        end
+    end
+    if opts.text ~= nil then
+        local text_bad = text_error(opts.text, 1)
+        if text_bad ~= nil then
+            return nil, text_bad
+        end
+    end
     if opts.coords ~= nil then
         local x, y, z = coordinates(opts.coords)
         if x == nil then
@@ -893,6 +950,17 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
         return nil, NOT_AVAILABLE
     end
 
+    local resolved_label: number? = stock_label
+    local release_text_key: (() -> ())? = nil
+    if opts.text ~= nil then
+        local hash, release, text_err = acquire_blip_text_key(opts.text)
+        if text_err ~= nil then
+            return nil, text_err
+        end
+        resolved_label = hash
+        release_text_key = release
+    end
+
     local ok, id
     if opts.coords ~= nil then
         local x, y, z = coordinates(opts.coords)
@@ -902,10 +970,13 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
         ok, id = pcall(vise.native.call, "MAP::BLIP_ADD_FOR_ENTITY", "u32,h,u32,i32,v3,b->i32",
             style, opts.entity, 0, 0, 0, 0, 0, false)
     end
-    if not ok then
-        return nil, tostring(id)
-    end
-    if type(id) ~= "number" or id == 0 then
+    if not ok or type(id) ~= "number" or id == 0 then
+        if release_text_key ~= nil then
+            release_text_key()
+        end
+        if not ok then
+            return nil, tostring(id)
+        end
         return nil, "the game made no blip"
     end
 
@@ -919,7 +990,21 @@ function GameUI.blip(opts: BlipOptions): (number?, string?)
     if opts.scale ~= nil then
         pcall(vise.native.call, "HUD::SET_BLIP_SCALE", "i32,f32->b", id, opts.scale)
     end
+    -- The title handed out the id of a blip it dropped: that blip's key is free.
+    release_blip_text_key(id)
+    leaving[id] = nil
     blips[id] = true
+    if resolved_label ~= nil then
+        local set_ok, set_err = pcall(vise.native.call, "MAP::_BLIP_SET_TEXT_BY_HASH", "i32,u32->",
+            id, resolved_label)
+        if release_text_key ~= nil then
+            blip_text_keys[id] = release_text_key
+            if not set_ok then
+                GameUI.remove_blip(id)
+                return nil, tostring(set_err)
+            end
+        end
+    end
     return id, nil
 end
 
@@ -927,21 +1012,30 @@ end
 -- and ticks run under more than one script, so a live blip can read as gone.
 -- MAP::GET_BLIP_COORDS finds a blip by id under any script and gives 0, 0, 0
 -- for one the game does not have; only then is DOES_BLIP_EXIST asked, which
--- keeps a blip at the origin.
-local function blip_exists(id: number): boolean
+-- keeps a blip at the origin. A failed DOES_BLIP_EXIST leaves the state unknown.
+local function blip_state(id: number): "alive" | "gone" | "unknown"
     if not vise.native.available() then
-        return false
+        return "unknown"
     end
     local found, x, y, z = pcall(vise.native.call, "MAP::GET_BLIP_COORDS", "i32->v3", id)
     if found and (x ~= 0 or y ~= 0 or z ~= 0) then
-        return true
+        return "alive"
     end
     local ok, alive = pcall(vise.native.call, "MAP::DOES_BLIP_EXIST", "i32->b", id)
-    return ok and alive == true
+    if ok and alive == true then
+        return "alive"
+    end
+    if ok and alive == false then
+        return "gone"
+    end
+    return "unknown"
 end
 
--- Blips the game would not remove yet, tried again on every update.
-local leaving: { [number]: boolean } = {}
+local function forget_blip(id: number)
+    blips[id] = nil
+    leaving[id] = nil
+    release_blip_text_key(id)
+end
 
 -- MAP::REMOVE_BLIP reads a 4-byte i32 out-ref, not the handle by value, so the
 -- id goes through a buffer and the native zeroes it.
@@ -970,13 +1064,18 @@ local function remove_blip_checked(id: number): (boolean, string?)
     end
     local ok, why = game_removes_blip(id)
     if ok then
-        blips[id] = nil
-        leaving[id] = nil
+        forget_blip(id)
         return true, nil
     end
-    if blip_exists(id) then
+    local state = blip_state(id)
+    if state == "alive" then
         leaving[id] = true
         return true, nil
+    end
+    if state == "gone" then
+        forget_blip(id)
+    else
+        leaving[id] = true
     end
     return false, why
 end
@@ -990,9 +1089,8 @@ local function retry_removals()
         table.insert(ids, id)
     end
     for _, id in ids do
-        if game_removes_blip(id) or not blip_exists(id) then
-            leaving[id] = nil
-            blips[id] = nil
+        if game_removes_blip(id) or blip_state(id) == "gone" then
+            forget_blip(id)
         end
     end
 end
@@ -1013,6 +1111,7 @@ end
 
 type MapCategory = {
     label: number?,
+    text: string?,
     sprite: number?,
     style: number,
     color: number?,
@@ -1027,6 +1126,7 @@ type MapEntry = {
     z: number,
     category: string,
     label: number?,
+    text: string?,
     persist: boolean,
     hidden: boolean?,
     blip: number?,
@@ -1062,6 +1162,7 @@ local function save_pois(): (boolean, string?)
                 y = entry.y,
                 z = entry.z,
                 label = entry.label,
+                text = entry.text,
             }
         end
     end
@@ -1081,22 +1182,25 @@ local function add_poi_blip(entry: MapEntry): (number?, string?)
     if category == nil then
         return nil, string.format("category %q is not registered", entry.category)
     end
-    local id, err = GameUI.blip({
+    local label: number? = nil
+    local text: string? = nil
+    if entry.label ~= nil then
+        label = entry.label
+    elseif entry.text ~= nil then
+        text = entry.text
+    else
+        label = category.label
+        text = category.text
+    end
+    return GameUI.blip({
         coords = { x = entry.x, y = entry.y, z = entry.z },
         style = category.style,
         color = category.color,
         sprite = category.sprite,
         scale = category.scale,
+        label = label,
+        text = text,
     })
-    if id == nil then
-        return nil, err
-    end
-    local label = entry.label or category.label
-    if label ~= nil then
-        -- A game text label hash; arbitrary words are not in the game's text table.
-        pcall(vise.native.call, "MAP::_BLIP_SET_TEXT_BY_HASH", "i32,u32->", id, label)
-    end
-    return id, nil
 end
 
 -- A blip at `coords`; opts are the same hashes and scale as GameUI.blip.
@@ -1134,7 +1238,11 @@ function map.category(name: string, opts: MapCategoryOptions?): (boolean, string
     local sprite = if current ~= nil then current.sprite else nil
     local scale = if current ~= nil then current.scale else nil
     local label = if current ~= nil then current.label else nil
+    local text = if current ~= nil then current.text else nil
     if opts ~= nil then
+        if opts.label ~= nil and opts.text ~= nil then
+            return false, LABEL_TEXT_CONFLICT
+        end
         if opts.style ~= nil then
             if not is_u32(opts.style) then
                 return false, "style is not a u32 hash"
@@ -1166,10 +1274,20 @@ function map.category(name: string, opts: MapCategoryOptions?): (boolean, string
                 return false, "label is neither a name nor a u32 hash"
             end
             label = hash
+            text = nil
+        end
+        if opts.text ~= nil then
+            local text_bad = text_error(opts.text, 1)
+            if text_bad ~= nil then
+                return false, text_bad
+            end
+            text = opts.text
+            label = nil
         end
     end
     categories[key] = {
         label = label,
+        text = text,
         sprite = sprite,
         style = style,
         color = color,
@@ -1207,13 +1325,24 @@ function map.poi(name: string, coords: { [any]: any }, category: string,
         return nil, string.format("map already has %d POIs; remove one first", MAX_POIS)
     end
     local label: number? = nil
+    local text: string? = nil
     local persist = true
     if opts ~= nil then
+        if opts.label ~= nil and opts.text ~= nil then
+            return nil, LABEL_TEXT_CONFLICT
+        end
         if opts.label ~= nil then
             label = label_hash(opts.label)
             if label == nil then
                 return nil, "label is neither a name nor a u32 hash"
             end
+        end
+        if opts.text ~= nil then
+            local text_bad = text_error(opts.text, 1)
+            if text_bad ~= nil then
+                return nil, text_bad
+            end
+            text = opts.text
         end
         if opts.persist ~= nil then
             if type(opts.persist) ~= "boolean" then
@@ -1230,6 +1359,7 @@ function map.poi(name: string, coords: { [any]: any }, category: string,
         z = z :: number,
         category = key,
         label = label,
+        text = text,
         persist = persist,
         blip = nil,
     }
@@ -1245,6 +1375,20 @@ function map.poi(name: string, coords: { [any]: any }, category: string,
         return entry.id, warning
     end
     return entry.id, nil
+end
+
+-- A blip the title could not be asked about is left to a later retry.
+local function drop_poi_blip(id: number): (boolean, string?)
+    local state = blip_state(id)
+    if state == "alive" then
+        return remove_blip_checked(id)
+    end
+    if state == "gone" then
+        forget_blip(id)
+    else
+        leaving[id] = true
+    end
+    return true, nil
 end
 
 function map.remove_poi(id: number): (boolean, string?)
@@ -1266,11 +1410,7 @@ function map.remove_poi(id: number): (boolean, string?)
     local ok = true
     local why: string? = nil
     if entry.blip ~= nil then
-        if blip_exists(entry.blip) then
-            ok, why = remove_blip_checked(entry.blip)
-        else
-            blips[entry.blip] = nil
-        end
+        ok, why = drop_poi_blip(entry.blip)
     end
     table.remove(pois, index)
     if entry.persist then
@@ -1301,14 +1441,10 @@ function map.clear(category: string?): (boolean, string?)
         if filter == nil or entry.category == filter then
             changed = changed or entry.persist
             if entry.blip ~= nil then
-                if blip_exists(entry.blip) then
-                    local removed, reason = remove_blip_checked(entry.blip)
-                    if not removed and why == nil then
-                        ok = false
-                        why = reason
-                    end
-                else
-                    blips[entry.blip] = nil
+                local removed, reason = drop_poi_blip(entry.blip)
+                if not removed and why == nil then
+                    ok = false
+                    why = reason
                 end
             end
         else
@@ -1366,13 +1502,13 @@ local function sync_pois()
     end
     poi_check = 0
     for _, entry in ipairs(pois) do
-        if not entry.hidden and (entry.blip == nil or not blip_exists(entry.blip)) then
-            if entry.blip ~= nil then
-                blips[entry.blip] = nil
-            end
-            local id = add_poi_blip(entry)
-            entry.blip = id
+        if entry.hidden or (entry.blip ~= nil and blip_state(entry.blip) ~= "gone") then
+            continue
         end
+        if entry.blip ~= nil then
+            forget_blip(entry.blip)
+        end
+        entry.blip = add_poi_blip(entry)
     end
 end
 
@@ -1400,8 +1536,11 @@ local function load_pois()
             local category_ok = type(category) == "string" and text_error(category, 1) == nil
             if x ~= nil and name_ok and category_ok then
                 local label: number? = nil
+                local text: string? = nil
                 if item.label ~= nil then
                     label = label_hash(item.label)
+                elseif type(item.text) == "string" and text_error(item.text, 1) == nil then
+                    text = item.text
                 end
                 pois[#pois + 1] = {
                     id = next_poi_id,
@@ -1411,6 +1550,7 @@ local function load_pois()
                     z = z :: number,
                     category = string.lower(category :: string),
                     label = label,
+                    text = text,
                     persist = true,
                     blip = nil,
                 }
@@ -1526,6 +1666,8 @@ local function refresh_capabilities(bridge: any)
     c.blip = "luau"
     c.map = if vise.native.available() then "luau" else false
     c.label = "luau"
+    c.text_keys = if has("text_key") and has("text_key_release")
+        then "native" else false
     c.image = if api_function(vise.ui, "draw_image") ~= nil then "luau" else false
     c.sound = if api_function(vise.audio, "play") ~= nil then "luau" else false
     c.phone_apps = if has("phone_app") then "native" else false

@@ -24,6 +24,9 @@ can use our heading and button words.
   pointer to `record + 0x18` and returns true; the other slots return 0. The hook also writes the
   title's any-table id `0xFFFFFFFEA5B67FD4` into the table/`tableFound` words, which is what makes the
   text handle count as loaded. Title hashes outside the range are never answered by us.
+- Free-text labels (`text_key`) have their own range, `0x4C41424C + 1 .. +1024` ("LABL"), and pool,
+  answered by the same detour. A label hash the title already has a text under is skipped; see
+  [C ABI](c-abi.md).
 - The hot lookup path reads an atomic hash table without a lock; insertion is serialized. A mapping is
   published (entry, then hash with release) before it can be returned.
 

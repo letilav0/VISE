@@ -34,6 +34,7 @@ required by this bridge.
 | Pages (`page_show`, `page_update`, `page_poll`, `page_close`) | implemented | Alert screen with our text-hook heading and button labels, a literal body, stock background presets and A/B/X/Y/fifth polling. |
 | Phone (app, reminder, message, feed, wallpaper, picture) | partial | Wallpaper (M0) and one grid app (M1) are implemented; the rest need their own item writers. |
 | Radio station/tile (`radio.station_add/remove/tile_set`) | implemented | Replaces a visible stock slot in the wheel's registry with a station of ours (WKTT index 20 first) and sets its text label and tile picture; byte-checked. |
+| Text keys (`text_key`, `text_key_release`) | implemented | A mod's own words for blip and POI labels through the text hook, from a pool of 1024 apart from the bridge's words; a key's words never change for the session. See [C ABI](c-abi.md). |
 | Pause rows (`pause.row_add/row_remove`) | implemented | Up to four rows cloned from Settings' layout source; A opens one alert page per row. Byte-checked, not run. |
 | Settings section/rows (`settings.section_add/remove`, `row_add/remove`) | implemented | One section at the end of Display with up to eight bool-switch rows lent from the tab's own rows; `settings_row_poll` reports changes. Byte-checked, not run. |
 
@@ -57,7 +58,8 @@ Known display limits from the handbook, kept rather than faked:
   8/8 picture symbols (create, dictionary make/add, register, key exists, slot holders/remove, texture
   release). The TxdStore object's vtable is checked against `0x1461CF7C0` before any picture call.
   The page/text table adds 6/6 symbols (text lookup, alert manager, push, remove, update and the
-  button-event handler); both detours are installed only after that check. The picture override adds
+  button-event handler); both detours are installed only after that check. Text keys add 1/1
+  (`DOES_TEXT_LABEL_EXIST`'s body) and are off without it. The picture override adds
   4/4 symbols (store lookup, wrap, ready test, natural size) and a five-site gate byte group; the
   override installs only when all of them match. Radio adds 2/2 symbols (station parser and reader)
   plus the radio vtable check. Phone adds 14/14 symbols (two binding handlers, the field and grid-clear

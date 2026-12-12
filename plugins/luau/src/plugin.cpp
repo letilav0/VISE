@@ -988,6 +988,7 @@ public:
                 lua_unref(vm_.get(), row.callback);
         }
         gameui_setting_rows_.clear();
+        gameui_text_keys_.clear();
     }
     void dispatch_ui(bool overlay_open, const vise_luau_ui_bridge_v1& bridge);
     void invoke_event_listener(int fn_ref, const vise::luau::DataValue& payload,
@@ -1171,6 +1172,8 @@ private:
     static int gameui_game_atlas(lua_State*);
     static int gameui_texture_set(lua_State*);
     static int gameui_texture_set_release(lua_State*);
+    static int gameui_text_key(lua_State*);
+    static int gameui_text_key_release(lua_State*);
     static int audio_play(lua_State*);
     static int prepare_thread(lua_State*);
     static int call_event_trampoline(lua_State*);
@@ -1250,6 +1253,7 @@ private:
     std::vector<GameUiSettingCallback> gameui_setting_rows_;
     std::vector<uint64_t> texture_sets_used_; // game texture sets this script asked for
     vise_status_t release_texture_set(uint64_t key, bool discard) noexcept;
+    std::map<uint32_t, uint32_t> gameui_text_keys_;
     std::array<LogLine, log_limit> init_logs_{};
     std::size_t init_log_count_ = 0;
     std::size_t tick_log_count_ = 0;
@@ -1710,6 +1714,10 @@ int Script::install_api(lua_State* vm)
     lua_setfield(vm, -2, "texture_set");
     lua_pushcfunction(vm, gameui_texture_set_release, "vise.gameui.texture_set_release");
     lua_setfield(vm, -2, "texture_set_release");
+    lua_pushcfunction(vm, gameui_text_key, "vise.gameui.text_key");
+    lua_setfield(vm, -2, "text_key");
+    lua_pushcfunction(vm, gameui_text_key_release, "vise.gameui.text_key_release");
+    lua_setfield(vm, -2, "text_key_release");
 
     lua_setreadonly(vm, -1, true);
     lua_setfield(vm, -2, "gameui");
@@ -4417,6 +4425,13 @@ bool gameui_bridge_has(const vise_gameui_api_v1& bridge, std::size_t offset, std
     return static_cast<std::size_t>(bridge.size) >= offset + width;
 }
 
+bool gameui_has_text_keys(const vise_gameui_api_v1& bridge)
+{
+    return gameui_bridge_has(bridge, offsetof(vise_gameui_api_v1, text_key_release),
+                             sizeof(bridge.text_key_release)) &&
+           bridge.text_key && bridge.text_key_release;
+}
+
 const vise_gameui_api_v1* Script::gameui_bridge(lua_State* vm)
 {
     const auto& self = script(vm);
@@ -5767,6 +5782,57 @@ int Script::gameui_game_atlas(lua_State* vm)
     rects(atlas->shapes, atlas->shape_count, "shapes");
     rects(atlas->icons, atlas->icon_count, "icons");
     return 1;
+}
+
+int Script::gameui_text_key(lua_State* vm)
+{
+    const auto* bridge = gameui_bridge(vm);
+    if (!bridge)
+        return push_gameui_unavailable(vm);
+    if (!gameui_has_text_keys(*bridge))
+        return push_gameui_status(vm, VISE_ERR_NOT_SUPPORTED);
+    std::size_t length = 0;
+    const char* text = luaL_checklstring(vm, 1, &length);
+    if (std::memchr(text, '\0', length) != nullptr)
+        return push_gameui_status(vm, VISE_ERR_INVALID_ARG);
+    uint32_t hash = 0u;
+    const vise_status_t status = bridge->text_key(bridge->ctx, text, &hash);
+    if (status == VISE_OK && hash != 0u) {
+        try {
+            ++script(vm).gameui_text_keys_[hash];
+        } catch (...) {
+            (void)bridge->text_key_release(bridge->ctx, hash);
+            return push_gameui_status(vm, VISE_ERR_OUT_OF_MEMORY);
+        }
+    }
+    return push_gameui_id(vm, status, hash);
+}
+
+int Script::gameui_text_key_release(lua_State* vm)
+{
+    const auto* bridge = gameui_bridge(vm);
+    if (!bridge)
+        return push_gameui_unavailable(vm);
+    if (!gameui_has_text_keys(*bridge))
+        return push_gameui_status(vm, VISE_ERR_NOT_SUPPORTED);
+    const double raw = luaL_checknumber(vm, 1);
+    if (!std::isfinite(raw) || raw < 1.0 || raw > 4294967295.0 || std::floor(raw) != raw) {
+        lua_pushboolean(vm, 0);
+        lua_pushliteral(vm, "hash must be a non-zero u32");
+        return 2;
+    }
+    auto& held = script(vm).gameui_text_keys_;
+    const auto it = held.find(static_cast<uint32_t>(raw));
+    if (it == held.end())
+        return push_gameui_status(vm, VISE_ERR_NOT_FOUND);
+    const vise_status_t status = bridge->text_key_release(bridge->ctx, it->first);
+    if (status == VISE_OK) {
+        if (it->second <= 1u)
+            held.erase(it);
+        else
+            --it->second;
+    }
+    return push_gameui_ok(vm, status);
 }
 
 LightweightMutex runtime_mutex;

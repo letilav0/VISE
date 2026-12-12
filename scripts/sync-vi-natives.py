@@ -1060,6 +1060,8 @@ def build_luau_definitions(
             "    phone_contact_add: (name: string, subtitle: string?, picture_key: ViseGameUiKey?, id: number?) -> (number | boolean, string?),",
             "    phone_contact_remove: (id: number) -> (boolean, string?),",
             "    phone_contact_poll: (id: number) -> (number | boolean, string?),",
+            "    text_key: (text: string) -> (number | boolean, string?),",
+            "    text_key_release: (hash: number) -> (boolean, string?),",
             "    phone: ViseGameUiPhoneApi,",
             "    pause: ViseGameUiPauseApi,",
             "    settings: ViseGameUiSettingsApi,",

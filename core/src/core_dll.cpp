@@ -3696,6 +3696,10 @@ private:
                         "game ui: alert button hook not installed: " + hook_error);
                 }
             }
+            vise::core::game_ui_set_text_ready(g_game_ui, text_hook_ok);
+            if (text_hook_ok && !g_game_ui.text_ready.load(std::memory_order_acquire))
+                log(VISE_LOG_WARN,
+                    "game ui text keys: off, the title's text check did not match");
             vise::core::game_ui_set_pages_ready(g_game_ui, text_hook_ok && button_hook_ok);
             log(VISE_LOG_INFO,
                 std::string("game ui pages: ") +
