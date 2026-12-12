@@ -8,16 +8,19 @@
 // LoadLibraryExA("xgameruntime.dll") and GetProcAddress("QueryApiImpl") from
 // its import table, then one object per (provider, interface id) whose method
 // table follows the public API. VISE takes the object the same way and wraps
-// seven of its slots (Windows only): when the title reads a story save's data
+// eight of its slots (Windows only): when the title reads a story save's data
 // VISE reads the blob of every name scripts asked for from the same container
 // and starts a new generation; on each update of a story save it writes each
 // name's payload, or deletes its blob when it holds none.
 //
 // A script reads the current generation and its name's payload, and may
 // replace the payload only for the generation it has seen, so a load that
-// happened meanwhile is never overwritten by older data. A name not read at a
-// load (first asked for after the read began, or its read failed) can be set,
-// and its blob is written or deleted, only from the next load on.
+// happened meanwhile is never overwritten by older data. A name first asked
+// for after a load (the title reads the first save before scripts start) is
+// read then from the loaded container, once per load: VISE writes no name it
+// does not know, so that blob is still the one the load had. A name whose read
+// failed can be set, and its blob is written or deleted, only from the next
+// load on.
 //
 // A failed blob write or delete never fails the title's save: that save keeps
 // the blob it had, and VISE logs a warning.
@@ -57,18 +60,28 @@ enum class SaveBlobStatus {
 
 // Generation 0 until the first story save is read. `present` is false when
 // the loaded save had no blob of that name (and nothing was set since).
-// `known` is false when the name was not read at this generation's load (first
-// asked for after the read began, or its read failed): `present` and `data`
-// say nothing then, and save_blob_set refuses the name until the next load.
-// Asks for the name from now on.
+// `known` is false when the name could not be read for this generation's load
+// (its read failed, or the game was reading a story save): `present` and
+// `data` say nothing then, and save_blob_set refuses the name until the next
+// load. Asks for the name from now on.
 SaveBlobStatus save_blob_current(std::string_view name, std::uint64_t& generation,
                                  std::string& data, bool& present, bool& known);
 
 SaveBlobStatus save_blob_set(std::string_view name, std::uint64_t generation, const void* data,
                              std::size_t size);
 
+enum class SaveBlobLateRead { found, absent, failed };
+
+// Reads `name`'s blob from the story save container `container` for a name
+// first asked for after that container's load. May block on file access.
+using SaveBlobLateReader = SaveBlobLateRead (*)(const std::string& container,
+                                                const std::string& name, std::string& data);
+
 // The state the Windows detours drive, open for the test host.
 namespace save_blob_state {
+
+// Set once by install_save_blob; the test host sets its own. reset() keeps it.
+void set_late_reader(SaveBlobLateReader reader);
 
 // The names asked for, each with whether it is known for the current
 // generation (read at its load, or asked for before any load).
