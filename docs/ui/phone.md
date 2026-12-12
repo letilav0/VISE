@@ -146,6 +146,10 @@ the phone's own fill window**.
   Writes run only on the game's script thread (`UNAVAILABLE` from a render callback). The core counts a watch's
   holders: each script holds a label once, `label_watch(hash, false)` and the script's unload let go of it, and
   the watch ends with its last holder (so a reloaded script that took it before the old one unloads keeps it).
+  `label_watch(hash, false)` always lets go of the script's hold; `false, "unavailable"` (off the script thread)
+  or `false, "internal"` then only say that rows forced for that label were not put back, which the phone script
+  does itself when it builds the screen again. While no app of yours has the focus, the home's pill fields are
+  found like any other field.
 - **Rows a save lacks.** The Settings screen shows its plug-in section and its two plug-in rows only once the
   player has those plug-ins (gamemodes `func_8bd45` sets the bools `+0x48` `_showPluginSection`, `+0x49`
   `_plugin1Visible`, `+0x4A` `_plugin2Visible` of its data object; the first row's label is at `+0x50`; layout
@@ -153,7 +157,8 @@ the phone's own fill window**.
   watched label of the first row sets the two bytes 8 and 7 bytes before the label to 1 (section and first row;
   the byte 6 before it would show the second row) and notifies (at once if the field is known, else when the
   screen builds), keeps the script's own values (0 or 1) when it writes them again, and puts them back on `false`
-  or when the watch ends. It forces only while the label still sits there and the bytes read 0 or 1. One label
+  or when the watch ends. It forces only while the label still sits there and both bytes read 0 or 1 (else
+  `not_supported`; a repeat request keeps the rows already forced; a failed write or notify is `internal`). One label
   at a time: turning rows on for another label puts the first one's back. Use it only while a screen of yours is
   up.
 - **Crash risk.** This is the first core path that writes the title's script heap. It is not run in

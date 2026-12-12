@@ -368,7 +368,11 @@ typedef struct vise_gameui_api_v1 {
      * another label hash in that field; showing the watched hash restores it.
      * UNAVAILABLE while the field is not known or no longer holds ours, or off
      * the game's script thread. Each watch call counts as one holder; the
-     * watch ends when every holder turned it off. */
+     * watch ends when every holder turned it off. Off always lets go of the
+     * caller's hold; when the last one goes, UNAVAILABLE (off the script
+     * thread) or INTERNAL only say that rows forced for the label
+     * (phone_label_rows) were not put back: the script writes its own values
+     * when it builds the screen again. */
     vise_status_t (VISE_CALL* phone_label_watch)(void* ctx, uint32_t hash, int32_t on);
     vise_status_t (VISE_CALL* phone_label_show)(void* ctx, uint32_t hash, uint32_t shown);
     /* Rows a stock screen shows only in some saves (the Settings screen's
@@ -377,7 +381,9 @@ typedef struct vise_gameui_api_v1 {
      * notified; off puts the script's values back. One label at a time: on
      * for another one puts the first one's back. Ending the watch puts them
      * back too. NOT_FOUND for a label not watched, NOT_SUPPORTED when the
-     * bytes are no bools, UNAVAILABLE off the game's script thread. */
+     * bytes are no bools (a repeat request keeps the rows already forced),
+     * INTERNAL when a write or notify failed, UNAVAILABLE off the game's
+     * script thread. */
     vise_status_t (VISE_CALL* phone_label_rows)(void* ctx, uint32_t hash, int32_t on);
 } vise_gameui_api_v1;
 

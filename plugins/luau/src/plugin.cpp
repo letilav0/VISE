@@ -5089,14 +5089,20 @@ int Script::gameui_phone_label_watch(lua_State* vm)
     const auto it = std::find(owned.begin(), owned.end(), hash);
     if ((it != owned.end()) == (on != 0))
         return push_gameui_ok(vm, VISE_OK);
-    const vise_status_t status = bridge->phone_label_watch(bridge->ctx, hash, on);
-    if (status == VISE_OK) {
-        if (on)
+    if (on) {
+        try {
+            owned.reserve(owned.size() + 1u);
+        } catch (...) {
+            return push_gameui_status(vm, VISE_ERR_OUT_OF_MEMORY);
+        }
+        const vise_status_t status = bridge->phone_label_watch(bridge->ctx, hash, 1);
+        if (status == VISE_OK)
             owned.push_back(hash);
-        else
-            owned.erase(it);
+        return push_gameui_ok(vm, status);
     }
-    return push_gameui_ok(vm, status);
+    // Off always lets go of the hold; a status only tells about the rows.
+    owned.erase(it);
+    return push_gameui_ok(vm, bridge->phone_label_watch(bridge->ctx, hash, 0));
 }
 
 // vise.gameui.phone.label_show(hash, shown_hash) -> true | false, reason
