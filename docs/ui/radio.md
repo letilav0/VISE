@@ -90,6 +90,9 @@ vise.gameui.picture_bind(asset_key, picture_key) -> true | false, reason
 
 vise.gameui.phone.app_add(name, label?, icon?) -> id | false, reason
 vise.gameui.phone.app_remove(id) -> true | false, reason
+vise.gameui.phone.label_watch(hash, on?) -> true | false, reason
+vise.gameui.phone.label_show(hash, shown_hash) -> true | false, reason
+vise.gameui.phone.label_rows(hash, on?) -> true | false, reason
 vise.gameui.phone.reminder_add(title, body?) -> id | false, reason
 vise.gameui.phone.message_send(thread, body) -> id | false, reason
 vise.gameui.phone.feed_post(title, body?, picture?) -> id | false, reason

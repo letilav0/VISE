@@ -4397,6 +4397,10 @@ void phone_register_checked(void* user)
         (void)phone_write_wallpaper(*call.runtime, home, wanted);
 }
 
+void phone_labels_forget() noexcept;
+void phone_labels_notified(GameUiRuntime& runtime, uint64_t field) noexcept;
+void phone_rows_notified(GameUiRuntime& runtime, uint64_t field) noexcept;
+
 void phone_unregister_checked(void* user)
 {
     auto& call = *static_cast<PhoneRegisterCall*>(user);
@@ -4416,6 +4420,7 @@ void phone_unregister_checked(void* user)
         return;
     call.runtime->phone_home.store(0u, std::memory_order_release);
     call.runtime->phone_fill_active.store(false, std::memory_order_release);
+    phone_labels_forget();
     std::lock_guard<std::mutex> guard(call.runtime->phone_mutex);
     call.runtime->phone_focus = {};
     for (auto& app : call.runtime->phone_apps) {
@@ -4431,6 +4436,10 @@ void phone_field_checked(void* user)
     if (!phone_cell_args(call.cell, args, 1u))
         return;
     const uint64_t home = call.runtime->phone_home.load(std::memory_order_acquire);
+    if (home != 0u) {
+        phone_labels_notified(*call.runtime, args[0]);
+        phone_rows_notified(*call.runtime, args[0]);
+    }
     const uint64_t wanted = call.runtime->phone_wallpaper.load(std::memory_order_acquire);
     if (home == 0u || wanted == 0u || args[0] != home + phone_field_wallpaper)
         return;
@@ -4642,6 +4651,309 @@ bool phone_write(uint64_t address, T value) noexcept
     std::memcpy(reinterpret_cast<void*>(static_cast<uintptr_t>(address)), &value,
                 sizeof(value));
     return true;
+}
+
+// Live words on a stock screen: a watched label hash is found in the field the
+// script writes it to while the screen is built; phone.label_show then puts
+// another label hash there and notifies, so the UI looks the text up again
+// (it reads a screen's words once, when it builds). A write happens only while
+// the field still holds the watched hash or the one we put there; any other
+// value means the object moved or was reused, and nothing is written.
+// g_label_mutex guards the state only: the detour paths run under the fault
+// guard, so they read and write game memory outside it.
+struct PhoneLabelWatch {
+    uint32_t hash = 0u;
+    uint32_t shown = 0u;
+    uint64_t value_at = 0u;  // where the hash sits
+    uint64_t notify_at = 0u; // the field the script notified for it
+};
+std::mutex g_label_mutex;
+std::array<PhoneLabelWatch, 8> g_label_watches{};
+
+// Rows a stock screen shows only in some saves: the Settings screen's plug-in
+// section and its two plug-in rows (gamemodes func_8bd45 sets the bools +0x48
+// _showPluginSection, +0x49 _plugin1Visible and +0x4A _plugin2Visible of its
+// data object from the player's plug-ins; the first row's label sits at +0x50).
+// phone.label_rows(hash, on) shows the section and the first row while a
+// screen of ours is up: the two bytes 8 and 7 bytes before the watched label
+// are set to 1 and notified (a count of 3 would show the second row too), the
+// script's own values are kept (also when it writes them again) and put back
+// when it is turned off. Written only while the label still sits there and the
+// bytes read 0 or 1.
+struct PhoneRowForce {
+    uint32_t hash = 0u; // armed for this watched label
+    uint64_t at = 0u;   // the label's address the saved bytes belong to
+    uint8_t saved[3]{};
+};
+PhoneRowForce g_row_force;
+constexpr uint64_t phone_rows_back = 8u;
+constexpr uint64_t phone_rows_count = 2u;
+
+void phone_labels_forget() noexcept
+{
+    std::lock_guard<std::mutex> guard(g_label_mutex);
+    for (auto& watch : g_label_watches) {
+        watch.shown = watch.hash;
+        watch.value_at = 0u;
+        watch.notify_at = 0u;
+    }
+    g_row_force.at = 0u;
+}
+
+// Sets the row bytes before the label at `at` to 1, saving the script's values
+// first when they belong to another object. `caller_holds`: g_label_mutex is
+// held already (the API paths, outside the fault guard).
+bool phone_rows_put(GameUiRuntime& runtime, uint64_t at, bool caller_holds) noexcept
+{
+    const uint64_t first = at - phone_rows_back;
+    uint8_t current[phone_rows_count]{};
+    for (uint64_t i = 0u; i < phone_rows_count; ++i) {
+        if (!phone_read(first + i, current[i]))
+            return false;
+    }
+    {
+        std::unique_lock<std::mutex> guard(g_label_mutex, std::defer_lock);
+        if (!caller_holds)
+            guard.lock();
+        if (g_row_force.at != at) {
+            for (uint64_t i = 0u; i < phone_rows_count; ++i) {
+                if (current[i] > 1u)
+                    return false;
+            }
+            for (uint64_t i = 0u; i < phone_rows_count; ++i)
+                g_row_force.saved[i] = current[i];
+            g_row_force.at = at;
+        }
+    }
+    for (uint64_t i = 0u; i < phone_rows_count; ++i) {
+        if (current[i] == 1u)
+            continue;
+        if (!phone_write(first + i, uint8_t{1u}) || !phone_notify_field(runtime, first + i))
+            return false;
+    }
+    return true;
+}
+
+// The script notified one of the forced bytes: it wrote its own value, which
+// is kept for later, and ours goes back.
+void phone_rows_notified(GameUiRuntime& runtime, uint64_t field) noexcept
+{
+    uint64_t at = 0u;
+    {
+        std::lock_guard<std::mutex> guard(g_label_mutex);
+        if (g_row_force.hash != 0u)
+            at = g_row_force.at;
+    }
+    if (at == 0u || field < at - phone_rows_back || field >= at - phone_rows_back + phone_rows_count)
+        return;
+    uint8_t value = 0u;
+    if (!phone_read(field, value) || value >= 1u)
+        return;
+    {
+        std::lock_guard<std::mutex> guard(g_label_mutex);
+        if (g_row_force.at != at)
+            return;
+        g_row_force.saved[field - (at - phone_rows_back)] = value;
+    }
+    if (phone_write(field, uint8_t{1u}))
+        (void)phone_notify_field(runtime, field);
+}
+
+// The script notified `field`: the hash may sit at the field or just after a
+// short leading field in the same notify (seen: a 2-byte field before it).
+void phone_labels_notified(GameUiRuntime& runtime, uint64_t field) noexcept
+{
+    std::array<uint32_t, std::tuple_size_v<decltype(g_label_watches)>> hashes{};
+    uint32_t rows_hash = 0u;
+    {
+        std::lock_guard<std::mutex> guard(g_label_mutex);
+        for (std::size_t i = 0u; i < hashes.size(); ++i)
+            hashes[i] = g_label_watches[i].hash;
+        rows_hash = g_row_force.hash;
+    }
+    for (std::size_t i = 0u; i < hashes.size(); ++i) {
+        if (hashes[i] == 0u)
+            continue;
+        for (const uint64_t skip : {0u, 2u, 4u}) {
+            uint32_t value = 0u;
+            if (!phone_read(field + skip, value) || value != hashes[i])
+                continue;
+            bool found_new = false;
+            {
+                std::lock_guard<std::mutex> guard(g_label_mutex);
+                auto& watch = g_label_watches[i];
+                if (watch.hash != hashes[i])
+                    break;
+                found_new = watch.value_at != field + skip;
+                watch.value_at = field + skip;
+                watch.notify_at = field;
+                watch.shown = watch.hash;
+            }
+            if (found_new) {
+                char line[160] = {};
+                std::snprintf(line, sizeof(line), "game ui phone: label 0x%08X found at %p (notify +%u)",
+                              hashes[i], reinterpret_cast<void*>(static_cast<uintptr_t>(field + skip)),
+                              static_cast<unsigned>(skip));
+                report(runtime, line);
+            }
+            if (rows_hash == hashes[i] && !phone_rows_put(runtime, field + skip, false))
+                report(runtime, "game ui phone: rows before the label not forced");
+            break;
+        }
+    }
+}
+
+vise_status_t VISE_CALL api_phone_label_watch(void* ctx, uint32_t hash, int32_t on) noexcept
+{
+    if (!ctx || hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> guard(g_label_mutex);
+    for (auto& watch : g_label_watches) {
+        if (watch.hash == hash) {
+            if (!on)
+                watch = {};
+            return VISE_OK;
+        }
+    }
+    if (!on)
+        return VISE_OK;
+    for (auto& watch : g_label_watches) {
+        if (watch.hash == 0u) {
+            watch = {hash, hash, 0u, 0u};
+            return VISE_OK;
+        }
+    }
+    return VISE_ERR_OUT_OF_MEMORY;
+}
+
+struct PhoneLabelShowCall {
+    GameUiRuntime* runtime = nullptr;
+    PhoneLabelWatch* watch = nullptr;
+    uint32_t shown = 0u;
+    vise_status_t status = VISE_ERR_INTERNAL;
+};
+
+void phone_label_show_thunk(void* user)
+{
+    auto& call = *static_cast<PhoneLabelShowCall*>(user);
+    auto& watch = *call.watch;
+    uint32_t current = 0u;
+    if (!phone_read(watch.value_at, current) || (current != watch.hash && current != watch.shown)) {
+        watch.value_at = 0u;
+        watch.notify_at = 0u;
+        call.status = VISE_ERR_UNAVAILABLE;
+        return;
+    }
+    if (current != call.shown) {
+        // The hash may sit behind a short field the script notified; the UI
+        // re-reads the text only for a notify of the hash's own field.
+        if (!phone_write(watch.value_at, call.shown) ||
+            !phone_notify_field(*call.runtime, watch.value_at) ||
+            (watch.notify_at != watch.value_at &&
+             !phone_notify_field(*call.runtime, watch.notify_at))) {
+            call.status = VISE_ERR_INTERNAL;
+            return;
+        }
+    }
+    watch.shown = call.shown;
+    call.status = VISE_OK;
+}
+
+vise_status_t VISE_CALL api_phone_label_show(void* ctx, uint32_t hash, uint32_t shown) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    if (!runtime || hash == 0u || shown == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime->phone_ready.load(std::memory_order_acquire) ||
+        runtime->phone_disabled.load(std::memory_order_acquire) ||
+        runtime->phone_home.load(std::memory_order_acquire) == 0u)
+        return VISE_ERR_UNAVAILABLE;
+    std::lock_guard<std::mutex> guard(g_label_mutex);
+    for (auto& watch : g_label_watches) {
+        if (watch.hash != hash)
+            continue;
+        if (watch.value_at == 0u)
+            return VISE_ERR_UNAVAILABLE;
+        PhoneLabelShowCall call{runtime, &watch, shown};
+        if (invoke_guarded(phone_label_show_thunk, &call).faulted) {
+            watch.value_at = 0u;
+            disable_phone(*runtime, "game ui phone: a label write faulted");
+            return VISE_ERR_INTERNAL;
+        }
+        return call.status;
+    }
+    return VISE_ERR_NOT_FOUND;
+}
+
+struct PhoneRowsCall {
+    GameUiRuntime* runtime = nullptr;
+    uint32_t hash = 0u;
+    bool on = false;
+    vise_status_t status = VISE_ERR_INTERNAL;
+};
+
+void phone_rows_thunk(void* user)
+{
+    auto& call = *static_cast<PhoneRowsCall*>(user);
+    auto& force = g_row_force;
+    if (!call.on) {
+        const uint64_t at = force.at;
+        force.hash = 0u;
+        force.at = 0u;
+        call.status = VISE_OK;
+        if (at == 0u)
+            return;
+        for (const auto& watch : g_label_watches) {
+            if (watch.hash != call.hash || watch.value_at != at)
+                continue;
+            uint32_t current = 0u;
+            if (!phone_read(at, current) || (current != watch.hash && current != watch.shown))
+                return;
+            for (uint64_t i = 0u; i < phone_rows_count; ++i) {
+                const uint64_t byte = at - phone_rows_back + i;
+                uint8_t value = 0u;
+                if (!phone_read(byte, value) || value == force.saved[i])
+                    continue;
+                if (!phone_write(byte, force.saved[i]) || !phone_notify_field(*call.runtime, byte))
+                    call.status = VISE_ERR_INTERNAL;
+            }
+        }
+        return;
+    }
+    force.hash = call.hash;
+    for (const auto& watch : g_label_watches) {
+        if (watch.hash != call.hash)
+            continue;
+        call.status = VISE_OK;
+        if (watch.value_at == 0u)
+            return; // put at the next build of the screen
+        uint32_t current = 0u;
+        if (!phone_read(watch.value_at, current) || (current != watch.hash && current != watch.shown))
+            return; // the object moved: put when the script writes the label again
+        if (!phone_rows_put(*call.runtime, watch.value_at, true))
+            call.status = VISE_ERR_NOT_SUPPORTED;
+        return;
+    }
+    force.hash = 0u;
+    call.status = VISE_ERR_NOT_FOUND;
+}
+
+vise_status_t VISE_CALL api_phone_label_rows(void* ctx, uint32_t hash, int32_t on) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    if (!runtime || hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime->phone_ready.load(std::memory_order_acquire) ||
+        runtime->phone_disabled.load(std::memory_order_acquire))
+        return VISE_ERR_UNAVAILABLE;
+    std::lock_guard<std::mutex> guard(g_label_mutex);
+    PhoneRowsCall call{runtime, hash, on != 0};
+    if (invoke_guarded(phone_rows_thunk, &call).faulted) {
+        g_row_force = {};
+        disable_phone(*runtime, "game ui phone: a row write faulted");
+        return VISE_ERR_INTERNAL;
+    }
+    return call.status;
 }
 
 struct PhoneEventCall {
@@ -9415,6 +9727,9 @@ const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
     api.phone_contact_remove = &api_phone_contact_remove;
     api.phone_contact_poll = &api_phone_contact_poll;
     api.phone_app_poll = &api_phone_app_poll;
+    api.phone_label_watch = &api_phone_label_watch;
+    api.phone_label_show = &api_phone_label_show;
+    api.phone_label_rows = &api_phone_label_rows;
     return &api;
 }
 
