@@ -120,9 +120,11 @@ public:
 
     // Translates `key` into the active language:
     //   1. JSON override for active language (if present)
-    //   2. Built-in translation table (e.g. zh-CN)
-    //   3. Dynamic pattern translator (e.g. "Recently Spawned Vehicles (3)", "N menus")
-    //   4. Original English `key` fallback (never returns empty for non-empty input)
+    //   2. JSON override, static prefix + runtime value ("BODYGUARDS (12)", "Active: on")
+    //   3. Built-in translation table (e.g. zh-CN)
+    //   4. Dynamic pattern translator (e.g. "Recently Spawned Vehicles (3)", "N menus")
+    //   5. Built-in table, static prefix + runtime value
+    //   6. Original English `key` fallback (never returns empty for non-empty input)
     [[nodiscard]] std::string translate(std::string_view key) const;
     [[nodiscard]] std::string translate_in(std::string_view code, std::string_view key) const;
 

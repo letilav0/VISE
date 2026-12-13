@@ -979,6 +979,75 @@ std::string translate_zh_cn_dynamic(std::string_view key) {
     return {};
 }
 
+// Labels can be assembled at runtime as "static text + value" before they reach
+// translate(): "BODYGUARDS (12)", "Active: 3 mods", "Spawned bodyguard: John",
+// "Acquires (or equips if owned) 'AdB M350 Combat MG'". Exact-key lookup can never
+// match those, so retry the longest leading fragment the active table knows about
+// and append the untouched remainder. The value itself (vehicle, weapon, ped or
+// save name) is never rewritten, so game data stays byte-identical.
+constexpr std::size_t kMinPrefixStem = 4u;
+
+bool is_prefix_boundary(char c) noexcept {
+    return c == ':' || c == '(' || c == ' ' || c == '\'' || c == '"';
+}
+
+// Only split on a bare space when the value still starts with a recognisable
+// delimiter; otherwise "Search bodyguards now" would be half-translated.
+bool space_split_is_safe(std::string_view rest) noexcept {
+    if (rest.size() < 2u) {
+        return false;
+    }
+    const char next = rest[1];
+    return next == '(' || next == '\'' || next == '"' || next == ':' ||
+           std::isdigit(static_cast<unsigned char>(next)) != 0;
+}
+
+template <typename LookupFn>
+std::string translate_by_prefix(std::string_view key, const LookupFn& lookup) {
+    if (key.size() <= kMinPrefixStem + 1u) {
+        return {};
+    }
+
+    // "STEM (N)" / "STEM (N/M)" counters: translate the stem, keep the counter.
+    if (key.back() == ')') {
+        const std::size_t open = key.rfind(" (");
+        if (open != std::string_view::npos && open >= kMinPrefixStem) {
+            std::string stem = lookup(key.substr(0u, open));
+            if (!stem.empty()) {
+                return stem + std::string(key.substr(open));
+            }
+        }
+    }
+
+    for (std::size_t cut = key.size() - 1u; cut > kMinPrefixStem; --cut) {
+        const char sep = key[cut];
+        if (!is_prefix_boundary(sep)) {
+            continue;
+        }
+        const std::string_view rest = key.substr(cut);
+        // Entries that already carry the separator win: "FILTER: ", "Owned: '".
+        if (std::string head = lookup(key.substr(0u, cut + 1u)); !head.empty()) {
+            return head + std::string(rest.substr(1u));
+        }
+        if (sep == ' ' && !space_split_is_safe(rest)) {
+            continue;
+        }
+        std::string head = lookup(key.substr(0u, cut));
+        if (head.empty()) {
+            continue;
+        }
+        if (sep == ':') {
+            std::size_t off = 1u;
+            if (off < rest.size() && rest[off] == ' ') {
+                ++off;
+            }
+            return head + "：" + std::string(rest.substr(off));
+        }
+        return head + std::string(rest);
+    }
+    return {};
+}
+
 } // namespace
 
 bool decode_utf8_codepoint(std::string_view text,
@@ -1385,14 +1454,27 @@ std::string MenuI18n::translate_locked(const std::string& code, std::string_view
     if (key.empty()) {
         return {};
     }
-    // 1. Community JSON override for active language takes top priority.
+    const LoadedOverride* ov = nullptr;
     if (const auto ov_it = overrides_.find(code); ov_it != overrides_.end()) {
-        if (const auto str_it = ov_it->second.strings.find(std::string(key));
-            str_it != ov_it->second.strings.end() && !str_it->second.empty()) {
-            return str_it->second;
-        }
+        ov = &ov_it->second;
     }
-    // 2. Built-in Simplified Chinese catalog + dynamic patterns.
+    const auto lookup_override = [ov](std::string_view k) -> std::string {
+        if (ov == nullptr) {
+            return {};
+        }
+        const auto str_it = ov->strings.find(std::string(k));
+        return (str_it != ov->strings.end() && !str_it->second.empty()) ? str_it->second
+                                                                       : std::string{};
+    };
+    // 1. Community JSON override for active language takes top priority.
+    if (std::string exact = lookup_override(key); !exact.empty()) {
+        return exact;
+    }
+    // 2. Community override, static prefix + runtime value.
+    if (std::string pre = translate_by_prefix(key, lookup_override); !pre.empty()) {
+        return pre;
+    }
+    // 3. Built-in Simplified Chinese catalog + dynamic patterns.
     if (code == "zh-CN") {
         const auto& tbl = builtin_zh_cn_table();
         if (const auto it = tbl.find(key); it != tbl.end()) {
@@ -1402,8 +1484,17 @@ std::string MenuI18n::translate_locked(const std::string& code, std::string_view
         if (!dyn.empty()) {
             return dyn;
         }
+        // 4. Built-in catalog, static prefix + runtime value.
+        const auto lookup_builtin = [](std::string_view k) -> std::string {
+            const auto& t = builtin_zh_cn_table();
+            const auto it = t.find(k);
+            return it == t.end() ? std::string{} : std::string(it->second);
+        };
+        if (std::string pre = translate_by_prefix(key, lookup_builtin); !pre.empty()) {
+            return pre;
+        }
     }
-    // 3. Fallback to original English key.
+    // 5. Fallback to original English key.
     return std::string(key);
 }
 
