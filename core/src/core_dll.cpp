@@ -5037,11 +5037,20 @@ private:
             const std::filesystem::path plugins_dir =
                 root_path / utf8_to_path(config.plugins_dir);
             vise::compat::ViceHookHostAttachment vicehook_compat(core);
-            if (vicehook_compat.attach_from_search_dirs({
-                    root_path,
-                    root_path / "compat",
-                    plugins_dir,
-                })) {
+            if (vise::compat::is_external_vicehook_loaded_in_process()) {
+                log(VISE_LOG_INFO,
+                    "external ViceHook.dll already loaded in process; skipping VISE ViceHook compatibility preload");
+            } else if (vise::compat::has_external_mods_vicehook_on_disk(root_path) &&
+                       !vise::compat::any_asi_plugin_imports_vicehook(plugins_dir)) {
+                log(VISE_LOG_INFO,
+                    "external mods/ViceHook.dll detected with no ViceHook plugins in '" +
+                        path_to_utf8(plugins_dir) +
+                        "'; skipping VISE ViceHook compatibility preload");
+            } else if (vicehook_compat.attach_from_search_dirs({
+                           root_path,
+                           root_path / "compat",
+                           plugins_dir,
+                       })) {
                 log(VISE_LOG_INFO,
                     "attached ViceHook compatibility bridge from '" +
                         path_to_utf8(vicehook_compat.path()) + "'");

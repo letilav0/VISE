@@ -2042,6 +2042,33 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+def _find_external_mods_vicehook(target_dir: Path) -> Optional[Tuple[Path, BinaryInfo]]:
+    """Detect an external third-party <target>/mods/ViceHook.dll (without vise_compat_vicehook_init)."""
+    mods_dir = target_dir / "mods"
+    if not mods_dir.is_dir() or mods_dir.is_symlink():
+        return None
+    cand: Optional[Path] = None
+    for name in ("ViceHook.dll", "vicehook.dll"):
+        p = mods_dir / name
+        if p.is_file():
+            cand = p
+            break
+    if cand is None:
+        try:
+            for entry in sorted(mods_dir.iterdir(), key=lambda p: p.name.lower()):
+                if entry.name.lower() == "vicehook.dll" and entry.is_file():
+                    cand = entry
+                    break
+        except OSError:
+            return None
+    if cand is None:
+        return None
+    binfo = inspect_binary_file(cand)
+    if binfo.exports_vise_vicehook_bind:
+        return None
+    return cand, binfo
+
+
 def cmd_install(args: argparse.Namespace) -> int:
     target_dir = Path(args.target).resolve() if args.target else _detect_install_runner(args.platform)
     if target_dir.exists() and not target_dir.is_dir():
@@ -2165,6 +2192,49 @@ def cmd_install(args: argparse.Namespace) -> int:
             installed = {name.lower(): digest for name, digest in installed.items()}
     except (OSError, ValueError, RecursionError):
         installed = {}
+
+    if platform == "windows" and "ViceHook.dll" in selected:
+        ext_mods_vh = _find_external_mods_vicehook(target_dir)
+        if ext_mods_vh is not None:
+            effective_plugins_sub = (
+                load_vise_ini(ini_dest).config["plugins_dir"]
+                if (ini_dest.is_file() and not args.force_config)
+                else "plugins"
+            )
+            plugin_scan_dirs = [target_dir / effective_plugins_sub]
+            if effective_plugins_sub != "plugins":
+                plugin_scan_dirs.append(target_dir / "plugins")
+            vh_importing_existing = [
+                p
+                for pdir in plugin_scan_dirs
+                for p in _scan_plugins(pdir)
+                if p["state"] == "enabled" and p.get("valid_binary") and p.get("imports_vicehook_dll")
+            ]
+            root_vh_dest = next(
+                (
+                    ensure_safe_write_target(target_dir, target_dir / nm)
+                    for nm in ("ViceHook.dll", "vicehook.dll")
+                    if (target_dir / nm).is_file()
+                ),
+                ensure_safe_write_target(target_dir, target_dir / "ViceHook.dll"),
+            )
+            has_vise_owned_root_vh = False
+            if root_vh_dest.is_file():
+                prev_vh_sha = installed.get("vicehook.dll")
+                if (
+                    prev_vh_sha is not None and sha256_file(root_vh_dest) == prev_vh_sha
+                ) or inspect_binary_file(root_vh_dest).exports_vise_vicehook_bind:
+                    has_vise_owned_root_vh = True
+            if not vh_importing_existing and not has_vise_owned_root_vh:
+                selected.pop("ViceHook.dll", None)
+                actions.append(
+                    {
+                        "action": "skip",
+                        "path": "ViceHook.dll",
+                        "detail": "external mods/ViceHook.dll detected; omitted root bridge for clean coexistence",
+                    }
+                )
+
     destinations: Dict[str, str] = {}
     kept: Dict[str, str] = {}  # user-edited scripts: rel -> sha256 originally installed
     backups: List[Tuple[Path, Path, str]] = []
@@ -4016,16 +4086,46 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     path=str(vh_path),
                 )
         else:
-            runtime_binaries["ViceHook.dll"] = {"exists": False}
-            if vh_importing_plugins:
-                names = ", ".join(p["name"] for p in vh_importing_plugins)
-                add_check(
-                    "compat.vicehook",
-                    "warn",
-                    f"ViceHook.dll is missing, but {len(vh_importing_plugins)} ViceHook plugin(s) in plugins/ import it ({names})",
-                    "Install VISE's ViceHook.dll next to vise_core.dll via 'vise-manage install' or Install-VISE.cmd.",
-                    path=str(target_dir / "ViceHook.dll"),
-                )
+            ext_mods_vh = _find_external_mods_vicehook(target_dir)
+            if ext_mods_vh is not None:
+                ext_vh_path, _ = ext_mods_vh
+                runtime_binaries["ViceHook.dll"] = {
+                    "exists": False,
+                    "external_mods_path": str(ext_vh_path),
+                }
+                if vh_importing_plugins:
+                    names = ", ".join(p["name"] for p in vh_importing_plugins)
+                    add_check(
+                        "compat.vicehook",
+                        "warn",
+                        (
+                            f"{len(vh_importing_plugins)} ViceHook plugin(s) in plugins/ import ViceHook.dll ({names}) "
+                            "while an external mods/ViceHook.dll is present without VISE's root ViceHook.dll"
+                        ),
+                        (
+                            "Run 'vise-manage install --target <runner_dir>' to install VISE's ViceHook.dll bridge "
+                            "or disable conflicting plugins if the runner loads mods/ViceHook.dll first."
+                        ),
+                        path=str(ext_vh_path),
+                    )
+                else:
+                    add_check(
+                        "compat.vicehook",
+                        "ok",
+                        "External mods/ViceHook.dll detected; root VISE ViceHook bridge omitted for clean coexistence",
+                        path=str(ext_vh_path),
+                    )
+            else:
+                runtime_binaries["ViceHook.dll"] = {"exists": False}
+                if vh_importing_plugins:
+                    names = ", ".join(p["name"] for p in vh_importing_plugins)
+                    add_check(
+                        "compat.vicehook",
+                        "warn",
+                        f"ViceHook.dll is missing, but {len(vh_importing_plugins)} ViceHook plugin(s) in plugins/ import it ({names})",
+                        "Install VISE's ViceHook.dll next to vise_core.dll via 'vise-manage install' or Install-VISE.cmd.",
+                        path=str(target_dir / "ViceHook.dll"),
+                    )
 
     # 5. Luau scripts inventory & health checks (using effective limits from vise.ini)
     effective_max_scripts = int(cfg["max_scripts"])

@@ -3752,6 +3752,135 @@ local api = require( --[[ shared API ]] "api")
             report = json.loads(res.stdout)
             self.assertEqual(Path(report["target"]).resolve(), vodka_dir.resolve())
 
+    def _make_vicehook_bundle_zip(self, bundle_zip: Path, version: str = "0.5.0") -> bytes:
+        vh_bytes = build_minimal_pe64(
+            ["scriptRegister", "nativeCall", "vise_compat_vicehook_init", f"vh_v{version}"]
+        )
+        files = {
+            "xinput1_4.dll": build_minimal_pe64(["XInputGetState"]),
+            "vise_core.dll": build_minimal_pe64(["vise_core_bootstrap"]),
+            "ViceHook.dll": vh_bytes,
+            "plugins/vise-luau.asi": build_minimal_pe64(["vise_plugin_init", "vise_luau_watch_directory"]),
+            "profiles/1.0.2.1.json": sample_profile_bytes(),
+            "profiles/natives.1.0.2.1.json": sample_natives_bytes(),
+        }
+        sums = "".join(
+            f"{hashlib.sha256(data).hexdigest()}  {rel}\n" for rel, data in sorted(files.items())
+        ).encode("utf-8")
+        with zipfile.ZipFile(bundle_zip, "w") as zf:
+            for rel, data in files.items():
+                zf.writestr(f"VISE-Runner-Bundle-{version}-windows-x64/{rel}", data)
+            zf.writestr(f"VISE-Runner-Bundle-{version}-windows-x64/SHA256SUMS.txt", sums)
+        return vh_bytes
+
+    def test_external_mods_vicehook_coexistence_omits_root_bridge_and_uninstalls_cleanly(self) -> None:
+        mod = self._load_manager()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bundle = root / "bundle-0.5.0.zip"
+            self._make_vicehook_bundle_zip(bundle, "0.5.0")
+
+            vodka_dir = root / "vodka_runner"
+            (vodka_dir / "mods").mkdir(parents=True)
+            (vodka_dir / "vodka.exe").write_bytes(b"MZ-stub")
+            ext_vh_bytes = build_minimal_pe64(["scriptRegister", "nativeCall"])
+            (vodka_dir / "mods" / "ViceHook.dll").write_bytes(ext_vh_bytes)
+            kerosene_bytes = build_minimal_pe64([], imports=["KERNEL32.dll", "ViceHook.dll"])
+            (vodka_dir / "mods" / "Kerosene.asi").write_bytes(kerosene_bytes)
+
+            res_ins = run_cli(
+                "install", "--platform", "windows", "--target", str(vodka_dir), "--bundle", str(bundle), "--json"
+            )
+            self.assertEqual(res_ins.returncode, 0, res_ins.stdout + res_ins.stderr)
+            ins_payload = json.loads(res_ins.stdout)
+            self.assertEqual(ins_payload["verified_checksums"], 6)
+            self.assertFalse((vodka_dir / "ViceHook.dll").exists())
+            self.assertEqual((vodka_dir / "mods" / "ViceHook.dll").read_bytes(), ext_vh_bytes)
+            self.assertIn(
+                ("skip", "ViceHook.dll"),
+                [(a["action"], a["path"]) for a in ins_payload["actions"]],
+            )
+
+            manifest = json.loads((vodka_dir / mod.MANIFEST_FILE_NAME).read_text(encoding="utf-8"))
+            tracked_paths = {entry["path"] for entry in manifest["files"]}
+            self.assertNotIn("ViceHook.dll", tracked_paths)
+
+            res_doc = run_cli("doctor", "--platform", "windows", "--target", str(vodka_dir), "--json")
+            self.assertEqual(res_doc.returncode, 0, res_doc.stdout + res_doc.stderr)
+            doc_rep = json.loads(res_doc.stdout)
+            self.assertEqual(doc_rep["status"], "healthy", doc_rep["checks"])
+            checks_by_id = {c["id"]: c for c in doc_rep["checks"]}
+            self.assertEqual(checks_by_id["compat.vicehook"]["status"], "ok")
+            self.assertEqual(
+                checks_by_id["compat.vicehook"]["message"],
+                "External mods/ViceHook.dll detected; root VISE ViceHook bridge omitted for clean coexistence",
+            )
+            self.assertEqual(checks_by_id["manifest.integrity"]["status"], "ok")
+
+            # Dropping a ViceHook-importing .asi into plugins/ while root ViceHook.dll is omitted triggers a doctor warning
+            vh_plugin = vodka_dir / "plugins" / "my_vh_mod.asi"
+            vh_plugin.write_bytes(build_minimal_pe64([], imports=["KERNEL32.dll", "ViceHook.dll"]))
+            res_doc_warn = run_cli("doctor", "--platform", "windows", "--target", str(vodka_dir), "--json")
+            self.assertEqual(res_doc_warn.returncode, 0, res_doc_warn.stdout + res_doc_warn.stderr)
+            rep_warn = json.loads(res_doc_warn.stdout)
+            self.assertEqual(rep_warn["status"], "warnings")
+            warn_checks = {c["id"]: c for c in rep_warn["checks"]}
+            self.assertEqual(warn_checks["compat.vicehook"]["status"], "warn")
+            self.assertIn("my_vh_mod.asi", warn_checks["compat.vicehook"]["message"])
+            self.assertIn("mods/ViceHook.dll", warn_checks["compat.vicehook"]["message"])
+            vh_plugin.unlink()
+
+            # Uninstall removes VISE cleanly without touching mods/ViceHook.dll or mods/Kerosene.asi
+            res_un = run_cli("uninstall", "--target", str(vodka_dir), "--json")
+            self.assertEqual(res_un.returncode, 0, res_un.stdout + res_un.stderr)
+            self.assertFalse((vodka_dir / "vise_core.dll").exists())
+            self.assertFalse((vodka_dir / "xinput1_4.dll").exists())
+            self.assertFalse((vodka_dir / mod.MANIFEST_FILE_NAME).exists())
+            self.assertEqual((vodka_dir / "mods" / "ViceHook.dll").read_bytes(), ext_vh_bytes)
+            self.assertEqual((vodka_dir / "mods" / "Kerosene.asi").read_bytes(), kerosene_bytes)
+
+    def test_install_writes_root_vicehook_when_plugins_import_it_or_no_mods_vicehook(self) -> None:
+        mod = self._load_manager()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bundle = root / "bundle-0.5.0.zip"
+            expected_vh_bytes = self._make_vicehook_bundle_zip(bundle, "0.5.0")
+
+            # Case 1: mods/ViceHook.dll exists AND plugins/my_vh_mod.asi imports ViceHook.dll -> install root ViceHook.dll
+            with_vh_plugin = root / "runner_with_vh_plugin"
+            (with_vh_plugin / "mods").mkdir(parents=True)
+            (with_vh_plugin / "plugins").mkdir(parents=True)
+            ext_vh_bytes = build_minimal_pe64(["scriptRegister", "nativeCall"])
+            (with_vh_plugin / "mods" / "ViceHook.dll").write_bytes(ext_vh_bytes)
+            (with_vh_plugin / "plugins" / "my_vh_mod.asi").write_bytes(
+                build_minimal_pe64([], imports=["KERNEL32.dll", "ViceHook.dll"])
+            )
+            res_a = run_cli(
+                "install", "--platform", "windows", "--target", str(with_vh_plugin), "--bundle", str(bundle), "--json"
+            )
+            self.assertEqual(res_a.returncode, 0, res_a.stdout + res_a.stderr)
+            self.assertEqual((with_vh_plugin / "ViceHook.dll").read_bytes(), expected_vh_bytes)
+            self.assertEqual((with_vh_plugin / "mods" / "ViceHook.dll").read_bytes(), ext_vh_bytes)
+            manifest_a = json.loads((with_vh_plugin / mod.MANIFEST_FILE_NAME).read_text(encoding="utf-8"))
+            tracked_a = {entry["path"]: entry["sha256"] for entry in manifest_a["files"]}
+            self.assertEqual(tracked_a.get("ViceHook.dll"), hashlib.sha256(expected_vh_bytes).hexdigest())
+            doc_a = json.loads(
+                run_cli("doctor", "--platform", "windows", "--target", str(with_vh_plugin), "--json").stdout
+            )
+            self.assertEqual(doc_a["status"], "healthy", doc_a["checks"])
+
+            # Case 2: Normal runner without mods/ViceHook.dll -> install root ViceHook.dll as usual
+            normal_runner = root / "normal_runner"
+            res_b = run_cli(
+                "install", "--platform", "windows", "--target", str(normal_runner), "--bundle", str(bundle), "--json"
+            )
+            self.assertEqual(res_b.returncode, 0, res_b.stdout + res_b.stderr)
+            self.assertEqual((normal_runner / "ViceHook.dll").read_bytes(), expected_vh_bytes)
+            doc_b = json.loads(
+                run_cli("doctor", "--platform", "windows", "--target", str(normal_runner), "--json").stdout
+            )
+            self.assertEqual(doc_b["status"], "healthy", doc_b["checks"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
