@@ -96,8 +96,9 @@ bool safe_read_bytes(uintptr_t addr, void* dst, size_t len) noexcept {
         return false;
     }
 #else
-    std::memcpy(dst, reinterpret_cast<const void*>(addr), len);
-    return true;
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(addr), dst, len, &got) != 0 &&
+           got == len;
 #endif
 }
 

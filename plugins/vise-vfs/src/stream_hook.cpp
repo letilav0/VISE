@@ -130,6 +130,8 @@ struct StreamHookState {
     StreamIndex* index = nullptr;
     StreamLogFn log_fn = nullptr;
     void* log_user = nullptr;
+    StreamHook* owner = nullptr;
+    std::atomic<bool> early_addons{false};
 };
 
 StreamHookState g_stream_hook{};
@@ -176,8 +178,9 @@ bool safe_read_bytes(uintptr_t addr, void* dst, size_t len) noexcept {
         return false;
     }
 #else
-    std::memcpy(dst, reinterpret_cast<const void*>(addr), len);
-    return true;
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(addr), dst, len, &got) != 0 &&
+           got == len;
 #endif
 }
 
@@ -212,8 +215,15 @@ bool match_scarlett_image_at(uintptr_t base) noexcept {
 }
 
 uintptr_t find_scarlett_game_base() noexcept {
+    static std::atomic<uintptr_t> s_cached_base{0u};
+    const uintptr_t cached = s_cached_base.load(std::memory_order_relaxed);
+    if (cached != 0u && match_scarlett_image_at(cached)) {
+        return cached;
+    }
+
     constexpr uintptr_t kDefaultBase = 0x140000000ULL;
     if (match_scarlett_image_at(kDefaultBase)) {
+        s_cached_base.store(kDefaultBase, std::memory_order_relaxed);
         return kDefaultBase;
     }
 
@@ -233,6 +243,7 @@ uintptr_t find_scarlett_game_base() noexcept {
             reinterpret_cast<uintptr_t>(mbi.AllocationBase) == region_base &&
             (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u) {
             if (match_scarlett_image_at(region_base)) {
+                s_cached_base.store(region_base, std::memory_order_relaxed);
                 return region_base;
             }
         }
@@ -621,8 +632,19 @@ uint32_t* register_streaming_file_detour(uint32_t* out_str_index, uint32_t handl
     StreamIndex* const index = g_stream_hook.index;
     const StreamLogFn log_fn = g_stream_hook.log_fn;
     void* const log_user = g_stream_hook.log_user;
+    StreamHook* const owner = g_stream_hook.owner;
     const GetCollectionFn fn_get_collection = g_stream_hook.fn_get_collection;
     const uintptr_t game_base = g_stream_hook.game_base;
+
+    // One thread claims early_addons so `addon/` entries are registered once and never nested.
+    if (g_stream_hook.installed.load(std::memory_order_acquire) &&
+        owner != nullptr &&
+        g_stream_hook.early_addons.exchange(false, std::memory_order_acq_rel)) {
+        const auto s = owner->sync_pending_on_main_thread(index, log_fn, log_user, true);
+        if (s.not_ready > 0u && g_stream_hook.installed.load(std::memory_order_acquire)) {
+            g_stream_hook.early_addons.store(true, std::memory_order_release);
+        }
+    }
 
     uint32_t effective_handle = handle;
     bool intercepted = false;
@@ -787,6 +809,7 @@ StreamHookInstallResult StreamHook::install(StreamIndex* index,
     g_stream_hook.index = index;
     g_stream_hook.log_fn = log_fn;
     g_stream_hook.log_user = log_user;
+    g_stream_hook.owner = this;
 
     // Pre-bind all scanned mods/stream/ files into RawStreamer before arming the hook
     std::size_t bind_failures = 0u;
@@ -803,6 +826,7 @@ StreamHookInstallResult StreamHook::install(StreamIndex* index,
         g_stream_hook.index = nullptr;
         g_stream_hook.log_fn = nullptr;
         g_stream_hook.log_user = nullptr;
+        g_stream_hook.owner = nullptr;
         g_stream_hook.game_base = 0u;
         set_detail_msg(out_detail, "VirtualProtect(RWX) failed on strPackfileManager::RegisterStreamingFile");
         return StreamHookInstallResult::ProtectFailed;
@@ -835,12 +859,14 @@ StreamHookInstallResult StreamHook::install(StreamIndex* index,
 
 StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
                                                           StreamLogFn log_fn,
-                                                          void* log_user) noexcept {
+                                                          void* log_user,
+                                                          bool early_addons_only) noexcept {
     StreamSyncSummary summary{};
 #if !VISE_VFS_STREAM_WIN64
     (void)index;
     (void)log_fn;
     (void)log_user;
+    (void)early_addons_only;
     return summary;
 #else
     if (!g_stream_hook.installed.load(std::memory_order_acquire) ||
@@ -857,7 +883,7 @@ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
         index, g_stream_hook.game_base, active_log_fn, active_log_user, &bind_failures);
     summary.failures += bind_failures;
 
-    // Step 2: reconcile every BoundToRaw entry safely on the title thread
+    // Step 2: reconcile BoundToRaw entries safely on the title/mount thread
     try {
         uint64_t gen = 0u;
         const auto snapshot = index->snapshot_entries(&gen);
@@ -866,6 +892,9 @@ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
             if (entry.state != StreamEntryState::BoundToRaw ||
                 entry.raw_entry_idx == kInvalidRawEntryIndex ||
                 entry.file_type_id >= kInvalidFileTypeId) {
+                continue;
+            }
+            if (early_addons_only && !is_early_addon_path(entry.local_utf8_path)) {
                 continue;
             }
 
@@ -879,7 +908,8 @@ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
                     entry.hash64,
                     &local_idx,
                     &str_index)) {
-                // Streaming module not initialized yet; keep BoundToRaw to retry on a later tick
+                // Streaming module not initialized yet; keep BoundToRaw to retry on a later call
+                ++summary.not_ready;
                 continue;
             }
 
@@ -892,6 +922,9 @@ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
             }
 
             const StreamSyncPlan plan = plan_stream_sync(local_idx, str_index, loaded);
+            if (early_addons_only && plan.action != StreamSyncAction::RegisterAddon) {
+                continue; // An addon/ file matching a stock slot is left to tick sync
+            }
 
             if (plan.action == StreamSyncAction::RegisterAddon) {
                 uint32_t new_str_index = kInvalidStrIndex;
@@ -972,11 +1005,22 @@ StreamSyncSummary StreamHook::sync_pending_on_main_thread(StreamIndex* index,
 #endif
 }
 
+void StreamHook::register_addons_at_next_mount() noexcept {
+#if VISE_VFS_STREAM_WIN64
+    g_stream_hook.early_addons.store(true, std::memory_order_release);
+#endif
+}
+
 bool StreamHook::uninstall() noexcept {
 #if VISE_VFS_STREAM_WIN64
     if (!g_stream_hook.installed.exchange(false, std::memory_order_acq_rel)) {
+        if (g_stream_hook.owner == this || g_stream_hook.owner == nullptr) {
+            g_stream_hook.early_addons.store(false, std::memory_order_release);
+            g_stream_hook.owner = nullptr;
+        }
         return true;
     }
+    g_stream_hook.early_addons.store(false, std::memory_order_release);
 
     if (g_stream_hook.patch_addr != nullptr) {
         DWORD old_protect = 0u;
@@ -1015,9 +1059,11 @@ bool StreamHook::uninstall() noexcept {
     g_stream_hook.fn_is_loaded = nullptr;
     g_stream_hook.fn_set_object_handle = nullptr;
     g_stream_hook.fn_set_resource_flag = nullptr;
+    g_stream_hook.early_addons.store(false, std::memory_order_release);
     g_stream_hook.index = nullptr;
     g_stream_hook.log_fn = nullptr;
     g_stream_hook.log_user = nullptr;
+    g_stream_hook.owner = nullptr;
     g_stream_hook.game_base = 0u;
     return drained;
 #else

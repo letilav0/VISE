@@ -287,6 +287,21 @@ inline void add_bytes_saturating(std::uintmax_t& total, std::uintmax_t delta) no
     return false;
 }
 
+// Returns true when `path`'s immediate parent directory is named `addon` (case-insensitive).
+// Files inside an `addon/` directory are brand-new streaming assets registered at the first
+// archive mount after the stream hook installs, before stock type files are read.
+[[nodiscard]] inline bool is_early_addon_path(std::string_view path) {
+    std::string p = stream_detail::to_lower_ascii(path);
+    std::replace(p.begin(), p.end(), '/', '\\');
+    const std::size_t leaf = p.rfind('\\');
+    if (leaf == std::string::npos || leaf == 0u || leaf + 1u >= p.size()) {
+        return false;
+    }
+    const std::size_t sep = p.rfind('\\', leaf - 1u);
+    const std::size_t dir = (sep == std::string::npos) ? 0u : sep + 1u;
+    return p.compare(dir, leaf - dir, "addon") == 0;
+}
+
 // Validates a relative filesystem path inside `mods/stream/` and extracts
 // lowercase ASCII `out_stem` and `out_ext` (without leading dot).
 // Rejects `..` traversal, control characters, empty stems, and extensionless files.
@@ -917,6 +932,7 @@ struct StreamSyncSummary {
     std::size_t late_replacements = 0u;
     std::size_t skipped_loaded = 0u;
     std::size_t failures = 0u;
+    std::size_t not_ready = 0u;
 };
 
 // Mockable abstraction over RAGE9 RawStreamer / fiCollection / strPackfileManager.
@@ -1018,11 +1034,30 @@ public:
         return bound;
     }
 
+    // Arms one-shot early registration of `addon/` entries (is_early_addon_path) inside
+    // the next on_register_streaming_file call; automatically re-arms while any add-on's
+    // streaming module reports not ready.
+    void register_addons_at_next_mount() noexcept {
+        early_addons_.store(true, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool early_addons_armed() const noexcept {
+        return early_addons_.load(std::memory_order_acquire);
+    }
+
     // Portable mirror of the 0x0258E220 RegisterStreamingFile detour.
     bool on_register_streaming_file(uint32_t handle, uint32_t& out_str_index) {
         out_str_index = kInvalidStrIndex;
         if (backend_ == nullptr) {
             return false;
+        }
+
+        if (index_ != nullptr && index_->enabled() &&
+            early_addons_.exchange(false, std::memory_order_acq_rel)) {
+            const StreamSyncSummary s = sync_pending(true);
+            if (s.not_ready > 0u) {
+                early_addons_.store(true, std::memory_order_release);
+            }
         }
 
         uint32_t effective_handle = handle;
@@ -1068,8 +1103,10 @@ public:
         return ok;
     }
 
-    // Binds any Pending entries and reconciles all BoundToRaw entries on the main thread.
-    StreamSyncSummary sync_pending() {
+    // Binds any Pending entries and reconciles BoundToRaw entries on the main/mount thread.
+    // When `early_addons_only` is true, only `addon/` entries that resolve to brand-new
+    // add-ons are registered, leaving stock-slot replacements to mount intercept / tick sync.
+    StreamSyncSummary sync_pending(bool early_addons_only = false) {
         StreamSyncSummary summary{};
         if (index_ == nullptr || backend_ == nullptr || !index_->enabled()) {
             return summary;
@@ -1088,12 +1125,16 @@ public:
                 entry.file_type_id >= kInvalidFileTypeId) {
                 continue;
             }
+            if (early_addons_only && !is_early_addon_path(entry.local_utf8_path)) {
+                continue;
+            }
 
             uint32_t local_idx = kInvalidLocalSlot;
             uint32_t str_index = kInvalidStrIndex;
             if (!backend_->find_existing_slot(
                     entry.file_type_id, entry.hash32, entry.hash64, local_idx, str_index)) {
-                // Streaming module not initialized yet; keep BoundToRaw for a later tick.
+                // Streaming module not initialized yet; keep BoundToRaw for a later retry.
+                ++summary.not_ready;
                 continue;
             }
 
@@ -1101,6 +1142,9 @@ public:
                                     ? backend_->is_loaded(str_index)
                                     : false;
             const StreamSyncPlan plan = plan_stream_sync(local_idx, str_index, loaded);
+            if (early_addons_only && plan.action != StreamSyncAction::RegisterAddon) {
+                continue;
+            }
 
             if (plan.action == StreamSyncAction::RegisterAddon) {
                 uint32_t new_str_index = kInvalidStrIndex;
@@ -1159,6 +1203,7 @@ private:
     IStreamBackend* backend_ = nullptr;
     StreamLogFn log_fn_ = nullptr;
     void* log_user_ = nullptr;
+    std::atomic<bool> early_addons_{false};
 };
 
 } // namespace vise_vfs

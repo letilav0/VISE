@@ -23,10 +23,13 @@
 
 namespace {
 
+int g_passes = 0;
 int g_failures = 0;
 
 void check(bool cond, const char* msg) {
-    if (!cond) {
+    if (cond) {
+        ++g_passes;
+    } else {
         std::fprintf(stderr, "FAIL: %s\n", msg);
         ++g_failures;
     }
@@ -335,6 +338,19 @@ void test_loose_device_vtable_routing() {
 }
 
 void test_stream_index_scan_and_lookup() {
+    // Early addon/ parent directory matcher checks
+    check(vise_vfs::is_early_addon_path("Z:\\g\\mods/stream\\fpv_models\\Addon\\fpv_whoop_c.zdr") &&
+              vise_vfs::is_early_addon_path("mods/stream/x/addon/a.zdr") &&
+              vise_vfs::is_early_addon_path("ADDON/prop_test.zdr") &&
+              !vise_vfs::is_early_addon_path("C:\\addon\\mods\\stream\\fpv_models\\am_shop_fixings.ztyp") &&
+              !vise_vfs::is_early_addon_path("mods/stream/myaddon/a.zdr") &&
+              !vise_vfs::is_early_addon_path("mods/stream/addon_extra/a.zdr") &&
+              !vise_vfs::is_early_addon_path("mods/stream/addon/") &&
+              !vise_vfs::is_early_addon_path("addon.zdr") &&
+              !vise_vfs::is_early_addon_path("\\a.zdr") &&
+              !vise_vfs::is_early_addon_path(""),
+          "is_early_addon_path matches only an immediate addon parent directory");
+
     // Path parser & ignored file checks
     std::string stem;
     std::string ext;
@@ -663,8 +679,9 @@ void test_stream_router_scenarios() {
     check(sync1.addons_registered == 0u &&
               sync1.late_replacements == 1u &&
               sync1.skipped_loaded == 1u &&
-              sync1.failures == 0u,
-          "first sync_pending executed 1 late replacement, 1 SkippedLoaded, deferred not-ready addon");
+              sync1.failures == 0u &&
+              sync1.not_ready == 1u,
+          "first sync_pending executed 1 late replacement, 1 SkippedLoaded, deferred 1 not-ready addon");
 
     // Verify (c) Safe late replacement
     check(backend.replace_calls.size() == 1u &&
@@ -695,7 +712,8 @@ void test_stream_router_scenarios() {
     check(sync2.addons_registered == 1u &&
               sync2.late_replacements == 0u &&
               sync2.skipped_loaded == 0u &&
-              sync2.failures == 0u,
+              sync2.failures == 0u &&
+              sync2.not_ready == 0u,
           "(b) second sync_pending registered brand-new add-on when FindSlotFromHashKey missed");
     check(backend.registered_handles.back() == 102u,
           "add-on registration invoked original RegisterStreamingFile with rawIdx=102");
@@ -726,6 +744,127 @@ void test_stream_router_scenarios() {
               sc.active_bound() == 4u,
           "StreamStateCounts reflects final states of all 5 entries");
     check(events.size() >= 8u, "StreamLogFn received lifecycle events");
+}
+
+void test_early_addon_registration_and_not_ready_retry() {
+    vise_vfs::StreamIndex index;
+    MockStreamBackend backend;
+    std::vector<vise_vfs::StreamEventKind> events;
+
+    std::size_t idx_addon_ready = 0u;
+    std::size_t idx_addon_delayed = 0u;
+    std::size_t idx_addon_stock_slot = 0u;
+    std::size_t idx_non_addon_new = 0u;
+    std::size_t idx_non_addon_replace = 0u;
+
+    check(index.add_entry("F:/mods/stream/fpv_models/Addon/fpv_whoop_c.zdr",
+                          "fpv_whoop_c", "zdr", 2048u, &idx_addon_ready),
+          "early_addon: add fpv_whoop_c.zdr under Addon/");
+    check(index.add_entry("F:/mods/stream/fpv_models/addon/fpv_types.ztyp",
+                          "fpv_types", "ztyp", 1024u, &idx_addon_delayed),
+          "early_addon: add fpv_types.ztyp under addon/");
+    check(index.add_entry("F:/mods/stream/fpv_models/addon/stock_collision.zdr",
+                          "stock_collision", "zdr", 1024u, &idx_addon_stock_slot),
+          "early_addon: add stock_collision.zdr under addon/");
+    check(index.add_entry("F:/mods/stream/fpv_models/non_addon_new.zdr",
+                          "non_addon_new", "zdr", 1024u, &idx_non_addon_new),
+          "early_addon: add non_addon_new.zdr outside addon/");
+    check(index.add_entry("F:/mods/stream/fpv_models/am_shop_fixings.ztyp",
+                          "am_shop_fixings", "ztyp", 512u, &idx_non_addon_replace),
+          "early_addon: add am_shop_fixings.ztyp outside addon/");
+
+    backend.raw_files["F:/mods/stream/fpv_models/Addon/fpv_whoop_c.zdr"]     = {201u, {7u,  0x7001u, 0xB001ULL, true}};
+    backend.raw_files["F:/mods/stream/fpv_models/addon/fpv_types.ztyp"]      = {202u, {12u, 0x7002u, 0xB002ULL, true}};
+    backend.raw_files["F:/mods/stream/fpv_models/addon/stock_collision.zdr"] = {203u, {7u,  0x7003u, 0xB003ULL, true}};
+    backend.raw_files["F:/mods/stream/fpv_models/non_addon_new.zdr"]         = {204u, {7u,  0x7004u, 0xB004ULL, true}};
+    backend.raw_files["F:/mods/stream/fpv_models/am_shop_fixings.ztyp"]      = {205u, {12u, 0x7005u, 0xB005ULL, true}};
+
+    // Module 12 for fpv_types.ztyp starts uninitialized (not ready); module 7 is ready.
+    backend.existing_slots[MockStreamBackend::slot_key(12u, 0x7002u)] = {
+        false, vise_vfs::kInvalidLocalSlot, vise_vfs::kInvalidStrIndex, false};
+    // stock_collision.zdr lives inside addon/, but matches an existing unloaded stock slot -> must be skipped by early_addons_only!
+    backend.existing_slots[MockStreamBackend::slot_key(7u, 0x7003u)] = {true, 19u, 910u, false};
+    // am_shop_fixings.ztyp is a stock type file mounted from an RPF archive.
+    constexpr uint32_t kRpfStockZtypHandle = (2u << 16u) | 15u;
+    constexpr uint32_t kRpfOtherHandle1    = (2u << 16u) | 16u;
+    constexpr uint32_t kRpfOtherHandle2    = (2u << 16u) | 17u;
+    backend.rpf_assets[kRpfStockZtypHandle] = {12u, 0x7005u, 0xB005ULL, true};
+    backend.rpf_assets[kRpfOtherHandle1]    = {7u,  0x9901u, 0xF901ULL, true};
+    backend.rpf_assets[kRpfOtherHandle2]    = {7u,  0x9902u, 0xF902ULL, true};
+
+    vise_vfs::StreamRouter router(&index, &backend, &mock_stream_log_collector, &events);
+    check(router.bind_pending() == 5u, "early_addon: pre-bound all 5 stream entries");
+
+    router.register_addons_at_next_mount();
+    check(router.early_addons_armed(), "early_addon: armed before first mount call");
+
+    // 1st mount call: registers ready addon (fpv_whoop_c.zdr, rawIdx=201) BEFORE stock archive entry,
+    // skips non-addon entries and stock-slot-colliding addon entry, sees fpv_types.ztyp not_ready=1, and re-arms!
+    uint32_t out_idx = vise_vfs::kInvalidStrIndex;
+    check(router.on_register_streaming_file(kRpfOtherHandle1, out_idx),
+          "early_addon: 1st mount call succeeded");
+    check(router.early_addons_armed(),
+          "early_addon: re-armed automatically because module 12 reported not_ready > 0");
+    check(backend.registered_handles.size() == 2u &&
+              backend.registered_handles[0] == 201u &&
+              backend.registered_handles[1] == kRpfOtherHandle1,
+          "early_addon: ready addon rawIdx=201 registered ahead of first RPF handle");
+    check(backend.replace_calls.empty(),
+          "early_addon: early_addons_only never mutates existing stock slots");
+
+    vise_vfs::StreamEntry e{};
+    check(index.get_entry(idx_addon_ready, e) &&
+              e.state == vise_vfs::StreamEntryState::RegisteredAddon,
+          "early_addon: fpv_whoop_c.zdr transitioned to RegisteredAddon");
+    check(index.get_entry(idx_addon_delayed, e) &&
+              e.state == vise_vfs::StreamEntryState::BoundToRaw,
+          "early_addon: not-ready fpv_types.ztyp stayed BoundToRaw for retry");
+    check(index.get_entry(idx_addon_stock_slot, e) &&
+              e.state == vise_vfs::StreamEntryState::BoundToRaw,
+          "early_addon: stock-colliding addon/ file left BoundToRaw for tick sync");
+    check(index.get_entry(idx_non_addon_new, e) &&
+              e.state == vise_vfs::StreamEntryState::BoundToRaw,
+          "early_addon: non-addon new asset left BoundToRaw for tick sync");
+
+    // 2nd mount call while module 12 is STILL not ready: does not re-register fpv_whoop_c.zdr, keeps armed
+    check(router.on_register_streaming_file(kRpfOtherHandle2, out_idx),
+          "early_addon: 2nd mount call succeeded while module 12 still not ready");
+    check(router.early_addons_armed(),
+          "early_addon: remains armed while module 12 is still not ready");
+    check(backend.registered_handles.size() == 3u &&
+              backend.registered_handles[2] == kRpfOtherHandle2,
+          "early_addon: already-registered addon was not registered twice");
+
+    // Module 12 becomes ready! Next mount call registers fpv_types.ztyp (rawIdx=202) AND intercepts stock am_shop_fixings.ztyp (rawIdx=205), then disarms!
+    backend.existing_slots.erase(MockStreamBackend::slot_key(12u, 0x7002u));
+    check(router.on_register_streaming_file(kRpfStockZtypHandle, out_idx),
+          "early_addon: 3rd mount call succeeded once module 12 initialized");
+    check(!router.early_addons_armed(),
+          "early_addon: disarmed cleanly once all early addon/ modules were ready");
+    check(backend.registered_handles.size() == 5u &&
+              backend.registered_handles[3] == 202u &&
+              backend.registered_handles[4] == 205u,
+          "early_addon: delayed addon rawIdx=202 registered before stock ztyp mount intercept rawIdx=205");
+    check(index.get_entry(idx_addon_delayed, e) &&
+              e.state == vise_vfs::StreamEntryState::RegisteredAddon,
+          "early_addon: fpv_types.ztyp transitioned to RegisteredAddon on retry");
+    check(index.get_entry(idx_non_addon_replace, e) &&
+              e.state == vise_vfs::StreamEntryState::InterceptedAtMount,
+          "early_addon: stock ztyp outside addon/ intercepted at mount normally");
+
+    // Later main-thread tick sync (early_addons_only=false) reconciles remaining non-addon & stock-colliding entries
+    const auto tick_sync = router.sync_pending(false);
+    check(tick_sync.addons_registered == 1u &&
+              tick_sync.late_replacements == 1u &&
+              tick_sync.not_ready == 0u &&
+              tick_sync.failures == 0u,
+          "early_addon: later full sync_pending registered non-addon new asset and late-replaced stock-colliding addon/ file");
+    check(index.get_entry(idx_addon_stock_slot, e) &&
+              e.state == vise_vfs::StreamEntryState::ReplacedLate,
+          "early_addon: stock_collision.zdr replaced safely on full tick sync");
+    check(index.get_entry(idx_non_addon_new, e) &&
+              e.state == vise_vfs::StreamEntryState::RegisteredAddon,
+          "early_addon: non_addon_new.zdr registered on full tick sync");
 }
 
 void test_layer1_excludes_stream_and_layer2_rsc8_safety() {
@@ -1911,6 +2050,7 @@ int main() {
     test_shutdown_runtime_leaks_on_drain_timeout();
     test_stream_index_scan_and_lookup();
     test_stream_router_scenarios();
+    test_early_addon_registration_and_not_ready_retry();
     test_layer1_excludes_stream_and_layer2_rsc8_safety();
     test_security_and_reliability_hardening();
     test_libcxx_atomic_and_edge_hardening();
@@ -1919,6 +2059,6 @@ int main() {
         std::fprintf(stderr, "vise_vfs_tests FAILED (%d failure(s))\n", g_failures);
         return 1;
     }
-    std::puts("vise_vfs_tests PASS");
+    std::printf("vise_vfs_tests PASS (%d checks)\n", g_passes);
     return 0;
 }

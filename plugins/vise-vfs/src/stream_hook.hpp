@@ -48,7 +48,12 @@ public:
     // assets without risking the 0x0258E3B2 int3 assertion.
     StreamSyncSummary sync_pending_on_main_thread(StreamIndex* index,
                                                   StreamLogFn log_fn = nullptr,
-                                                  void* log_user = nullptr) noexcept;
+                                                  void* log_user = nullptr,
+                                                  bool early_addons_only = false) noexcept;
+
+    // Registers `addon/` entries (is_early_addon_path) inside the next RegisterStreamingFile
+    // call on the game's mount thread; retried on later calls until their streaming module exists.
+    void register_addons_at_next_mount() noexcept;
 
     // Returns false if a detour call was still in flight after the bounded drain;
     // the caller must then keep alive whatever it passed to install().
