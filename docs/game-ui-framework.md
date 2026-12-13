@@ -101,7 +101,7 @@ partial bridge shows up in the detailed keys (`phone_apps`, `settings_rows`, ...
 | Radio station/tile (`radio.add_station`, `radio.set_tile`) | - | **Native** | 9 |
 | Text labels (`set_label`, `label`, `clear_label`) | **Luau** | - | - |
 | Minimap blips (`blip`, `remove_blip`) | **Luau** | - | 10 |
-| Map categories and POIs (`map.*`) | **Luau** | - | 10 |
+| Map categories, POIs and destination (`map.*`, `map.destination.*`) | **Luau** | - | 10 |
 | Free-text labels on blips and POIs (`text`) | - | **Native** (`text_keys`) | 10 |
 | Map blip styles (`map.style`, `map.remove_style`) | - | **Native** (`map_styles`) | 10 |
 | Overlay image (`image`) | **Luau**, if this build has `vise.ui.draw_image` | - | 8 |
@@ -397,6 +397,12 @@ GameUI.map.list_categories() -> { string }
 GameUI.map.list_pois() -> { { id, name, coords, category } }
 GameUI.map.open() -> boolean, err?
 GameUI.map.close() -> boolean, err?
+GameUI.map.destination.is_active() -> boolean
+GameUI.map.destination.get() -> MapCoords?
+GameUI.map.destination.set_coords(coords) -> boolean, err?
+GameUI.map.destination.set_blip(blip_id) -> boolean, err?
+GameUI.map.destination.set_poi(poi_id) -> boolean, err?
+GameUI.map.destination.clear() -> boolean, err?
 GameUI.map.style(name, opts?) -> style?, err?        -- native
 GameUI.map.remove_style(name) -> boolean, err?       -- native
 ```
@@ -463,8 +469,12 @@ Verified blip natives used or documented (build 1.0.2.1):
 | `HUD::SET_BLIP_SCALE` | `0x84D05DA82C78BBE9` | `i32,f32->b` | scale |
 | `MAP::_BLIP_SET_TEXT_BY_HASH` | `0xDDBB343E2839E45E` | `i32,u32->` | name/label |
 | `MAP::_BLIP_OVERRIDE_FLASHING` | `0x432C7F795B63E048` | `i32,b,b->b` | flashing (not used) |
-| `MAP::_PLAYER_ADD_ROUTE_TO_BLIP` | `0x0CC0B6F6B3F609C7` | `i32,i32->` | route (not used) |
+| `MAP::_PLAYER_ADD_ROUTE_TO_BLIP` | `0x0CC0B6F6B3F609C7` | `i32,i32->` | destination on blip (`kind = 0`) |
 | `MAP::_SET_VERTICAL_INDICATOR_ON_BLIP` | `0xB4FE99E6417FB9C0` | `i32,b->b` | short range (not used) |
+| `HUD::_SET_NEW_WAYPOINT_AT_COORD` | `0x43D5F41AED047FF0` | `f32,f32,f32,i32->` | coordinate destination (unpacked `f32`) |
+| `MAP::IS_WAYPOINT_ACTIVE` | `0x3954A11BDFD4E440` | `->b` | destination active check |
+| `MAP::_GET_WAYPOINT_COORDS` | `0x3C0878C4D64CF2F8` | `->v3` | destination coordinates |
+| `MAP::SET_WAYPOINT_OFF` | `0xFDF2CBC60573BE17` | `->` | clear destination |
 
 `opts.label` is a game text label, not free text: a `u32` hash or a label name
 hashed with `vise.joaat`, which shows nothing unless the title already has that
@@ -511,6 +521,26 @@ stored; a plain `GameUI.blip` stays the caller's to keep or remove.
 `GameUI.close_all()` discards temporary points and hides saved points until the
 next load. Saved points remain in `map.list_pois()` and count toward the limit.
 New points appear immediately. Use `map.clear()` to delete saved points.
+
+`map.destination` reads and drives the player's live map destination:
+`set_coords(coords)` places a coordinate destination via
+`HUD::_SET_NEW_WAYPOINT_AT_COORD` (the unpacked `f32` ABI; creates a separate
+coordinate waypoint blip), whereas `set_blip(blip_id)` and `set_poi(poi_id)`
+call `MAP::_PLAYER_ADD_ROUTE_TO_BLIP(0, blip_id)` to attach the destination
+directly to an existing blip or POI (matching a manual `SET DESTINATION` pick on
+a labelled POI: cyan destination ring, `REMOVE DESTINATION` hint, and the blip's
+own hover label with no extra waypoint blip). `set_blip` forwards any valid
+positive `i32` handle without calling the owner-scoped `MAP::DOES_BLIP_EXIST`;
+`set_poi` rejects POIs that are hidden, not yet placed, or whose blip is
+confirmed gone (persisted POIs loaded from storage need a `GameUI.update()` tick
+before `set_poi` can route to them). Because the underlying natives return void,
+`true` means the native call completed. `get()` checks `is_active()` first and
+returns `nil` when inactive so the title's inactive `{0, 0, 0}` does not look
+like a destination at the origin. `GameUI.close_all()` does not call
+`MAP::SET_WAYPOINT_OFF`, so an independent player destination is left alone;
+removing a mod's own blips still removes any blip that belonged to it, and a
+script that owns a coordinate route can clear it explicitly with
+`map.destination.clear()`.
 
 `map.open` and `map.close` return `false` with a reason. There is no verified
 way to open just the Map screen: the pause menu launches app `0x8646B488`, and

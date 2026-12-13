@@ -124,10 +124,16 @@ export type MapPoiOptions = {
     persist: boolean?,
 }
 
+export type MapCoords = {
+    x: number,
+    y: number,
+    z: number,
+}
+
 export type MapPoi = {
     id: number,
     name: string,
-    coords: { x: number, y: number, z: number },
+    coords: MapCoords,
     category: string,
 }
 
@@ -1638,6 +1644,114 @@ end
 function map.close(): (boolean, string?)
     return false,
         "no verified Map-only close; UIAPPS::_CLOSE_ALL_UIAPPS closes every UI app"
+end
+
+-- Live player destination (waypoint / route). Drives the game's single player
+-- destination slot. GameUI.close_all() does not call MAP::SET_WAYPOINT_OFF, so
+-- an independent player destination is left alone; removing this script's own
+-- blips still removes any blip that belonged to it.
+local destination = {}
+map.destination = destination
+
+-- Returns true while the player has an active destination on the map.
+function destination.is_active(): boolean
+    if not vise.native.available() then
+        return false
+    end
+    local ok, active = pcall(vise.native.call, "MAP::IS_WAYPOINT_ACTIVE", "->b")
+    return ok and active == true
+end
+
+-- Returns the active player destination's world coordinates, or nil when none
+-- is active (MAP::_GET_WAYPOINT_COORDS returns {0, 0, 0} when inactive).
+function destination.get(): MapCoords?
+    if not destination.is_active() then
+        return nil
+    end
+    local ok, x, y, z = pcall(vise.native.call, "MAP::_GET_WAYPOINT_COORDS", "->v3")
+    if not ok or not is_finite_number(x) or not is_finite_number(y) or not is_finite_number(z) then
+        return nil
+    end
+    return { x = x :: number, y = y :: number, z = z :: number }
+end
+
+-- Sets the player's destination to arbitrary world coordinates, creating the
+-- title's coordinate waypoint blip. Uses the 1.0.2.1 unpacked-f32 ABI.
+-- Returns true once the void native call completes.
+function destination.set_coords(coords: { [any]: any }): (boolean, string?)
+    local x, y, z = coordinates(coords)
+    if x == nil then
+        return false, "coords is not three finite numbers"
+    end
+    if not vise.native.available() then
+        return false, NOT_AVAILABLE
+    end
+    local ok, why = pcall(vise.native.call, "HUD::_SET_NEW_WAYPOINT_AT_COORD",
+        "f32,f32,f32,i32->", x, y, z, 0)
+    if not ok then
+        return false, tostring(why)
+    end
+    return true, nil
+end
+
+-- Forwards a blip handle to MAP::_PLAYER_ADD_ROUTE_TO_BLIP(0, blip_id) without
+-- calling owner-scoped MAP::DOES_BLIP_EXIST. Returns true once the void native
+-- call completes.
+function destination.set_blip(blip_id: number): (boolean, string?)
+    if not is_valid_id(blip_id) or blip_id < 1 or blip_id > 0x7FFFFFFF then
+        return false, "not a blip id"
+    end
+    if not vise.native.available() then
+        return false, NOT_AVAILABLE
+    end
+    local ok, why = pcall(vise.native.call, "MAP::_PLAYER_ADD_ROUTE_TO_BLIP",
+        "i32,i32->", 0, blip_id)
+    if not ok then
+        return false, tostring(why)
+    end
+    return true, nil
+end
+
+-- Attaches the player's destination directly to a POI registered with map.poi.
+-- Restored persisted POIs need a GameUI.update() tick before they have a live blip.
+function destination.set_poi(poi_id: number): (boolean, string?)
+    if not is_valid_id(poi_id) then
+        return false, "not a POI id"
+    end
+    local entry: MapEntry? = nil
+    for _, poi in ipairs(pois) do
+        if poi.id == poi_id then
+            entry = poi
+            break
+        end
+    end
+    if entry == nil then
+        return false, "no POI with that id"
+    end
+    if not vise.native.available() then
+        return false, NOT_AVAILABLE
+    end
+    if entry.hidden or entry.blip == nil then
+        return false, "POI has no active blip"
+    end
+    if blip_state(entry.blip) == "gone" then
+        forget_blip(entry.blip)
+        entry.blip = nil
+        return false, "POI has no active blip"
+    end
+    return destination.set_blip(entry.blip)
+end
+
+-- Clears the player's active destination and GPS route.
+function destination.clear(): (boolean, string?)
+    if not vise.native.available() then
+        return false, NOT_AVAILABLE
+    end
+    local ok, why = pcall(vise.native.call, "MAP::SET_WAYPOINT_OFF", "->")
+    if not ok then
+        return false, tostring(why)
+    end
+    return true, nil
 end
 
 local function sync_pois()

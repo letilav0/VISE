@@ -7404,6 +7404,17 @@ struct MapPointsTitle {
     uint32_t script = 1u;
     std::map<int32_t, uint32_t> live;
     int adds = 0;
+    bool waypoint_active = false;
+    float wx = 0.0f;
+    float wy = 0.0f;
+    float wz = 0.0f;
+    std::vector<int32_t> waypoint_arg_counts;
+    std::vector<int32_t> waypoint_flags_seen;
+    std::vector<int32_t> route_arg_counts;
+    std::vector<int32_t> route_kinds;
+    int32_t route_blip = 0;
+    std::vector<int32_t> route_blips;
+    int waypoint_clears = 0;
 };
 
 vise_status_t map_points_add(void* ud, vise::core::NativeCallContext& ctx) noexcept
@@ -7454,6 +7465,68 @@ vise_status_t map_points_true(void*, vise::core::NativeCallContext& ctx) noexcep
     return VISE_OK;
 }
 
+vise_status_t map_points_waypoint_active(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    const auto& title = *static_cast<MapPointsTitle*>(ud);
+    ctx.set_return_u64(title.waypoint_active ? 1u : 0u, 0u);
+    return VISE_OK;
+}
+
+vise_status_t map_points_waypoint_coords(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    const auto& title = *static_cast<MapPointsTitle*>(ud);
+    const auto bits = [](float value) {
+        return static_cast<uint64_t>(std::bit_cast<uint32_t>(value));
+    };
+    if (!title.waypoint_active) {
+        ctx.set_return_u64(0u, 0u);
+        ctx.set_return_u64(0u, 1u);
+        return VISE_OK;
+    }
+    ctx.set_return_u64(bits(title.wx) | (bits(title.wy) << 32u), 0u);
+    ctx.set_return_u64(bits(title.wz), 1u);
+    return VISE_OK;
+}
+
+vise_status_t map_points_set_waypoint(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& title = *static_cast<MapPointsTitle*>(ud);
+    title.waypoint_arg_counts.push_back(static_cast<int32_t>(ctx.arg_count));
+    title.waypoint_flags_seen.push_back(ctx.arg_i32(3));
+    title.waypoint_active = true;
+    title.wx = ctx.arg_f32(0);
+    title.wy = ctx.arg_f32(1);
+    title.wz = ctx.arg_f32(2);
+    title.route_blip = 0;
+    return VISE_OK;
+}
+
+vise_status_t map_points_route_to_blip(void* ud, vise::core::NativeCallContext& ctx) noexcept
+{
+    auto& title = *static_cast<MapPointsTitle*>(ud);
+    title.route_arg_counts.push_back(static_cast<int32_t>(ctx.arg_count));
+    title.route_kinds.push_back(ctx.arg_i32(0));
+    title.route_blip = ctx.arg_i32(1);
+    title.route_blips.push_back(title.route_blip);
+    title.waypoint_active = true;
+    title.wx = 7.0f;
+    title.wy = 8.0f;
+    title.wz = 9.0f;
+    return VISE_OK;
+}
+
+vise_status_t map_points_waypoint_off(void* ud, vise::core::NativeCallContext&) noexcept
+{
+    auto& title = *static_cast<MapPointsTitle*>(ud);
+    title.waypoint_active = false;
+    title.wx = 0.0f;
+    title.wy = 0.0f;
+    title.wz = 0.0f;
+    title.route_blip = 0;
+    ++title.waypoint_clears;
+    return VISE_OK;
+}
+
 bool game_ui_map_points_tests()
 {
     const auto lib = std::filesystem::path(luau_examples_dir).parent_path() / "lib";
@@ -7479,6 +7552,16 @@ bool game_ui_map_points_tests()
                                    "MAP::GET_BLIP_COORDS") == VISE_OK);
     CHECK(registry.register_native(0xB8122E322D15FD34ULL, map_points_true, &title,
                                    "MAP::_BLIP_OVERRIDE_COLOUR") == VISE_OK);
+    CHECK(registry.register_native(0x3954A11BDFD4E440ULL, map_points_waypoint_active, &title,
+                                   "MAP::IS_WAYPOINT_ACTIVE") == VISE_OK);
+    CHECK(registry.register_native(0x3C0878C4D64CF2F8ULL, map_points_waypoint_coords, &title,
+                                   "MAP::_GET_WAYPOINT_COORDS") == VISE_OK);
+    CHECK(registry.register_native(0x43D5F41AED047FF0ULL, map_points_set_waypoint, &title,
+                                   "HUD::_SET_NEW_WAYPOINT_AT_COORD") == VISE_OK);
+    CHECK(registry.register_native(0x0CC0B6F6B3F609C7ULL, map_points_route_to_blip, &title,
+                                   "MAP::_PLAYER_ADD_ROUTE_TO_BLIP") == VISE_OK);
+    CHECK(registry.register_native(0xFDF2CBC60573BE17ULL, map_points_waypoint_off, &title,
+                                   "MAP::SET_WAYPOINT_OFF") == VISE_OK);
 
     CHECK(dir.write("points.luau", R"(
         local GameUI = require("game_ui")
@@ -7600,6 +7683,99 @@ bool game_ui_map_points_tests()
     CHECK(host.logs.reload_failures == 0 && has_info(host.logs, "full map loaded"));
     CHECK(title.live.empty());
 
+    // GameUI.map.destination: inactive get() returns nil, set_coords passes 4 cells
+    // (unpacked f32 + flags 0, including {0, 0, 0}), set_blip forwards handles without
+    // DOES_BLIP_EXIST, set_poi rejects a dropped blip until sync_pois repairs it and then
+    // routes to the replacement handle, close_all does not clear an independent destination
+    // while hiding saved POIs, and clear() turns the destination off.
+    CHECK(dir.write("points.luau", R"(
+        local UI = require("game_ui")
+        local dest = UI.map.destination
+        local stage = 0
+        local poi_id: number? = nil
+        local repaired = false
+        vise.on_tick(function()
+            stage += 1
+            if stage == 1 then
+                assert(UI.map.clear())
+                assert(dest.is_active() == false and dest.get() == nil)
+
+                local ok, err = dest.set_coords({ x = 0/0, y = 1, z = 2 })
+                assert(not ok and err)
+                ok, err = dest.set_blip(0)
+                assert(not ok and err)
+                ok, err = dest.set_blip(-5)
+                assert(not ok and err)
+                ok, err = dest.set_poi(999)
+                assert(not ok and err)
+
+                assert(dest.set_coords({ x = 12.5, y = -34.25, z = 5.5 }))
+                assert(dest.is_active() == true)
+                local got = dest.get()
+                assert(got ~= nil and got.x == 12.5 and got.y == -34.25 and got.z == 5.5)
+
+                -- Origin {0, 0, 0} while active must not collapse to nil.
+                assert(dest.set_coords({ 0, 0, 0 }))
+                got = dest.get()
+                assert(got ~= nil and got.x == 0 and got.y == 0 and got.z == 0)
+
+                -- Forward an unowned handle without calling owner-scoped DOES_BLIP_EXIST.
+                assert(dest.set_blip(0x00000C01))
+
+                poi_id = assert(UI.map.poi("RouteTarget", { 7, 8, 9 }, "custom", { persist = false }))
+                assert(dest.set_poi(poi_id :: number))
+                got = dest.get()
+                assert(got ~= nil and got.x == 7 and got.y == 8 and got.z == 9)
+                vise.log("dest stage 1")
+                return
+            end
+            if stage == 2 then
+                -- Blip was dropped by the title before sync_pois ran: reject stale handle.
+                local ok, err = dest.set_poi(poi_id :: number)
+                assert(not ok and err == "POI has no active blip", tostring(err))
+                vise.log("dest stale rejected")
+                return
+            end
+            UI.update()
+            if not repaired then
+                local ok = dest.set_poi(poi_id :: number)
+                if ok then
+                    repaired = true
+                    local saved_id, warn = UI.map.poi("SavedTarget", { 7, 8, 9 }, "custom")
+                    assert(saved_id ~= nil and warn == nil, tostring(warn))
+                    -- Independent coordinate destination is left alone by close_all.
+                    assert(dest.set_coords({ x = 50, y = 60, z = 70 }))
+                    UI.close_all()
+                    assert(dest.is_active() == true)
+                    local ok2, err2 = dest.set_poi(saved_id :: number)
+                    assert(not ok2 and err2 == "POI has no active blip")
+                    assert(dest.clear())
+                    assert(dest.is_active() == false and dest.get() == nil)
+                    vise.log("destination ok")
+                end
+            end
+        end)
+    )"));
+    CHECK(ticks(2));
+    CHECK(host.logs.tick_failures == 0 && host.logs.reload_failures == 0);
+    CHECK(has_info(host.logs, "dest stage 1"));
+    const int32_t first_poi_blip = title.next_blip;
+    title.live.clear();
+    CHECK(ticks(1));
+    CHECK(host.logs.tick_failures == 0 && has_info(host.logs, "dest stale rejected"));
+    CHECK(ticks(35));
+    CHECK(host.logs.tick_failures == 0 && host.logs.reload_failures == 0);
+    CHECK(has_info(host.logs, "destination ok"));
+    const int32_t repaired_poi_blip = title.next_blip - 1;
+    CHECK(repaired_poi_blip != first_poi_blip);
+    CHECK(title.waypoint_arg_counts == std::vector<int32_t>({4, 4, 4}));
+    CHECK(title.waypoint_flags_seen == std::vector<int32_t>({0, 0, 0}));
+    CHECK(title.route_arg_counts == std::vector<int32_t>({2, 2, 2}));
+    CHECK(title.route_kinds == std::vector<int32_t>({0, 0, 0}));
+    CHECK(title.route_blips ==
+          std::vector<int32_t>({0x00000C01, first_poi_blip, repaired_poi_blip}));
+    CHECK(title.waypoint_clears == 1 && !title.waypoint_active && title.route_blip == 0);
+
     // A read-only store returns false without throwing. A point can still be
     // displayed, but the caller must know it was not saved.
     CHECK(dir.write(".data/points.json", "{broken"));
@@ -7620,6 +7796,32 @@ bool game_ui_map_points_tests()
     CHECK(title.live.empty());
     std::string original;
     CHECK(read_file_text(dir.path / ".data/points.json", original) && original == "{broken");
+
+    // Offline (no native registry): destination queries return false/nil and setters fail cleanly.
+    host.plugin.stop();
+    host.core.set_native_registry(nullptr);
+    CHECK(dir.write("points.luau", R"(
+        local UI = require("game_ui")
+        local dest = UI.map.destination
+        local ran = false
+        vise.on_tick(function()
+            if ran then return end
+            ran = true
+            assert(dest.is_active() == false and dest.get() == nil)
+            local ok, err = dest.set_coords({ x = 1, y = 2, z = 3 })
+            assert(not ok and err == "natives are not available here")
+            ok, err = dest.set_blip(123)
+            assert(not ok and err == "natives are not available here")
+            ok, err = dest.clear()
+            assert(not ok and err == "natives are not available here")
+            vise.log("destination offline ok")
+        end)
+    )"));
+    CHECK(host.start());
+    CHECK(host.watch(dir.path) == VISE_OK);
+    CHECK(ticks(2));
+    CHECK(host.logs.tick_failures == 0 && host.logs.reload_failures == 0);
+    CHECK(has_info(host.logs, "destination offline ok"));
     host.plugin.stop();
     return true;
 }
