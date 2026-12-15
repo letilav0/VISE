@@ -33,7 +33,17 @@ public:
         rect = 0,
         text = 1,
         image = 2,
+        // ViceHook overlay extensions (larp-support branch and Leonida Undead).
+        image_additive = 3, // rgba = tint; its low byte is the strength, 128 = as is
+        polygon = 4,        // points = x0, y0, x1, y1, ...
+        line = 5,           // points = x1, y1, x2, y2; w = width in 0..1 of the viewport height
+        mask_begin = 6,     // mask = mask_w x mask_h opacities stretched over the viewport
+        mask_end = 7,
     };
+
+    static constexpr int32_t max_font = 5;
+    static constexpr int max_polygon_points = 64;
+    static constexpr int max_mask_dim = 512;
 
     struct DrawCommand {
         CommandKind kind = CommandKind::rect;
@@ -45,12 +55,24 @@ public:
         uint32_t rgba = 0u;
         int32_t align = VISE_TEXT_ALIGN_LEFT;
         uint32_t texture_id = 0u;
+        int32_t font = 0;
+        uint16_t mask_w = 0u;
+        uint16_t mask_h = 0u;
         std::string text;
+        std::vector<float> points;
+        std::vector<uint8_t> mask;
+
+        bool operator==(const DrawCommand&) const = default;
     };
 
     struct Notification {
         std::string text;
         std::chrono::steady_clock::time_point expires_at{};
+    };
+
+    struct ActiveNotification {
+        std::string text;
+        std::chrono::milliseconds remaining{};
     };
 
     struct TextureRecord {
@@ -75,9 +97,15 @@ public:
 
     void add_rect(float x, float y, float w, float h, uint32_t rgba) noexcept;
     void add_text(std::string_view utf8, float x, float y, float size_fraction,
-                  uint32_t rgba, int32_t align) noexcept;
+                  uint32_t rgba, int32_t align, int32_t font = 0) noexcept;
     bool add_image(uint32_t texture_id, float x, float y, float w, float h,
                    uint32_t rgba) noexcept;
+    bool add_image_additive(uint32_t texture_id, float x, float y, float w, float h,
+                            uint32_t tint) noexcept;
+    void add_polygon(const float* xy, int count, uint32_t rgba) noexcept;
+    void add_line(float x1, float y1, float x2, float y2, float width, uint32_t rgba) noexcept;
+    void begin_mask(const uint8_t* alpha, int w, int h) noexcept;
+    void end_mask() noexcept;
 
     // Registers a texture path (if the file exists and is a regular file).
     // Returns 0 on failure, or a 1-based texture id on success.
@@ -86,6 +114,8 @@ public:
                               std::string_view utf8_path) noexcept;
     void unregister_module_textures(void* owner_module) noexcept;
     bool has_texture(uint32_t texture_id) const noexcept;
+    // Resolved UTF-8 path of a registered texture, or an empty string.
+    std::string texture_path(uint32_t texture_id) const;
 
     void push_notification(std::string_view utf8, int32_t duration_ms = 4500) noexcept;
 
@@ -95,8 +125,14 @@ public:
 
     Stats stats() const noexcept;
     std::vector<DrawCommand> snapshot_commands() const;
+    // The commands render() replays, each image command's text set to its
+    // texture's resolved UTF-8 path.
+    std::vector<DrawCommand> snapshot_resolved() const;
+    std::vector<ActiveNotification> active_notifications(
+        std::chrono::steady_clock::time_point now) const;
 
 private:
+    bool push(DrawCommand&& cmd) noexcept;
     static void unpack_rgba(uint32_t rgba, float& r, float& g, float& b, float& a) noexcept;
 
     mutable std::mutex mutex_;

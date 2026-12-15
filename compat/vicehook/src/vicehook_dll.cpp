@@ -9,6 +9,7 @@
 #include "compat_overlay.hpp"
 #include "vicehook_flow.hpp"
 #include "vicehook_pad.hpp"
+#include "vicehook_raster.hpp"
 
 #include <algorithm>
 #include <array>
@@ -97,6 +98,8 @@ struct ViceHookRuntime {
     std::vector<std::pair<std::string, uint32_t>> plugins;
     vise::compat::ViceHookFlow flow{};
     vise::compat::CompatOverlayState overlay{};
+    // ViceHook's own way of painting the overlay, used when the host can show a full-viewport picture.
+    vise::compat::ViceHookRaster raster{};
     std::filesystem::path self_dir;
     bool canonical_name = false;
 };
@@ -290,11 +293,95 @@ void VISE_CALL script_fiber_trampoline(void* user) noexcept
     }
 }
 
+bool has_layer_services(const vise_vh_compat_services_v1& services) noexcept
+{
+    constexpr uint32_t kLayerEnd =
+        static_cast<uint32_t>(offsetof(vise_vh_compat_services_v1, layer_draw) + sizeof(services.layer_draw));
+    return services.size >= kLayerEnd && services.layer_update && services.layer_draw;
+}
+
+int raster_sink(void* /*ctx*/, const uint8_t* rgba, uint32_t width, uint32_t height)
+{
+    auto& rt = runtime();
+    decltype(rt.services.layer_update) update = nullptr;
+    void* ctx = nullptr;
+    {
+        std::scoped_lock lock(rt.mutex);
+        if (!has_layer_services(rt.services))
+            return 0;
+        update = rt.services.layer_update;
+        ctx = rt.services.ctx;
+    }
+    return update(ctx, rgba, width, height, width * 4u);
+}
+
+// ViceHook's notifications: bottom left, newest at the bottom, each fading out at the end.
+void append_raster_toasts(const vise::compat::CompatOverlayState& overlay,
+                          std::vector<vise::compat::CompatOverlayState::DrawCommand>& out)
+{
+    using Command = vise::compat::CompatOverlayState::DrawCommand;
+    using Kind = vise::compat::CompatOverlayState::CommandKind;
+    constexpr float kFadeMs = 400.0f;
+    const auto toasts = overlay.active_notifications(std::chrono::steady_clock::now());
+    float y = 0.86f;
+    for (auto it = toasts.rbegin(); it != toasts.rend(); ++it, y -= 0.046f) {
+        const auto left = static_cast<float>(it->remaining.count());
+        const float fade = left < kFadeMs ? left / kFadeMs : 1.0f;
+        const auto faded = [fade](uint32_t rgba) {
+            return (rgba & 0xFFFFFF00u) | static_cast<uint32_t>(static_cast<float>(rgba & 0xFFu) * fade);
+        };
+        Command panel{};
+        panel.kind = Kind::rect;
+        panel.x = 0.015f;
+        panel.y = y;
+        panel.w = 0.30f;
+        panel.h = 0.040f;
+        panel.rgba = faded(0x0E1118E8u);
+        Command accent = panel;
+        accent.w = 0.004f;
+        accent.rgba = faded(0xFF3E9AFFu);
+        Command text{};
+        text.kind = Kind::text;
+        text.x = 0.026f;
+        text.y = y + 0.009f;
+        text.size_or_opacity = 0.019f;
+        text.rgba = faded(0xF2F2F7FFu);
+        text.text = it->text;
+        for (Command* cmd : {&panel, &accent, &text}) {
+            if (cmd->rgba & 0xFFu)
+                out.push_back(std::move(*cmd));
+        }
+    }
+}
+
+void submit_raster_frame(ViceHookRuntime& rt) noexcept
+{
+    bool layer = false;
+    {
+        std::scoped_lock lock(rt.mutex);
+        layer = rt.host && has_layer_services(rt.services);
+    }
+    if (!layer) {
+        if (rt.raster.running())
+            rt.raster.stop();
+        return;
+    }
+    if (!rt.raster.running() && !rt.raster.start(&raster_sink, nullptr))
+        return; // no Direct2D: the bridge keeps drawing through the host's draw API
+    try {
+        auto frame = rt.overlay.snapshot_resolved();
+        append_raster_toasts(rt.overlay, frame);
+        rt.raster.submit(std::move(frame));
+    } catch (...) {
+    }
+}
+
 void VISE_CALL bridge_tick(void* /*user*/, double /*dt_seconds*/) noexcept
 {
     auto& rt = runtime();
     const auto started = std::chrono::steady_clock::now();
     rt.overlay.commit_frame();
+    submit_raster_frame(rt);
     if (rt.input_block_flags.exchange(0u, std::memory_order_acq_rel) & VH_BLOCK_PAD_NAV)
         vise::compat::block_vicehook_pad_navigation(false);
     for (auto& key : rt.blocked_keys)
@@ -385,6 +472,27 @@ void VISE_CALL bridge_tick(void* /*user*/, double /*dt_seconds*/) noexcept
 void VISE_CALL bridge_hud(void* /*user*/, const vise_draw_api_v1* draw) noexcept
 {
     auto& rt = runtime();
+    if (rt.raster.running() && draw && draw->size >= sizeof(vise_draw_api_v1)) {
+        const float vw = draw->viewport_width;
+        const float vh = draw->viewport_height;
+        if (vw >= 1.0f && vh >= 1.0f) {
+            rt.raster.set_viewport(static_cast<uint32_t>(vw), static_cast<uint32_t>(vh));
+            decltype(rt.services.layer_draw) layer_draw = nullptr;
+            void* ctx = nullptr;
+            {
+                std::scoped_lock lock(rt.mutex);
+                if (has_layer_services(rt.services)) {
+                    layer_draw = rt.services.layer_draw;
+                    ctx = rt.services.ctx;
+                }
+            }
+            if (layer_draw && !rt.raster.refused()) {
+                if (rt.raster.showing())
+                    (void)layer_draw(ctx, 0.0f, 0.0f, vw, vh);
+                return;
+            }
+        }
+    }
     vise::compat::CompatOverlayState::DrawImageFn draw_image_cb = nullptr;
     void* draw_image_ctx = nullptr;
     {
@@ -736,6 +844,7 @@ VISE_PLUGIN_EXPORT vise_status_t VISE_CALL vise_compat_vicehook_init(
 VISE_PLUGIN_EXPORT void VISE_CALL vise_compat_vicehook_shutdown(const vise_host_api_v1* /*host*/)
 {
     auto& rt = runtime();
+    rt.raster.stop(); // before the lock: the raster thread takes it to hand over pictures
     std::scoped_lock lock(rt.mutex);
     if (rt.host)
         rt.flow.stop(*rt.host);
@@ -771,6 +880,7 @@ VISE_PLUGIN_EXPORT int VISE_CALL vise_compat_vicehook_configure(
     const vise_vh_compat_services_v1* services, vise_vh_compat_control_v1* control)
 {
     auto& rt = runtime();
+    rt.raster.stop(); // restarted on the next tick if the new services can show its pictures
     std::scoped_lock lock(rt.mutex);
     if (!services) {
         rt.services = {};
@@ -803,6 +913,10 @@ VISE_PLUGIN_EXPORT int VISE_CALL vise_compat_vicehook_configure(
                               sizeof(rt.services.draw_image));
     if (services->size < kDrawImageEnd)
         rt.services.draw_image = nullptr;
+    if (!has_layer_services(*services)) {
+        rt.services.layer_update = nullptr;
+        rt.services.layer_draw = nullptr;
+    }
     rt.services.layer = {};
     rt.services.log_path = {};
     rt.services.patterns = {};
@@ -1028,6 +1142,33 @@ VH_API void drawText(const char* utf8, float x, float y, float size, uint32_t rg
     runtime().overlay.add_text(utf8, x, y, size, rgba, static_cast<int32_t>(align));
 }
 
+VH_API void drawTextFont(const char* utf8, float x, float y, float size, uint32_t rgba, int align, int font)
+{
+    if (!utf8)
+        return;
+    runtime().overlay.add_text(utf8, x, y, size, rgba, static_cast<int32_t>(align), static_cast<int32_t>(font));
+}
+
+VH_API void drawPoly(const float* xy, int n, uint32_t rgba)
+{
+    runtime().overlay.add_polygon(xy, n, rgba);
+}
+
+VH_API void drawLine(float x1, float y1, float x2, float y2, float width, uint32_t rgba)
+{
+    runtime().overlay.add_line(x1, y1, x2, y2, width, rgba);
+}
+
+VH_API void beginMask(const uint8_t* alpha, int w, int h)
+{
+    runtime().overlay.begin_mask(alpha, w, h);
+}
+
+VH_API void endMask()
+{
+    runtime().overlay.end_mask();
+}
+
 VH_API int createTexture(const char* utf8Path)
 {
     if (!utf8Path || utf8Path[0] == '\0')
@@ -1083,6 +1224,43 @@ VH_API void drawImage(int texture, float x, float y, float w, float h, float opa
     const uint32_t alpha = static_cast<uint32_t>(std::lround(clamped * 255.0f)) & 0xFFu;
     const uint32_t rgba = 0xFFFFFF00u | alpha;
     (void)runtime().overlay.add_image(static_cast<uint32_t>(texture), x, y, w, h, rgba);
+}
+
+VH_API void drawImageAdd(int texture, float x, float y, float w, float h, uint32_t tint)
+{
+    if (texture <= 0)
+        return;
+    (void)runtime().overlay.add_image_additive(static_cast<uint32_t>(texture), x, y, w, h, tint);
+}
+
+VH_API void preloadTextures(const int* ids, int n)
+{
+    if (!ids || n <= 0)
+        return;
+    auto& rt = runtime();
+    try {
+        std::vector<std::string> paths;
+        for (int i = 0; i < n; ++i) {
+            if (ids[i] > 0) {
+                auto path = rt.overlay.texture_path(static_cast<uint32_t>(ids[i]));
+                if (!path.empty())
+                    paths.push_back(std::move(path));
+            }
+        }
+        rt.raster.preload(std::move(paths));
+    } catch (...) {
+    }
+}
+
+VH_API void releaseTexture(int texture)
+{
+    if (texture <= 0)
+        return;
+    auto& rt = runtime();
+    try {
+        rt.raster.release(rt.overlay.texture_path(static_cast<uint32_t>(texture)));
+    } catch (...) {
+    }
 }
 
 VH_API void showNotification(const char* utf8)

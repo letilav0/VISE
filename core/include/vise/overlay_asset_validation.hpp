@@ -22,6 +22,9 @@ inline constexpr uint64_t kMaxOverlayImagePixels = 16ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxLiveCanvasDim = 1024u;
 inline constexpr uint64_t kMaxLiveCanvasPixels = 1024ull * 1024ull;
 inline constexpr std::size_t kMaxLiveCanvases = 16u;
+// The ViceHook bridge's full-viewport picture (one per overlay, not counted in kMaxLiveCanvases).
+inline constexpr uint32_t kMaxCompatLayerDim = 8192u;
+inline constexpr uint64_t kMaxCompatLayerPixels = 40ull * 1024ull * 1024ull;
 inline constexpr float kMinFontSizePx = 6.0f;
 inline constexpr float kMaxFontSizePx = 128.0f;
 
@@ -184,21 +187,28 @@ inline bool validate_font_file_size(uint64_t file_size) noexcept
 // passing the mapped upload buffer to WIC CopyPixels. Sets `out_copy_buffer_bytes`
 // to the exact mapped buffer size (`total_size`) so CopyPixels never receives a
 // byte count exceeding the allocated upload resource.
+inline bool validate_compat_layer_dimensions(uint32_t width, uint32_t height) noexcept
+{
+    return width != 0u && height != 0u && width <= kMaxCompatLayerDim && height <= kMaxCompatLayerDim &&
+           static_cast<uint64_t>(width) * static_cast<uint64_t>(height) <= kMaxCompatLayerPixels;
+}
+
 inline bool validate_image_copy_footprint(uint32_t width,
                                           uint32_t height,
                                           uint32_t row_pitch,
                                           uint64_t row_size,
                                           uint64_t total_size,
                                           uint64_t offset,
-                                          uint32_t& out_copy_buffer_bytes) noexcept
+                                          uint32_t& out_copy_buffer_bytes,
+                                          uint32_t max_dim = kMaxOverlayImageDim,
+                                          uint64_t max_pixels = kMaxOverlayImagePixels) noexcept
 {
     out_copy_buffer_bytes = 0u;
-    if (width == 0u || height == 0u ||
-        width > kMaxOverlayImageDim || height > kMaxOverlayImageDim) {
+    if (width == 0u || height == 0u || width > max_dim || height > max_dim) {
         return false;
     }
     const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-    if (pixels > kMaxOverlayImagePixels)
+    if (pixels > max_pixels)
         return false;
 
     const uint64_t min_row_bytes = static_cast<uint64_t>(width) * 4u;

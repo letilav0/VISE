@@ -39,6 +39,7 @@ if(WIN32)
         vicehook/src/vicehook_dll.cpp
         vicehook/src/vicehook_flow.cpp
         vicehook/src/vicehook_pad.cpp
+        vicehook/src/vicehook_raster.cpp
         vicehook/vicehook.def
     )
     add_library(vise::compat_vicehook ALIAS vise_compat_vicehook)
@@ -66,6 +67,10 @@ if(WIN32)
         PRIVATE
             vise::compat_common
             user32
+            ole32
+            d2d1
+            dwrite
+            windowscodecs
     )
     target_compile_features(vise_compat_vicehook PRIVATE cxx_std_20)
     if(MSVC)

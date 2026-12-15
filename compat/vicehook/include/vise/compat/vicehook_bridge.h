@@ -61,6 +61,14 @@ typedef struct vise_vh_compat_services_v1 {
     int (VISE_CALL *draw_image)(void* ctx, vise_str_view_t utf8_path,
                                 float x, float y, float w, float h,
                                 float r, float g, float b, float a);
+    /* Optional full-viewport overlay picture. With both set, the bridge paints the
+     * ViceHook overlay itself, the way ViceHook does (Direct2D/DirectWrite on the CPU),
+     * and hands each new picture to layer_update (straight-alpha RGBA8, any thread;
+     * the host copies it). layer_draw draws the last picture, in pixels, on the HUD
+     * render thread. Both return nonzero on success. */
+    int (VISE_CALL *layer_update)(void* ctx, const uint8_t* rgba,
+                                  uint32_t width, uint32_t height, uint32_t stride_bytes);
+    int (VISE_CALL *layer_draw)(void* ctx, float x, float y, float w, float h);
 } vise_vh_compat_services_v1;
 
 typedef void (VISE_CALL *vise_vh_on_load_fn)(void);

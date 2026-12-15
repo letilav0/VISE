@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **ViceHook overlay parity (`compat/vicehook/`, `compat/common/`, `core/`):** the ViceHook bridge paints its overlay the way ViceHook does (Direct2D/DirectWrite on the CPU, on a worker thread) and the DX12 overlay shows the picture as one full-viewport texture, so ViceHook plugins keep their fonts, text metrics, image scaling and bottom-left notifications. Adds the `drawTextFont`, `drawPoly`, `drawLine`, `beginMask`, `endMask` (ViceHook `larp-support`) and `drawImageAdd`, `preloadTextures`, `releaseTexture` (Leonida Undead) exports (**62 exports**), and the appended `layer_update` / `layer_draw` services in `vise_vh_compat_services_v1`. Hosts without them keep the `vise_draw_api_v1` path. Covered by `vise.compat.stress.vicehook_overlay_layer`.
+
 ---
 
 ## [0.6.0] - 2026-12-15

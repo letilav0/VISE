@@ -102,6 +102,26 @@ VH_API int createTexture(const char* utf8Path);
 VH_API void drawImage(int texture, float x, float y, float w, float h, float opacity);
 VH_API void showNotification(const char* utf8);
 
+/* Overlay extensions (ViceHook larp-support branch and Leonida Undead's ViceHook).
+ * drawTextFont fonts: 0 Segoe UI semibold (drawText's), 1 Impact, 2 Bahnschrift bold
+ * condensed, 3 Bahnschrift semibold semi-condensed, 4 Bahnschrift light, 5 Georgia. */
+VH_API void drawTextFont(const char* utf8, float x, float y, float size, uint32_t rgba, int align, int font);
+/* Filled polygon, n (3..64) points as x, y pairs in 0..1 of the window. */
+VH_API void drawPoly(const float* xy, int n, uint32_t rgba);
+/* Line in 0..1 of the window; width in 0..1 of the window's height. */
+VH_API void drawLine(float x1, float y1, float x2, float y2, float width, uint32_t rgba);
+/* What is drawn up to endMask shows only through the w x h (at most 512 x 512)
+ * opacity grid (rows from the top, 0 hidden, 255 shown) stretched over the window. */
+VH_API void beginMask(const uint8_t* alpha, int w, int h);
+VH_API void endMask(void);
+/* Adds the picture's light to what is under it (black adds nothing), its colour
+ * multiplied by tint's rgb; tint's low byte is the strength, 128 = as is. */
+VH_API void drawImageAdd(int texture, float x, float y, float w, float h, uint32_t tint);
+/* Decodes textures ahead of time, so the first frame that draws them doesn't wait. */
+VH_API void preloadTextures(const int* ids, int n);
+/* Frees a texture's decoded pixels; it is decoded again if drawn later. */
+VH_API void releaseTexture(int texture);
+
 /* World spawning and weapon helpers */
 VH_API BOOL spawnObject(uint64_t modelKey, Vector3 pos, Object* out);
 VH_API BOOL spawnVehicle(uint64_t modelKey, Vector3 pos, float heading, Vehicle* out);

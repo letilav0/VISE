@@ -5630,6 +5630,22 @@ private:
                 const auto path = utf8_to_path(std::string_view(utf8_path.data, utf8_path.len));
                 return active_overlay->draw_image_file(path, x, y, w, h, r, g, b, a) ? 1 : 0;
             };
+            // The bridge paints ViceHook's overlay on the CPU, the way ViceHook does, and the
+            // DX12 overlay shows the picture as one full-viewport texture.
+            vicehook_options.layer_update = [](void*, const uint8_t* rgba, uint32_t width,
+                                               uint32_t height, uint32_t stride) -> int {
+                std::lock_guard<std::mutex> ov_lock(g_active_overlay_mutex);
+                return g_active_dx12_overlay &&
+                       g_active_dx12_overlay->set_compat_layer(rgba, width, height, stride) ? 1 : 0;
+            };
+            vicehook_options.layer_draw = [](void*, float x, float y, float w, float h) -> int {
+                vise::core::Dx12ImGuiOverlay* active_overlay = nullptr;
+                {
+                    std::lock_guard<std::mutex> ov_lock(g_active_overlay_mutex);
+                    active_overlay = g_active_dx12_overlay;
+                }
+                return active_overlay && active_overlay->draw_compat_layer(x, y, w, h) ? 1 : 0;
+            };
 #endif
             vise::compat::ViceHookHostAttachment vicehook_compat(core);
             using vise::offline::detail::inspect_vicehook_binary;

@@ -223,9 +223,10 @@ int test_vicehook_091()
         "pluginsReload", "getPluginCount", "getPluginInfo", "getHookBuild", "getHookKey", "setHookKey",
         "requestPluginReload", "setPerfLog", "gameInView", "vise_compat_vicehook_init",
         "vise_compat_vicehook_shutdown", "vise_compat_vicehook_set_native_exists",
-        "vise_compat_vicehook_get_stats", "vise_compat_vicehook_configure",
+        "vise_compat_vicehook_get_stats", "vise_compat_vicehook_configure", "drawTextFont", "drawPoly",
+        "drawLine", "beginMask", "endMask", "drawImageAdd", "preloadTextures", "releaseTexture",
     };
-    static_assert(std::size(exports) == 54);
+    static_assert(std::size(exports) == 62);
     for (const char* name : exports)
         CHECK(GetProcAddress(dll, name) != nullptr);
 

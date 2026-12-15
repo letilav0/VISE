@@ -1755,23 +1755,11 @@ uint32_t Dx12ImGuiOverlay::create_canvas(uint32_t width, uint32_t height)
     if (!validate_live_canvas_dimensions(width, height))
         return 0u;
     std::lock_guard<std::mutex> lock(canvas_mutex_);
-    if (canvases_.size() >= kMaxLiveCanvases)
+    const auto live = std::count_if(canvases_.begin(), canvases_.end(),
+                                    [](const LiveCanvas& c) { return !c.compat_layer; });
+    if (static_cast<std::size_t>(live) >= kMaxLiveCanvases)
         return 0u;
-    uint32_t id = 0u;
-    for (;;) {
-        id = next_canvas_id_++;
-        if (id == 0u)
-            continue;
-        bool in_use = false;
-        for (const LiveCanvas& existing : canvases_) {
-            if (existing.id == id) {
-                in_use = true;
-                break;
-            }
-        }
-        if (!in_use)
-            break;
-    }
+    const uint32_t id = next_canvas_id_locked();
     LiveCanvas canvas{};
     canvas.id = id;
     canvas.width = width;
@@ -1780,6 +1768,78 @@ uint32_t Dx12ImGuiOverlay::create_canvas(uint32_t width, uint32_t height)
     canvas.dirty = true;
     canvases_.push_back(std::move(canvas));
     return id;
+}
+
+uint32_t Dx12ImGuiOverlay::next_canvas_id_locked() noexcept
+{
+    for (;;) {
+        const uint32_t id = next_canvas_id_++;
+        if (id == 0u)
+            continue;
+        const bool in_use = std::any_of(canvases_.begin(), canvases_.end(),
+                                        [id](const LiveCanvas& c) { return c.id == id; });
+        if (!in_use)
+            return id;
+    }
+}
+
+bool Dx12ImGuiOverlay::set_compat_layer(const uint8_t* rgba, uint32_t width, uint32_t height,
+                                        uint32_t stride_bytes)
+{
+    if (rgba == nullptr || !validate_compat_layer_dimensions(width, height))
+        return false;
+    const std::size_t tight_row = static_cast<std::size_t>(width) * 4u;
+    const std::size_t stride = stride_bytes == 0u ? tight_row : static_cast<std::size_t>(stride_bytes);
+    if (stride < tight_row)
+        return false;
+    std::lock_guard<std::mutex> producer(compat_layer_mutex_);
+    try {
+        // Copied outside the canvas lock, which the render thread takes every frame.
+        compat_layer_spare_.resize(tight_row * height);
+    } catch (...) {
+        return false;
+    }
+    if (stride == tight_row) {
+        std::memcpy(compat_layer_spare_.data(), rgba, tight_row * height);
+    } else {
+        for (uint32_t row = 0u; row < height; ++row) {
+            std::memcpy(compat_layer_spare_.data() + static_cast<std::size_t>(row) * tight_row,
+                        rgba + static_cast<std::size_t>(row) * stride, tight_row);
+        }
+    }
+    std::lock_guard<std::mutex> lock(canvas_mutex_);
+    const uint32_t current = compat_layer_id_.load(std::memory_order_acquire);
+    auto it = std::find_if(canvases_.begin(), canvases_.end(),
+                           [current](const LiveCanvas& c) { return current != 0u && c.id == current; });
+    if (it != canvases_.end() && it->width == width && it->height == height) {
+        it->staging.swap(compat_layer_spare_);
+        it->dirty = true;
+        return true;
+    }
+    try {
+        canvases_.reserve(canvases_.size() + 1u);
+        retired_canvases_.reserve(retired_canvases_.size() + 1u);
+    } catch (...) {
+        return false;
+    }
+    if (it != canvases_.end())
+        retire_canvas_locked(it);
+    LiveCanvas canvas{};
+    canvas.id = next_canvas_id_locked();
+    canvas.width = width;
+    canvas.height = height;
+    canvas.compat_layer = true;
+    canvas.staging.swap(compat_layer_spare_);
+    canvas.dirty = true;
+    canvases_.push_back(std::move(canvas));
+    compat_layer_id_.store(canvases_.back().id, std::memory_order_release);
+    return true;
+}
+
+bool Dx12ImGuiOverlay::draw_compat_layer(float x, float y, float w, float h)
+{
+    const uint32_t id = compat_layer_id_.load(std::memory_order_acquire);
+    return id != 0u && draw_canvas(id, x, y, w, h, 1.0f, 1.0f, 1.0f, 1.0f);
 }
 
 bool Dx12ImGuiOverlay::update_canvas(uint32_t canvas_id, const uint8_t* rgba,
@@ -1791,6 +1851,8 @@ bool Dx12ImGuiOverlay::update_canvas(uint32_t canvas_id, const uint8_t* rgba,
     for (LiveCanvas& canvas : canvases_) {
         if (canvas.id != canvas_id)
             continue;
+        if (canvas.compat_layer)
+            return false;
         uint32_t eff_stride = 0u;
         if (!validate_live_canvas_update(canvas.width, canvas.height, byte_len,
                                          stride_bytes, eff_stride)) {
@@ -1867,7 +1929,9 @@ bool Dx12ImGuiOverlay::ensure_canvas_gpu_locked(LiveCanvas& canvas) noexcept
     if (num_rows < canvas.height ||
         !validate_image_copy_footprint(canvas.width, canvas.height,
                                        footprint.Footprint.RowPitch, row_size,
-                                       total_size, footprint.Offset, copy_bytes)) {
+                                       total_size, footprint.Offset, copy_bytes,
+                                       canvas.compat_layer ? kMaxCompatLayerDim : kMaxOverlayImageDim,
+                                       canvas.compat_layer ? kMaxCompatLayerPixels : kMaxOverlayImagePixels)) {
         canvas.gpu_failed = true;
         return false;
     }
@@ -1993,22 +2057,28 @@ void Dx12ImGuiOverlay::destroy_canvas(uint32_t canvas_id)
         return;
     std::lock_guard<std::mutex> lock(canvas_mutex_);
     for (auto it = canvases_.begin(); it != canvases_.end(); ++it) {
-        if (it->id != canvas_id)
+        if (it->id != canvas_id || it->compat_layer)
             continue;
-        if (it->gpu_ready) {
+        if (it->gpu_ready)
             retired_canvases_.reserve(retired_canvases_.size() + 1u);
-            RetiredCanvas retired{};
-            retired.texture = std::move(it->texture);
-            retired.upload_buffers = std::move(it->upload_buffers);
-            retired.upload_mapped = it->upload_mapped;
-            retired.srv_cpu = it->srv_cpu;
-            retired.srv_gpu = it->srv_gpu;
-            retired.retire_fence = next_fence_value_.load(std::memory_order_acquire) + 1u;
-            retired_canvases_.push_back(std::move(retired));
-        }
-        canvases_.erase(it);
+        retire_canvas_locked(it);
         return;
     }
+}
+
+void Dx12ImGuiOverlay::retire_canvas_locked(std::vector<LiveCanvas>::iterator it)
+{
+    if (it->gpu_ready) {
+        RetiredCanvas retired{};
+        retired.texture = std::move(it->texture);
+        retired.upload_buffers = std::move(it->upload_buffers);
+        retired.upload_mapped = it->upload_mapped;
+        retired.srv_cpu = it->srv_cpu;
+        retired.srv_gpu = it->srv_gpu;
+        retired.retire_fence = next_fence_value_.load(std::memory_order_acquire) + 1u;
+        retired_canvases_.push_back(std::move(retired));
+    }
+    canvases_.erase(it);
 }
 
 void Dx12ImGuiOverlay::flush_live_canvases(uint32_t frame_slot) noexcept

@@ -43,7 +43,7 @@ Both bridges are implemented from scratch in MIT-licensed C++20. The ViceHook br
 
 ### 1. ViceHook (`ViceHook.dll` + `ViceHook.lib`)
 
-The Windows x64 DLL exports all 48 names declared in the ViceHook 0.9.1 SDK, the `scriptRegisterAdditionalThread` compatibility alias, and five VISE host binding functions. The 31 exports from the VISE 0.6.0 bridge retain their signatures and ordinals. `getHookVersion` reports `0x000901`. ViceHook tags 0.6.0 and 0.6.1 each declared 26 functions. The 0.9.0 SDK declared 37 and includes interfaces first documented as 0.7.0. [ViceHook 0.9.1 SDK](https://github.com/0x000NULL/vicehook/blob/v0.9.1/sdk/inc/main.h) ? [ViceHook 0.9.1 release](https://github.com/0x000NULL/vicehook/releases/tag/v0.9.1)
+The Windows x64 DLL exports all 48 names declared in the ViceHook 0.9.1 SDK, the `scriptRegisterAdditionalThread` compatibility alias, eight overlay extensions used by ViceHook forks (see [Overlay rendering](#overlay-rendering)), and five VISE host binding functions. The 31 exports from the VISE 0.6.0 bridge retain their signatures and ordinals. `getHookVersion` reports `0x000901`. ViceHook tags 0.6.0 and 0.6.1 each declared 26 functions. The 0.9.0 SDK declared 37 and includes interfaces first documented as 0.7.0. [ViceHook 0.9.1 SDK](https://github.com/0x000NULL/vicehook/blob/v0.9.1/sdk/inc/main.h) ? [ViceHook 0.9.1 release](https://github.com/0x000NULL/vicehook/releases/tag/v0.9.1)
 
 | Exports | First documented release | Behavior in VISE |
 | :--- | :--- | :--- |
@@ -62,7 +62,15 @@ The Windows x64 DLL exports all 48 names declared in the ViceHook 0.9.1 SDK, the
 | `holdGameSaves`, `dropHeldSaves`, `autosaveRunning` | 0.9.1 | When the 1.0.2.1 script dispatch and save natives bind, holds story operations 0 and 1 and free-roam autosaves. The hold expires automatically. Released requests retry for up to 10 seconds. Manual pause saves and plugin native calls use their usual paths. |
 | `getGameBuildName`, `gameStoryKnown`, `getHookBuild` | 0.9.1 | Reports the recognized 1.0.2.1 build and the VISE bridge build identifier. Text getters return the full byte length and NUL-terminate the part that fits. |
 | `getHookKey`, `setHookKey`, `requestPluginReload`, `setPerfLog`, `gameInView` | 0.9.1 | Reads and persists reserved console and reload keys in `ViceHook.ini`, requests reload, logs bridge tick timings and checks foreground process ownership. The reserved keys toggle VISE Console and request a VISE-managed reload. |
+| `drawTextFont`, `drawPoly`, `drawLine`, `beginMask`, `endMask` | ViceHook `larp-support` branch | Text in one of six Windows fonts, filled polygons, lines and an opacity grid over what follows. See [Overlay rendering](#overlay-rendering). |
+| `drawImageAdd`, `preloadTextures`, `releaseTexture` | Leonida Undead's ViceHook | Additive tinted images (low byte of the tint is the strength, 128 = as is), ahead-of-time texture decoding and freeing. |
 | `vise_compat_vicehook_init`, `vise_compat_vicehook_shutdown`, `vise_compat_vicehook_set_native_exists`, `vise_compat_vicehook_get_stats`, `vise_compat_vicehook_configure` | VISE host ABI | Binds VISE services and exposes diagnostics and loader controls. |
+
+#### Overlay rendering
+
+ViceHook paints its overlay on the CPU with Direct2D and DirectWrite (software target, 96 dpi, grayscale text antialiasing) and shows the picture over the game. When the DX12 overlay is up, VISE's bridge does the same: after each script tick a worker thread paints the frame's draw list that way (`compat/vicehook/src/vicehook_raster.cpp`) and hands the picture to the core, which shows it as one full-viewport texture (`layer_update` and `layer_draw` in `vise_vh_compat_services_v1`). Plugins keep ViceHook's look: its fonts (`drawText` is Segoe UI semibold; `drawTextFont` adds Impact, three Bahnschrift styles and Georgia), text sizes, bilinear image scaling, additive light and notifications, which ViceHook stacks at the bottom left. The picture is repainted only when the draw list or the viewport size changes.
+
+Without those services (older hosts, offline tests), or if the core refuses a picture (larger than 8192 pixels on a side), the bridge draws through `vise_draw_api_v1` as before: `drawTextFont` falls back to the default font, `drawImageAdd` to a tinted image, `drawLine` to a line, and polygons and masks are skipped.
 
 An optional `ViceHookOnLoad` export in a ViceHook plugin runs once per VISE-managed load, outside the Windows loader lock. The VISE loader worker runs it on initial loads and reloads. Native calls are refused inside the callback. Use a registered script fiber for game natives.
 

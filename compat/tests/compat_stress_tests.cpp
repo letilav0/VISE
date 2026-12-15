@@ -25,6 +25,7 @@
 
 #ifdef _WIN32
 int test_vicehook_091();
+int test_vicehook_overlay_layer();
 #endif
 
 namespace {
@@ -1126,6 +1127,10 @@ int main(int argc, char** argv)
     }
     if (scenario == "all" || scenario == "vicehook_091") {
         if (int rc = test_vicehook_091(); rc != 0)
+            return rc;
+    }
+    if (scenario == "all" || scenario == "vicehook_overlay_layer") {
+        if (int rc = test_vicehook_overlay_layer(); rc != 0)
             return rc;
     }
 #endif

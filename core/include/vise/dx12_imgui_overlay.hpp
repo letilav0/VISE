@@ -260,6 +260,10 @@ public:
     bool draw_canvas(uint32_t canvas_id, float x, float y, float w, float h,
                      float r, float g, float b, float a);
     void destroy_canvas(uint32_t canvas_id);
+    // The ViceHook bridge's full-viewport picture: set_compat_layer copies a straight-alpha
+    // RGBA8 picture (any thread), draw_compat_layer draws the last one (render thread).
+    bool set_compat_layer(const uint8_t* rgba, uint32_t width, uint32_t height, uint32_t stride_bytes);
+    bool draw_compat_layer(float x, float y, float w, float h);
     void get_viewport_size(float* out_w, float* out_h) const noexcept;
     void push_clip_rect(float x, float y, float w, float h) noexcept;
     void pop_clip_rect() noexcept;
@@ -384,6 +388,7 @@ private:
         bool gpu_ready = false;
         bool resource_is_psr = false;
         bool gpu_failed = false;
+        bool compat_layer = false;
     };
     struct RetiredCanvas {
         Microsoft::WRL::ComPtr<ID3D12Resource> texture;
@@ -394,6 +399,8 @@ private:
         UINT64 retire_fence = 0u;
     };
     bool ensure_canvas_gpu_locked(LiveCanvas& canvas) noexcept;
+    uint32_t next_canvas_id_locked() noexcept;
+    void retire_canvas_locked(std::vector<LiveCanvas>::iterator it);
     void flush_live_canvases(uint32_t frame_slot) noexcept;
     void release_canvas_gpu_resources() noexcept;
 
@@ -486,6 +493,9 @@ private:
     uint32_t next_canvas_id_ = 1u;
     std::vector<LiveCanvas> canvases_{};
     std::vector<RetiredCanvas> retired_canvases_{};
+    std::mutex compat_layer_mutex_{};       // one picture handed over at a time
+    std::vector<uint8_t> compat_layer_spare_{};
+    std::atomic<uint32_t> compat_layer_id_{0u};
 
     std::atomic<bool> installed_{false};
     std::atomic<bool> renderer_ready_{false};
