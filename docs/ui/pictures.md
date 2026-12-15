@@ -4,9 +4,25 @@
 
 ## Pictures
 
-`picture_load(path, name?)` decodes a PNG/JPEG/BMP/GIF inside the scripts folder, inserts a texture
-dictionary into the title's TxdStore and returns a 64-bit key that `notice_show`/`hud_show` accept as
-`picture_key`. `picture_release(key)` removes only an entry the bridge inserted.
+`picture_load(path, name?)` decodes a PNG/JPEG/BMP/GIF from the `scripts/` tree or a package's
+`assets/` directory, inserts a texture dictionary into the title's TxdStore and returns a 64-bit key
+that `notice_show`/`hud_show` accept as `picture_key`. `picture_release(key)` removes only an entry
+the bridge inserted.
+
+Accepted paths are a path relative to `scripts/`, an absolute path inside `scripts/`, or a package
+asset. In package scripts, `"@/assets/icon.png"` resolves to `<runner>/packages/<id>/assets/icon.png`
+(`$VISE_ROOT_DIR/packages/<id>/assets/icon.png` on Linux), and the Luau plugin passes that absolute
+path to the bridge. Core accepts only `<packages root>/<id>/assets/<file>`: the target must be a
+regular file, stay inside the packages root after canonicalization, and not escape through a symlink.
+For a `@/assets/...` path, a default picture name is the package id plus the path below `assets/`
+minus its extension: `@/assets/icon.png` -> `<id>/icon`, `@/assets/ui/icon.png` -> `<id>/ui/icon`.
+A PNG drops its extension; another supported format keeps its lower-case extension
+(`@/assets/icon.jpg` -> `<id>/icon.jpg`), so same-stem formats and subdirectories stay distinct.
+Any other path inside a package uses the same rule on the file name (`<id>/icon`, or
+`<id>/icon.jpg`). A generated name over the dictionary's 255-byte limit is replaced with
+`<id>/<16-hex FNV-1a 64 hash of the full default name>`; deep paths keep working. An explicit `name` is passed through unchanged as the dictionary key; an empty string
+counts as no name and falls back to the bridge's stem-based name (without the package prefix), so pass
+a real name when two packages share a stem.
 
 **Implemented and byte-checked** (still not seen in a game run):
 

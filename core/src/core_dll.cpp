@@ -13,6 +13,7 @@
 #include <vise/interaction_text.hpp>
 #include <vise/outfit_collections.hpp>
 #include <vise/model_outfits.hpp>
+#include <vise/mod_package.hpp>
 #include <vise/outfit_items.hpp>
 #include <vise/vehicle_create.hpp>
 #include <vise/inline_hook.hpp>
@@ -4716,9 +4717,12 @@ private:
             uint32_t game_ui_hud_missing = 0u;
             const std::string game_ui_scripts_dir =
                 path_to_utf8(root_path / utf8_to_path(config.scripts_dir));
+            const std::string game_ui_packages_dir = path_to_utf8(
+                vise::mod_package::packages_root_for_scripts(root_path, config.scripts_dir));
             const bool game_ui_ready = vise::core::init_game_ui(
                 g_game_ui, matched_base, match->identity.image_size, matched_profile->build,
-                game_ui_scripts_dir, &native_registry, &has_valid_title_thread_tls,
+                game_ui_scripts_dir, game_ui_packages_dir, &native_registry,
+                &has_valid_title_thread_tls,
                 &has_valid_title_script, &log_game_ui_message, nullptr, game_ui_hud_verified,
                 game_ui_hud_missing);
 
@@ -5697,7 +5701,46 @@ private:
                     "plugins directory unavailable: '" + path_to_utf8(plugins_dir) + "'");
             }
 
-            const auto report = manager.load_directory(plugins_dir);
+            const std::filesystem::path packages_dir =
+                vise::mod_package::packages_root_for_scripts(root_path, config.scripts_dir);
+            const auto package_scan = vise::mod_package::scan_packages(packages_dir);
+            if (!package_scan.root_error.empty())
+                log(VISE_LOG_WARN, package_scan.root_error);
+            for (const auto& link : package_scan.skipped_links) {
+                log(VISE_LOG_WARN,
+                    "package path skipped (symbolic link or reparse point): '" +
+                        path_to_utf8(link) + "'");
+            }
+            for (const auto& invalid : package_scan.invalid) {
+                log(VISE_LOG_WARN, "package '" + invalid.id + "' skipped: " + invalid.error);
+            }
+            if (!package_scan.active.empty() || !package_scan.disabled.empty() ||
+                !package_scan.invalid.empty()) {
+                log(VISE_LOG_INFO,
+                    "package scan: active=" + std::to_string(package_scan.active.size()) +
+                        ", disabled=" + std::to_string(package_scan.disabled.size()) +
+                        ", invalid=" + std::to_string(package_scan.invalid.size()));
+            }
+
+            // A package is the explicit record for its native files, so it
+            // wins over a flat plugins/<name> copy of the same filename.
+            std::vector<vise::offline::PluginManager::ExcludedPlugin> package_exclusions;
+            for (const auto& declared :
+                 vise::mod_package::declared_package_plugins(package_scan)) {
+                const auto exists = std::find_if(
+                    package_exclusions.begin(), package_exclusions.end(),
+                    [&declared](const vise::offline::PluginManager::ExcludedPlugin& item) {
+                        return vise::mod_package::same_plugin_filename(item.filename,
+                                                                       declared.filename);
+                    });
+                if (exists == package_exclusions.end()) {
+                    package_exclusions.push_back(
+                        {declared.filename,
+                         "package '" + declared.package_id + "' provides this plugin"});
+                }
+            }
+
+            const auto report = manager.load_directory(plugins_dir, package_exclusions);
             for (const auto& plugin_name : manager.loaded_names()) {
                 log(VISE_LOG_INFO, "loaded plugin '" + plugin_name + "'");
             }
@@ -5709,10 +5752,35 @@ private:
             for (const auto& failure : report.failures) {
                 log(VISE_LOG_ERROR, failure.message);
             }
+            for (const auto& excluded : report.excluded) {
+                log(VISE_LOG_INFO,
+                    "flat plugin '" + excluded.filename + "' not loaded: " + excluded.reason);
+            }
             log(VISE_LOG_INFO,
                 "plugin directory load complete: loaded=" + std::to_string(report.loaded) +
                     ", failed=" + std::to_string(report.failures.size()) +
                     ", plain=" + std::to_string(report.plain.size()));
+
+            const auto package_report = manager.load_package_plugins(package_scan, root_path);
+            for (const auto& plugin_name : package_report.plain) {
+                log(VISE_LOG_INFO,
+                    "loaded plain package plugin '" + plugin_name +
+                        "' (no vise_plugin_init, so VISE keeps it loaded but does not call it)");
+            }
+            for (const auto& rejected : package_report.rejected) {
+                log(VISE_LOG_WARN, rejected.message);
+            }
+            for (const auto& failure : package_report.failures) {
+                log(VISE_LOG_ERROR, failure.message);
+            }
+            if (!package_scan.active.empty()) {
+                log(VISE_LOG_INFO,
+                    "package plugin load complete: loaded=" +
+                        std::to_string(package_report.loaded) + ", failed=" +
+                        std::to_string(package_report.failures.size()) + ", plain=" +
+                        std::to_string(package_report.plain.size()) + ", packages=" +
+                        std::to_string(package_scan.active.size()));
+            }
 
             const auto luau_set_gameui_bridge =
                 manager.find_loaded_symbol<vise_luau_set_gameui_bridge_fn>(
@@ -5763,7 +5831,14 @@ private:
                         "vise_luau_watch_directory", "vise-luau.asi");
                 if (watch_dir != nullptr) {
                     std::error_code scripts_ec;
-                    if (std::filesystem::is_directory(scripts_dir, scripts_ec) && !scripts_ec) {
+                    std::error_code packages_ec;
+                    const bool scripts_ready =
+                        std::filesystem::is_directory(scripts_dir, scripts_ec) && !scripts_ec;
+                    // A package-only install may omit the flat scripts folder when
+                    // its sibling package root exists.
+                    const bool packages_ready =
+                        std::filesystem::is_directory(packages_dir, packages_ec) && !packages_ec;
+                    if (scripts_ready || packages_ready) {
                         const std::string utf8_scripts_dir = path_to_utf8(scripts_dir);
                         const vise_status_t watch_status = watch_dir(vise::view(utf8_scripts_dir));
                         if (watch_status == VISE_OK) {
@@ -5822,9 +5897,13 @@ private:
                         (void)core.dispatch_ui();
                     }
                 });
-                // The asset root serves every caller of the UI draw bridge: vise-luau.asi
-                // and native plugins that take it from vise_core_get_ui_bridge.
-                overlay.set_asset_root(scripts_dir);
+                // The asset roots serve every caller of the UI draw bridge: vise-luau.asi
+                // and native plugins that take it from vise_core_get_ui_bridge. The flat
+                // scripts folder stays first; package assets resolve under packages/.
+                overlay.set_asset_roots(
+                    {scripts_dir,
+                     vise::mod_package::packages_root_for_scripts(root_path,
+                                                                  config.scripts_dir)});
                 if (luau_set_ui_bridge != nullptr && luau_dispatch_ui != nullptr) {
                     const auto imgui_bridge = vise::core::make_imgui_ui_draw_bridge();
                     luau_ui_bridge.size = sizeof(vise_luau_ui_bridge_v1);
