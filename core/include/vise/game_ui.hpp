@@ -704,6 +704,18 @@ typedef struct vise_gameui_api_v1 {
      * NOT_FOUND: sprite is not held, or (sprite 0) stock has no swap.
      * OUT_OF_MEMORY: 32 swaps are in use. */
     vise_status_t (VISE_CALL* map_sprite_swap)(void* ctx, uint32_t stock, uint32_t sprite);
+
+    /* Check size before use. text_set() serves UTF-8 text (1..255 bytes, no
+     * control characters) under a hash the caller chooses, or replaces the
+     * words it serves. The first set of a hash claims a slot for the session
+     * on the script thread (UNAVAILABLE elsewhere); later sets work on any
+     * thread and keep the words before intact until the set after, for title
+     * threads still reading them. At most 512 hashes per session
+     * (OUT_OF_MEMORY past that). INVALID_ARG: hash 0, a hash the title has a
+     * text under, or one of VISE's own. text_clear() stops serving a hash;
+     * a later text_set() serves it again in the same slot. */
+    vise_status_t (VISE_CALL* text_set)(void* ctx, uint32_t hash, const char* text);
+    vise_status_t (VISE_CALL* text_clear)(void* ctx, uint32_t hash);
 } vise_gameui_api_v1;
 
 #ifdef __cplusplus

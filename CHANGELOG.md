@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Set texts (`core/`, `vise_gameui_api_v1`):** `text_set` and `text_clear` serve text under a hash the caller chooses and let it change while shown, double-buffered for title threads still reading it, from a pool of 512 hashes. A mod that puts changing words on screen no longer needs its own hook of the text lookup (#292).
+
 ---
 
 ## [0.6.2] - 2026-12-16

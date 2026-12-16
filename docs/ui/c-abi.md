@@ -71,6 +71,9 @@ typedef struct vise_gameui_api_v1 {
     /* ... through picture_rgba */
 
     vise_status_t (*map_sprite_swap)(void* ctx, uint32_t stock, uint32_t sprite);
+
+    vise_status_t (*text_set)(void* ctx, uint32_t hash, const char* text);
+    vise_status_t (*text_clear)(void* ctx, uint32_t hash);
 } vise_gameui_api_v1;
 ```
 
@@ -118,6 +121,7 @@ script data in story saves. The phone label API adds `phone_label_watch`, `phone
 After `phone_call_state`, the table contains `map_style_add`, `map_style_remove`,
 `map_sprite_add`, `map_sprite_remove`, `map_row_add` and `map_row_remove`, in that order, and
 `map_sprite_swap` follows `picture_rgba` (see [Swapping a title sprite](map.md#swapping-a-title-sprite)).
+`text_set` and `text_clear` follow `map_sprite_swap`.
 Check that
 `size >= offsetof(field) + sizeof(field)` and the function pointer is non-null
 before calling any of them. The Luau plugin binds older tables and returns
@@ -133,6 +137,19 @@ already resolves and skips the slot if it does. When no slots remain,
 `text_key` returns `VISE_ERR_OUT_OF_MEMORY` for new text. If the title's check
 faults, text keys stay off until the game restarts and `text_key` returns
 `VISE_ERR_INTERNAL`.
+
+`text_set` serves text under a hash the caller chooses, for words that change
+while they are shown (a radio station's song, a timer). The first set of a hash
+asks the title whether it already resolves, so it runs on the game thread and
+answers `VISE_ERR_UNAVAILABLE` elsewhere; it then keeps one slot for the
+session. Later sets work on any thread: each slot has two buffers, so the
+words before stay intact until the set after for a title thread still reading
+them. `VISE_ERR_INVALID_ARG` answers hash `0`, a hash the title has a text
+under and VISE's own hashes, so no stock text is replaced. At most 512 hashes
+get a slot per session, then `text_set` returns `VISE_ERR_OUT_OF_MEMORY` for
+new hashes while claimed ones keep working. `text_clear` stops serving a hash
+(`VISE_ERR_NOT_FOUND` if it is not served); a later `text_set` serves it
+again from the same slot. A core restart stops serving every set text.
 
 `map_style_add` makes a blip style of the caller's on the game thread and returns its hash in
 `out_style`; pass the hash as a blip's style. `size` is `sizeof(vise_gameui_map_style_v1)`.

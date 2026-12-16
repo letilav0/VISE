@@ -172,6 +172,10 @@ constexpr std::size_t text_hook_max_entries = 256u;
 // cannot use up the bridge's words.
 constexpr uint32_t label_hash_first = 0x4C41424Cu + 1u;
 constexpr std::size_t label_max_entries = 1024u;
+// Mods' set texts: hashes the caller chooses, whose words can change. A hash
+// keeps its slot for the session; the table stays at most half full.
+constexpr std::size_t set_text_max = 512u;
+constexpr std::size_t set_text_table = 1024u;
 constexpr std::size_t page_body_max = 4096u;
 constexpr uint64_t text_any_table = 0xFFFFFFFEA5B67FD4ull;
 constexpr uint32_t text_fixed_settings_hash = 0x4D214AACu;
@@ -1333,6 +1337,7 @@ void text_exists_thunk(void* user)
 }
 
 enum class AcquireResult { ok, full, fault };
+enum class SetResult { ok, refused, full, fault, unavailable };
 
 class TextHook {
 public:
@@ -1424,6 +1429,79 @@ public:
         return AcquireResult::full;
     }
 
+    // A set text is served under the caller's hash. The first set of a hash
+    // claims a slot for the session, which needs the title's check and so
+    // may_claim; a later set swaps in the slot's other buffer, so a title
+    // thread still reading the words before keeps them until the set after.
+    // A hash the title or VISE already serves is refused.
+    SetResult set(
+        uint32_t hash,
+        std::string_view text,
+        bool (*title_has)(uint32_t),
+        bool may_claim) noexcept
+    {
+        if (hash == 0u || reserved(hash))
+            return SetResult::refused;
+        try {
+            std::lock_guard<std::mutex> guard(mutex_);
+            std::size_t index = set_text_index(hash);
+            for (std::size_t probes = 0; probes < set_text_table; ++probes) {
+                const uint32_t held = set_hashes_[index].load(std::memory_order_acquire);
+                if (held == hash) {
+                    SetSlot& slot = set_slots_[index];
+                    const std::size_t next = slot.active ^ 1u;
+                    write_text(slot.buffers[next], text);
+                    slot.active = next;
+                    slot.entry.text.store(slot.buffers[next].data(), std::memory_order_release);
+                    slot.served.store(true, std::memory_order_release);
+                    return SetResult::ok;
+                }
+                if (held == 0u)
+                    break;
+                index = (index + 1u) & (set_text_table - 1u);
+            }
+            if (!may_claim)
+                return SetResult::unavailable;
+            if (set_used_.load(std::memory_order_acquire) >= set_text_max)
+                return SetResult::full;
+            if (set_hashes_[index].load(std::memory_order_acquire) != 0u)
+                return SetResult::full;
+            TextExistsCall call{title_has, hash};
+            if (invoke_guarded(text_exists_thunk, &call).faulted)
+                return SetResult::fault;
+            if (call.exists)
+                return SetResult::refused;
+            SetSlot& slot = set_slots_[index];
+            slot.active = 0u;
+            write_text(slot.buffers[0], text);
+            slot.entry.vtable = g_text_entry_vtable;
+            slot.entry.text.store(slot.buffers[0].data(), std::memory_order_release);
+            slot.served.store(true, std::memory_order_release);
+            set_hashes_[index].store(hash, std::memory_order_release);
+            set_used_.fetch_add(1u, std::memory_order_acq_rel);
+            return SetResult::ok;
+        } catch (...) {
+        }
+        return SetResult::full;
+    }
+
+    // Stops serving a set text. Its slot and words stay for the session.
+    bool clear(uint32_t hash) noexcept
+    {
+        if (hash == 0u)
+            return false;
+        try {
+            std::lock_guard<std::mutex> guard(mutex_);
+            SetSlot* const slot = find_set(hash);
+            if (!slot || !slot->served.load(std::memory_order_acquire))
+                return false;
+            slot->served.store(false, std::memory_order_release);
+            return true;
+        } catch (...) {
+        }
+        return false;
+    }
+
     bool add_ref(uint32_t hash) noexcept
     {
         if (hash < label_hash_first || hash >= label_hash_first + label_max_entries)
@@ -1471,12 +1549,18 @@ public:
                 return nullptr;
             return &labels_[index].entry;
         }
-        if (hash < text_hash_first || hash >= text_hash_first + text_hook_max_entries)
+        if (hash >= text_hash_first && hash < text_hash_first + text_hook_max_entries) {
+            const std::size_t index = hash - text_hash_first;
+            if (hashes_[index].load(std::memory_order_acquire) != hash)
+                return nullptr;
+            return &slots_[index].entry;
+        }
+        if (hash == 0u || set_used_.load(std::memory_order_acquire) == 0u)
             return nullptr;
-        const std::size_t index = hash - text_hash_first;
-        if (hashes_[index].load(std::memory_order_acquire) != hash)
+        SetSlot* const slot = find_set(hash);
+        if (!slot || !slot->served.load(std::memory_order_acquire))
             return nullptr;
-        return &slots_[index].entry;
+        return &slot->entry;
     }
 
     bool add_fixed(uint32_t hash, std::string_view text) noexcept
@@ -1544,6 +1628,20 @@ public:
             fixed_slots_[i].buffers[0].fill('\0');
             fixed_slots_[i].buffers[1].fill('\0');
         }
+        for (std::size_t i = 0; i < set_text_table; ++i) {
+            auto& slot = set_slots_[i];
+            slot.served.store(false, std::memory_order_release);
+            if (!keep_labels) {
+                set_hashes_[i].store(0u, std::memory_order_release);
+                slot.entry.text.store(nullptr, std::memory_order_release);
+                slot.entry.vtable = nullptr;
+                slot.active = 0u;
+                slot.buffers[0].fill('\0');
+                slot.buffers[1].fill('\0');
+            }
+        }
+        if (!keep_labels)
+            set_used_.store(0u, std::memory_order_release);
         for (std::size_t i = 0; i < label_max_entries; ++i) {
             label_hashes_[i].store(0u, std::memory_order_release);
             auto& slot = labels_[i];
@@ -1580,8 +1678,50 @@ private:
     std::array<Slot, text_hook_max_entries> slots_{};
     std::array<std::atomic<uint32_t>, fixed_max> fixed_hashes_{};
     std::array<FixedSlot, fixed_max> fixed_slots_{};
+    struct SetSlot {
+        std::array<std::array<char, text_max + 1u>, 2> buffers{};
+        std::size_t active = 0u;
+        std::atomic<bool> served{false};
+        TextEntry entry{};
+    };
+
+    static bool reserved(uint32_t hash) noexcept
+    {
+        return hash == text_fixed_settings_hash ||
+               (hash >= text_hash_first && hash < text_hash_first + text_hook_max_entries) ||
+               (hash >= label_hash_first && hash < label_hash_first + label_max_entries);
+    }
+
+    static std::size_t set_text_index(uint32_t hash) noexcept
+    {
+        return static_cast<std::size_t>((hash * 0x9E3779B1u) >> 22u) & (set_text_table - 1u);
+    }
+
+    static void write_text(std::array<char, text_max + 1u>& buffer, std::string_view text) noexcept
+    {
+        std::memcpy(buffer.data(), text.data(), text.size());
+        buffer[text.size()] = '\0';
+    }
+
+    SetSlot* find_set(uint32_t hash) noexcept
+    {
+        std::size_t index = set_text_index(hash);
+        for (std::size_t probes = 0; probes < set_text_table; ++probes) {
+            const uint32_t held = set_hashes_[index].load(std::memory_order_acquire);
+            if (held == hash)
+                return &set_slots_[index];
+            if (held == 0u)
+                return nullptr;
+            index = (index + 1u) & (set_text_table - 1u);
+        }
+        return nullptr;
+    }
+
     std::array<std::atomic<uint32_t>, label_max_entries> label_hashes_{};
     std::array<LabelSlot, label_max_entries> labels_{};
+    std::array<std::atomic<uint32_t>, set_text_table> set_hashes_{};
+    std::array<SetSlot, set_text_table> set_slots_{};
+    std::atomic<std::size_t> set_used_{0u};
     std::mutex mutex_;
 };
 
@@ -10375,6 +10515,56 @@ vise_status_t text_key_release_impl(GameUiRuntime& runtime, uint32_t hash) noexc
     return TextHook::instance().release(hash) ? VISE_OK : VISE_ERR_NOT_FOUND;
 }
 
+vise_status_t text_set_impl(GameUiRuntime& runtime, uint32_t hash, const char* text) noexcept
+{
+    if (hash == 0u || !text)
+        return VISE_ERR_INVALID_ARG;
+    std::string words;
+    if (!read_text(text, words) || words.empty())
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.text_ready.load(std::memory_order_acquire))
+        return text_keys_unavailable(runtime);
+    const bool game_thread = runtime.thread_ready && runtime.thread_ready();
+    switch (TextHook::instance().set(hash, words, runtime.game.text_exists, game_thread)) {
+    case SetResult::ok:
+        return VISE_OK;
+    case SetResult::refused:
+        return VISE_ERR_INVALID_ARG;
+    case SetResult::unavailable:
+        return VISE_ERR_UNAVAILABLE;
+    case SetResult::fault:
+        runtime.text_ready.store(false, std::memory_order_release);
+        refresh_game_ui_status(runtime);
+        report(runtime,
+               "game ui: the text exists check faulted; text keys are off until the game restarts");
+        return VISE_ERR_INTERNAL;
+    case SetResult::full:
+        break;
+    }
+    return VISE_ERR_OUT_OF_MEMORY;
+}
+
+vise_status_t text_clear_impl(GameUiRuntime& runtime, uint32_t hash) noexcept
+{
+    if (hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+    if (!runtime.text_ready.load(std::memory_order_acquire))
+        return text_keys_unavailable(runtime);
+    return TextHook::instance().clear(hash) ? VISE_OK : VISE_ERR_NOT_FOUND;
+}
+
+vise_status_t VISE_CALL api_text_set(void* ctx, uint32_t hash, const char* text) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    return runtime ? text_set_impl(*runtime, hash, text) : VISE_ERR_INVALID_ARG;
+}
+
+vise_status_t VISE_CALL api_text_clear(void* ctx, uint32_t hash) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    return runtime ? text_clear_impl(*runtime, hash) : VISE_ERR_INVALID_ARG;
+}
+
 vise_status_t VISE_CALL api_text_key(
     void* ctx,
     const char* text,
@@ -16879,6 +17069,8 @@ const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
     api.phone_messages = &api_phone_messages;
     api.phone_grid_snapshot = &api_phone_grid_snapshot;
     api.map_sprite_swap = &api_map_sprite_swap;
+    api.text_set = &api_text_set;
+    api.text_clear = &api_text_clear;
     return &api;
 }
 

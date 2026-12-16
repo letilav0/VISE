@@ -2268,6 +2268,108 @@ bool test_text_key_lifecycle()
     return true;
 }
 
+bool fake_title_has_station(uint32_t hash)
+{
+    return hash == 0x12345678u;
+}
+
+const char* set_text_words(uint32_t hash)
+{
+    void* const entry = game_ui_text_lookup_entry(hash);
+    if (!entry)
+        return nullptr;
+    auto* const* const vtable = *static_cast<void* const* const*>(entry);
+    char record[0x30]{};
+    const auto get_text = reinterpret_cast<bool (*)(void*, int, void*)>(vtable[1]);
+    if (!get_text(entry, 0, record))
+        return nullptr;
+    return *reinterpret_cast<const char**>(record + 0x18u);
+}
+
+bool test_text_set_lifecycle()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    const auto* api = make_game_ui_api(runtime);
+    CHECK(api->size >= offsetof(vise_gameui_api_v1, text_clear) + sizeof api->text_clear);
+    CHECK(api->text_set != nullptr && api->text_clear != nullptr);
+
+    constexpr uint32_t station = 0x76690001u;
+    CHECK(api->text_set(api->ctx, station, "Night Drive") == VISE_ERR_NOT_SUPPORTED);
+
+    runtime.game.text_exists = &fake_title_has_station;
+    game_ui_set_text_ready(runtime, true);
+    CHECK(api->text_set(api->ctx, 0u, "Night Drive") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, nullptr) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, "") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, "bad\n") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, std::string(256u, 'x').c_str()) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x12345678u, "Title words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x4C415251u, "VISE words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x4C41424Du, "Label words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x4D214AACu, "Settings words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_clear(api->ctx, 0u) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_clear(api->ctx, station) == VISE_ERR_NOT_FOUND);
+
+    // Claiming a hash needs the script thread.
+    g_fake.thread_ok = false;
+    CHECK(api->text_set(api->ctx, station, "Night Drive") == VISE_ERR_UNAVAILABLE);
+    CHECK(!game_ui_text_is_ours(station));
+    g_fake.thread_ok = true;
+
+    CHECK(api->text_set(api->ctx, station, "Night Drive") == VISE_OK);
+    CHECK(game_ui_text_is_ours(station));
+    const char* const before = set_text_words(station);
+    CHECK(before && std::strcmp(before, "Night Drive") == 0);
+
+    // Later sets work off the script thread, and a reader keeps the words
+    // before until the set after.
+    g_fake.thread_ok = false;
+    CHECK(api->text_set(api->ctx, station, "Song one") == VISE_OK);
+    g_fake.thread_ok = true;
+    const char* const now = set_text_words(station);
+    CHECK(now && std::strcmp(now, "Song one") == 0);
+    CHECK(std::strcmp(before, "Night Drive") == 0);
+
+    CHECK(api->text_clear(api->ctx, station) == VISE_OK);
+    CHECK(!game_ui_text_is_ours(station));
+    CHECK(api->text_clear(api->ctx, station) == VISE_ERR_NOT_FOUND);
+    CHECK(std::strcmp(now, "Song one") == 0);
+    g_fake.thread_ok = false;
+    CHECK(api->text_set(api->ctx, station, "Song two") == VISE_OK);
+    g_fake.thread_ok = true;
+    const char* const again = set_text_words(station);
+    CHECK(again && std::strcmp(again, "Song two") == 0);
+
+    // 512 hashes per session; hashes already claimed keep working.
+    for (uint32_t i = 1u; i < 512u; ++i)
+        CHECK(api->text_set(api->ctx, station + i * 7u, "Song") == VISE_OK);
+    CHECK(api->text_set(api->ctx, 0x76700000u, "One too many") == VISE_ERR_OUT_OF_MEMORY);
+    CHECK(api->text_set(api->ctx, station, "Song three") == VISE_OK);
+    CHECK(api->text_set(api->ctx, station + 511u * 7u, "Last song") == VISE_OK);
+    const char* const last = set_text_words(station + 511u * 7u);
+    CHECK(last && std::strcmp(last, "Last song") == 0);
+
+    // A core restart stops serving set texts; the same hash can be set again.
+    uint32_t hud_verified = 0u;
+    uint32_t hud_missing = 0u;
+    CHECK(!init_game_ui(runtime, 0u, 0u, "unknown", {}, nullptr, &fake_thread_ready,
+                        &fake_script_ready, nullptr, nullptr, hud_verified, hud_missing));
+    configure_runtime(runtime, nullptr);
+    runtime.game.text_exists = &fake_title_has_station;
+    game_ui_set_text_ready(runtime, true);
+    CHECK(!game_ui_text_is_ours(station));
+    CHECK(std::strcmp(again, "Song two") == 0);
+    CHECK(api->text_set(api->ctx, station, "After restart") == VISE_OK);
+    const char* const restarted = set_text_words(station);
+    CHECK(restarted && std::strcmp(restarted, "After restart") == 0);
+
+    game_ui_text_reset();
+    CHECK(!game_ui_text_is_ours(station));
+    return true;
+}
+
 bool test_label_pool_full()
 {
     reset_fake();
@@ -7533,7 +7635,7 @@ int main()
 #endif
         !test_texture_set_hold() || !test_texture_set_limit_and_shutdown() ||
         !test_texture_sets_go_back_on_the_game_thread() ||
-        !test_text_hook() || !test_text_hook_bounds() || !test_text_key_lifecycle() ||
+        !test_text_hook() || !test_text_hook_bounds() || !test_text_key_lifecycle() || !test_text_set_lifecycle() ||
         !test_label_pool_full() || !test_bridge_pool_full() || !test_label_skips_title_text() ||
 #if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
         !test_text_key_title_fault() ||
