@@ -4894,10 +4894,14 @@ private:
                         reinterpret_cast<void*>(static_cast<uintptr_t>(
                             matched_base + 0x37580D0u)),
                         reinterpret_cast<void*>(&vise::core::game_ui_text_lookup),
-                        text_prologue, text_prologue.size(), &hook_error, &text_trampoline)) {
+                        text_prologue, text_prologue.size(), &hook_error, &text_trampoline,
+                        true)) {
                     vise::core::game_ui_text_hook_install(text_trampoline.load());
                     text_hook_ok = true;
-                    log(VISE_LOG_INFO, "game ui: text lookup hook installed");
+                    log(VISE_LOG_INFO, text_lookup_hook.followed()
+                                           ? "game ui: text lookup hook installed in front of "
+                                             "another module's hook"
+                                           : "game ui: text lookup hook installed");
                 } else {
                     log(VISE_LOG_WARN, "game ui: text lookup hook not installed: " + hook_error);
                 }

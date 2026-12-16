@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Text lookup hook after another module (`core/`):** when another module hooked the title's text lookup first with an absolute jump, VISE refused its own hook and the page, row and label text it serves stayed off. `InlineHook` can now follow such a jump (opt-in, used for the text lookup only): VISE hooks in front of it and calls the other module's detour as its original, and gives the jump back on unload only while it is still its own.
+
 ---
 
 ## [0.6.2] - 2026-12-16
