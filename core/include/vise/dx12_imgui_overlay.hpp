@@ -486,6 +486,7 @@ private:
     bool keep_font_srv_slot_ = false;
     bool imgui_in_frame_ = false;
     float ui_scale_ = 1.0f;
+    float font_ui_scale_ = 1.0f;
     int font_push_depth_ = 0;
     int clip_push_depth_ = 0;
 

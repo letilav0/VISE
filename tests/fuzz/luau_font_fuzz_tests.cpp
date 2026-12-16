@@ -672,6 +672,35 @@ std::vector<std::vector<uint8_t>> build_seed_corpus()
 
 void run_targeted_adversarial_vectors()
 {
+    // 0. Fonts are rasterised for the size they end up on screen: the overlay scales its
+    //    layout up onto a larger backbuffer, so the glyph density grows with that scale.
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(2.0f, 1.0f) == 2.0f, "1x");
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(2.0f, 2.0f) == 4.0f, "2x");
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(1.0f, 1.5f) == 1.5f, "1.5x");
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(2.0f, 3.0f) == vise::core::kMaxFontRasterizerDensity, "capped");
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(2.0f, 0.5f) == 2.0f, "never below the font's own");
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(2.0f, NAN) == 2.0f, "nan scale");
+    VISE_FUZZ_ASSERT("font_density", vise::core::scaled_font_density(NAN, 2.0f) == 2.0f, "nan density");
+    {
+        using vise::core::kDrawTextSizesPx;
+        using vise::core::nearest_draw_text_size;
+        const auto px = [](float size) { return kDrawTextSizesPx[nearest_draw_text_size(size)]; };
+        VISE_FUZZ_ASSERT("draw_text_size", px(16.0f) == 16.0f, "exact");
+        VISE_FUZZ_ASSERT("draw_text_size", px(12.0f) == 12.0f, "small");
+        VISE_FUZZ_ASSERT("draw_text_size", px(15.2f) == 15.0f, "nearest");
+        VISE_FUZZ_ASSERT("draw_text_size", px(2.0f) == kDrawTextSizesPx[0], "below the range");
+        VISE_FUZZ_ASSERT("draw_text_size", px(500.0f) == kDrawTextSizesPx[std::size(kDrawTextSizesPx) - 1u], "above the range");
+        VISE_FUZZ_ASSERT("draw_text_size", px(NAN) == 16.0f, "nan");
+        VISE_FUZZ_ASSERT("draw_text_size", px(-3.0f) == 16.0f, "negative");
+        for (float size = 4.0f; size < 200.0f; size += 0.25f) {
+            const float baked = px(size);
+            const float lo = kDrawTextSizesPx[0];
+            const float hi = kDrawTextSizesPx[std::size(kDrawTextSizesPx) - 1u];
+            const float clamped = std::clamp(size, lo, hi);
+            VISE_FUZZ_ASSERT("draw_text_size", std::fabs(baked / clamped - 1.0f) <= 0.125f, "within an eighth");
+        }
+    }
+
     // 1. DX12 CopyPixels footprint regression: 10x10 RGBA has RowPitch=256, row_size=40,
     //    total_size = 256*9 + 40 = 2344 (strictly less than RowPitch*height = 2560!).
     {

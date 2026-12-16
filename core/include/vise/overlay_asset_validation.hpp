@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <span>
 #include <string>
@@ -27,6 +28,11 @@ inline constexpr uint32_t kMaxCompatLayerDim = 8192u;
 inline constexpr uint64_t kMaxCompatLayerPixels = 40ull * 1024ull * 1024ull;
 inline constexpr float kMinFontSizePx = 6.0f;
 inline constexpr float kMaxFontSizePx = 128.0f;
+inline constexpr float kMaxFontRasterizerDensity = 4.0f;
+// Pixel sizes the default font is baked at for the plugin draw_text API, so text
+// is drawn from glyphs rasterised at (or within an eighth of) the size asked for.
+inline constexpr float kDrawTextSizesPx[] = {11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f,
+                                             18.0f, 20.0f, 24.0f, 28.0f, 32.0f, 40.0f};
 
 inline bool validate_live_canvas_dimensions(uint32_t width, uint32_t height) noexcept
 {
@@ -176,6 +182,34 @@ inline float normalize_font_size_px(float size_px) noexcept
     if (!std::isfinite(rounded) || rounded < kMinFontSizePx || rounded > kMaxFontSizePx)
         return 0.0f;
     return rounded;
+}
+
+// The overlay lays out in the window's client space and scales the draw data up
+// onto a larger backbuffer; rasterise glyphs for the size they end up on screen.
+inline float scaled_font_density(float density, float ui_scale) noexcept
+{
+    if (!std::isfinite(density) || density < 0.5f)
+        density = 1.0f;
+    if (!std::isfinite(ui_scale) || ui_scale < 1.0f)
+        ui_scale = 1.0f;
+    return std::min(density * ui_scale, std::max(density, kMaxFontRasterizerDensity));
+}
+
+inline std::size_t nearest_draw_text_size(float size_px) noexcept
+{
+    std::size_t best = 0u;
+    if (!std::isfinite(size_px) || size_px <= 0.0f)
+        size_px = 16.0f;
+    float best_ratio = std::numeric_limits<float>::max();
+    for (std::size_t i = 0u; i < std::size(kDrawTextSizesPx); ++i) {
+        const float baked = kDrawTextSizesPx[i];
+        const float ratio = baked > size_px ? baked / size_px : size_px / baked;
+        if (ratio < best_ratio) {
+            best_ratio = ratio;
+            best = i;
+        }
+    }
+    return best;
 }
 
 inline bool validate_font_file_size(uint64_t file_size) noexcept

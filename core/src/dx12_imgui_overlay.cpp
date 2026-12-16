@@ -5,6 +5,7 @@
 
 #if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
 #  include <imgui.h>
+#  include <imgui_internal.h>
 #  include <imgui_impl_dx12.h>
 #  include <imgui_impl_win32.h>
 
@@ -160,6 +161,10 @@ private:
 SRWLOCK g_overlay_hook_lock = SRWLOCK_INIT;
 CONDITION_VARIABLE g_overlay_detour_cv = CONDITION_VARIABLE_INIT;
 Dx12ImGuiOverlay* g_active_overlay = nullptr;
+#if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
+ImFont* g_draw_text_fonts[std::size(kDrawTextSizesPx)]{};
+float g_text_pixel_scale = 1.0f;
+#endif
 SwapChainPresentFn g_orig_present = nullptr;
 SwapChainPresent1Fn g_orig_present1 = nullptr;
 SwapChainResizeBuffersFn g_orig_resize_buffers = nullptr;
@@ -773,6 +778,32 @@ void VISE_CALL bridge_draw_rect_outline(void*, float x, float y, float w, float 
         g_active_overlay->draw_rect_outline(x, y, w, h, r, g, b, a, rounding, thickness);
 }
 
+ImFont* draw_text_font(ImFont* current, float font_size, const char* begin, const char* end)
+{
+    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+    if (current == nullptr || atlas == nullptr || atlas->Fonts.empty() || current != atlas->Fonts[0])
+        return current;
+    ImFont* baked = g_draw_text_fonts[nearest_draw_text_size(font_size)];
+    if (baked == nullptr || !baked->IsLoaded())
+        return current;
+    for (const char* at = begin; at < end;) {
+        unsigned int c = 0u;
+        const int used = ImTextCharFromUtf8(&c, at, end);
+        if (used <= 0)
+            break;
+        at += used;
+        if (c >= 0x20u && baked->FindGlyphNoFallback(static_cast<ImWchar>(c)) == nullptr)
+            return current;
+    }
+    return baked;
+}
+
+float snap_to_pixel(float v)
+{
+    const float s = g_text_pixel_scale;
+    return s > 0.0f ? std::round(v * s) / s : v;
+}
+
 void VISE_CALL public_draw_text(void*, float x, float y, vise_str_view_t text,
                                 float font_scale, float r, float g, float b, float a,
                                 int32_t align)
@@ -788,6 +819,7 @@ void VISE_CALL public_draw_text(void*, float x, float y, vise_str_view_t text,
     const float font_size = base_size * scale;
     const char* begin = text.data;
     const char* end = text.data + text.len;
+    font = draw_text_font(font, font_size, begin, end);
     float draw_x = x;
     if (font != nullptr && (align == VISE_TEXT_ALIGN_CENTER || align == VISE_TEXT_ALIGN_RIGHT)) {
         const ImVec2 sz = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, begin, end);
@@ -797,6 +829,10 @@ void VISE_CALL public_draw_text(void*, float x, float y, vise_str_view_t text,
             draw_x -= sz.x;
     }
     const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    if (font != ImGui::GetFont()) {
+        draw_x = snap_to_pixel(draw_x);
+        y = snap_to_pixel(y);
+    }
     dl->AddText(font, font_size, ImVec2(draw_x, y), color, begin, end);
 }
 
@@ -810,6 +846,7 @@ void VISE_CALL public_measure_text(void*, vise_str_view_t text, float font_scale
         const float base_size = (font != nullptr && font->FontSize > 0.0f) ? font->FontSize : 13.0f;
         const float scale = (font_scale > 0.0f) ? font_scale : 1.0f;
         const float font_size = base_size * scale;
+        font = draw_text_font(font, font_size, text.data, text.data + text.len);
         if (font != nullptr) {
             const ImVec2 sz =
                 font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.data, text.data + text.len);
@@ -2287,7 +2324,7 @@ void Dx12ImGuiOverlay::draw_rect_outline(float x, float y, float w, float h,
 #if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
 namespace {
 
-void add_crisp_default_font(ImGuiIO& io)
+void add_crisp_default_font(ImGuiIO& io, float ui_scale)
 {
     static constexpr ImWchar kDefaultRanges[] = {
         0x0020, 0x024F, // Basic Latin + Latin Supplement + Latin Extended-A/B
@@ -2295,6 +2332,13 @@ void add_crisp_default_font(ImGuiIO& io)
         0x2000, 0x206F, // General Punctuation
         0,
     };
+    static constexpr ImWchar kDrawTextRanges[] = {
+        0x0020, 0x017F, // Basic Latin + Latin Supplement + Latin Extended-A
+        0x2000, 0x206F, // General Punctuation
+        0,
+    };
+    for (ImFont*& baked : g_draw_text_fonts)
+        baked = nullptr;
     wchar_t win_dir[MAX_PATH]{};
     const UINT n = GetWindowsDirectoryW(win_dir, MAX_PATH);
     if (n > 0u && n < MAX_PATH) {
@@ -2313,9 +2357,17 @@ void add_crisp_default_font(ImGuiIO& io)
                         file.read(static_cast<char*>(owned), len);
                         if (file) {
                             ImFontConfig cfg{};
-                            cfg.RasterizerDensity = 2.0f;
+                            cfg.RasterizerDensity = scaled_font_density(2.0f, ui_scale);
                             if (io.Fonts->AddFontFromMemoryTTF(
                                     owned, static_cast<int>(len), 16.0f, &cfg, kDefaultRanges) != nullptr) {
+                                for (std::size_t i = 0u; i < std::size(kDrawTextSizesPx); ++i) {
+                                    ImFontConfig sized{};
+                                    sized.FontDataOwnedByAtlas = false;
+                                    sized.RasterizerDensity = scaled_font_density(1.0f, ui_scale);
+                                    g_draw_text_fonts[i] = io.Fonts->AddFontFromMemoryTTF(
+                                        owned, static_cast<int>(len), kDrawTextSizesPx[i], &sized,
+                                        kDrawTextRanges);
+                                }
                                 return;
                             }
                         } else {
@@ -2354,7 +2406,7 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
 
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
-    add_crisp_default_font(io);
+    add_crisp_default_font(io, font_ui_scale_);
 
     {
         std::lock_guard<std::mutex> lock(font_mutex_);
@@ -2392,7 +2444,7 @@ void Dx12ImGuiOverlay::rebuild_custom_fonts()
                 continue;
             }
             ImFontConfig font_config{};
-            font_config.RasterizerDensity = entry.rasterizer_density;
+            font_config.RasterizerDensity = scaled_font_density(entry.rasterizer_density, font_ui_scale_);
             ImFont* font =
                 io.Fonts->AddFontFromMemoryTTF(owned, font_bytes, entry.size_px, &font_config);
             if (font == nullptr) {
@@ -2767,7 +2819,7 @@ HRESULT Dx12ImGuiOverlay::initialize_renderer(IDXGISwapChain3* swap_chain,
         // answers WM_SETCURSOR and the runner's hidden pointer reappears.
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
         apply_vise_dark_theme();
-        add_crisp_default_font(io);
+        add_crisp_default_font(io, font_ui_scale_);
 
         if (!ImGui_ImplWin32_Init(sc_desc.OutputWindow)) {
             shutdown_renderer();
@@ -3178,6 +3230,12 @@ HRESULT Dx12ImGuiOverlay::render_imgui_frame() noexcept
             }
         }
         ui_scale_ = ui_scale;
+        g_text_pixel_scale = ui_scale;
+        if (std::fabs(ui_scale - font_ui_scale_) > 0.01f) {
+            std::lock_guard<std::mutex> lock(font_mutex_);
+            font_ui_scale_ = ui_scale;
+            fonts_dirty_ = true;
+        }
         if (io.DisplaySize.x > 0.0f && io.DisplaySize.y > 0.0f) {
             display_width_.store(io.DisplaySize.x, std::memory_order_relaxed);
             display_height_.store(io.DisplaySize.y, std::memory_order_relaxed);
