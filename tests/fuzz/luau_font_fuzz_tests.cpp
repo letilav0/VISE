@@ -692,6 +692,10 @@ void run_targeted_adversarial_vectors()
         VISE_FUZZ_ASSERT("draw_text_size", px(500.0f) == kDrawTextSizesPx[std::size(kDrawTextSizesPx) - 1u], "above the range");
         VISE_FUZZ_ASSERT("draw_text_size", px(NAN) == 16.0f, "nan");
         VISE_FUZZ_ASSERT("draw_text_size", px(-3.0f) == 16.0f, "negative");
+        VISE_FUZZ_ASSERT("text_weight", vise::core::text_weight_index(VISE_TEXT_WEIGHT_SEMIBOLD) == 1u, "semibold");
+        VISE_FUZZ_ASSERT("text_weight", vise::core::text_weight_index(VISE_TEXT_WEIGHT_BOLD) == 2u, "bold");
+        VISE_FUZZ_ASSERT("text_weight", vise::core::text_weight_index(3) == 0u, "unknown");
+        VISE_FUZZ_ASSERT("text_weight", vise::core::text_weight_index(-1) == 0u, "negative");
         for (float size = 4.0f; size < 200.0f; size += 0.25f) {
             const float baked = px(size);
             const float lo = kDrawTextSizesPx[0];

@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Set texts (`core/`, `vise_gameui_api_v1`):** `text_set` and `text_clear` serve text under a hash the caller chooses and let it change while shown, double-buffered for title threads still reading it, from a pool of 512 hashes. A mod that puts changing words on screen no longer needs its own hook of the text lookup (#292).
+- **Sized, weighted HUD text (`sdk/include/vise.h`, `core/`, ABI 1.8):** `vise_draw_api_v1` gains `draw_text_px` / `measure_text_px`, which draw the default typeface at an exact pixel size in regular, semibold or bold.
+
+### Fixed
+
+- **Blurry plugin HUD text (`core/`):** `draw_text` scaled one 16 px font to every size, so small text was a shrunk bitmap. The default font is now also rasterised at 11 to 40 px at the backbuffer's density, the nearest size is used, and text snaps to whole pixels.
 
 ---
 

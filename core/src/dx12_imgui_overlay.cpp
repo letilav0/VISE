@@ -162,7 +162,8 @@ SRWLOCK g_overlay_hook_lock = SRWLOCK_INIT;
 CONDITION_VARIABLE g_overlay_detour_cv = CONDITION_VARIABLE_INIT;
 Dx12ImGuiOverlay* g_active_overlay = nullptr;
 #if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
-ImFont* g_draw_text_fonts[std::size(kDrawTextSizesPx)]{};
+ImFont* g_draw_text_fonts[kTextWeightCount][std::size(kDrawTextSizesPx)]{};
+std::atomic<uint32_t> g_text_weights_wanted{1u};
 float g_text_pixel_scale = 1.0f;
 #endif
 SwapChainPresentFn g_orig_present = nullptr;
@@ -778,14 +779,17 @@ void VISE_CALL bridge_draw_rect_outline(void*, float x, float y, float w, float 
         g_active_overlay->draw_rect_outline(x, y, w, h, r, g, b, a, rounding, thickness);
 }
 
-ImFont* draw_text_font(ImFont* current, float font_size, const char* begin, const char* end)
+ImFont* default_font()
 {
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-    if (current == nullptr || atlas == nullptr || atlas->Fonts.empty() || current != atlas->Fonts[0])
-        return current;
-    ImFont* baked = g_draw_text_fonts[nearest_draw_text_size(font_size)];
+    return atlas != nullptr && !atlas->Fonts.empty() ? atlas->Fonts[0] : nullptr;
+}
+
+ImFont* baked_text_font(std::size_t weight, float font_size, const char* begin, const char* end)
+{
+    ImFont* baked = g_draw_text_fonts[weight][nearest_draw_text_size(font_size)];
     if (baked == nullptr || !baked->IsLoaded())
-        return current;
+        return nullptr;
     for (const char* at = begin; at < end;) {
         unsigned int c = 0u;
         const int used = ImTextCharFromUtf8(&c, at, end);
@@ -793,9 +797,30 @@ ImFont* draw_text_font(ImFont* current, float font_size, const char* begin, cons
             break;
         at += used;
         if (c >= 0x20u && baked->FindGlyphNoFallback(static_cast<ImWchar>(c)) == nullptr)
-            return current;
+            return nullptr;
     }
     return baked;
+}
+
+ImFont* draw_text_font(ImFont* current, float font_size, const char* begin, const char* end)
+{
+    if (current == nullptr || current != default_font())
+        return current;
+    ImFont* baked = baked_text_font(0u, font_size, begin, end);
+    return baked != nullptr ? baked : current;
+}
+
+ImFont* weighted_text_font(float size_px, int32_t weight, const char* begin, const char* end)
+{
+    const std::size_t index = text_weight_index(weight);
+    const uint32_t bit = 1u << index;
+    if ((g_text_weights_wanted.fetch_or(bit) & bit) == 0u && g_active_overlay != nullptr)
+        g_active_overlay->request_font_rebuild();
+    if (ImFont* font = baked_text_font(index, size_px, begin, end))
+        return font;
+    if (ImFont* font = baked_text_font(0u, size_px, begin, end))
+        return font;
+    return default_font();
 }
 
 float snap_to_pixel(float v)
@@ -850,6 +875,47 @@ void VISE_CALL public_measure_text(void*, vise_str_view_t text, float font_scale
         if (font != nullptr) {
             const ImVec2 sz =
                 font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, text.data, text.data + text.len);
+            w = sz.x;
+            h = sz.y;
+        }
+    }
+    if (out_width != nullptr)
+        *out_width = w;
+    if (out_height != nullptr)
+        *out_height = h;
+}
+
+void VISE_CALL public_draw_text_px(void*, float x, float y, vise_str_view_t text, float size_px,
+                                   int32_t weight, float r, float g, float b, float a, int32_t align)
+{
+    if (ImGui::GetCurrentContext() == nullptr || !text.data || text.len == 0u ||
+        !std::isfinite(size_px) || size_px <= 0.0f)
+        return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    const char* begin = text.data;
+    const char* end = text.data + text.len;
+    ImFont* font = weighted_text_font(size_px, weight, begin, end);
+    if (dl == nullptr || font == nullptr)
+        return;
+    float draw_x = x;
+    if (align == VISE_TEXT_ALIGN_CENTER || align == VISE_TEXT_ALIGN_RIGHT) {
+        const ImVec2 sz = font->CalcTextSizeA(size_px, FLT_MAX, 0.0f, begin, end);
+        draw_x -= align == VISE_TEXT_ALIGN_CENTER ? sz.x * 0.5f : sz.x;
+    }
+    const ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a));
+    dl->AddText(font, size_px, ImVec2(snap_to_pixel(draw_x), snap_to_pixel(y)), color, begin, end);
+}
+
+void VISE_CALL public_measure_text_px(void*, vise_str_view_t text, float size_px, int32_t weight,
+                                      float* out_width, float* out_height)
+{
+    float w = 0.0f;
+    float h = 0.0f;
+    if (ImGui::GetCurrentContext() != nullptr && text.data && text.len > 0u &&
+        std::isfinite(size_px) && size_px > 0.0f) {
+        if (ImFont* font = weighted_text_font(size_px, weight, text.data, text.data + text.len)) {
+            const ImVec2 sz =
+                font->CalcTextSizeA(size_px, FLT_MAX, 0.0f, text.data, text.data + text.len);
             w = sz.x;
             h = sz.y;
         }
@@ -919,6 +985,18 @@ void VISE_CALL public_measure_text(void*, vise_str_view_t, float,
         *out_height = 0.0f;
 }
 
+void VISE_CALL public_draw_text_px(void*, float, float, vise_str_view_t, float, int32_t,
+                                   float, float, float, float, int32_t) {}
+
+void VISE_CALL public_measure_text_px(void*, vise_str_view_t, float, int32_t,
+                                      float* out_width, float* out_height)
+{
+    if (out_width != nullptr)
+        *out_width = 0.0f;
+    if (out_height != nullptr)
+        *out_height = 0.0f;
+}
+
 #endif // VISE_HAS_IMGUI_OVERLAY
 
 } // namespace
@@ -975,6 +1053,8 @@ vise_draw_api_v1 make_public_overlay_draw_api(const Dx12ImGuiOverlay* overlay) n
     api.draw_line = &bridge_draw_line;
     api.draw_text = &public_draw_text;
     api.measure_text = &public_measure_text;
+    api.draw_text_px = &public_draw_text_px;
+    api.measure_text_px = &public_measure_text_px;
     return api;
 }
 
@@ -1708,6 +1788,12 @@ void* Dx12ImGuiOverlay::find_custom_font(uint32_t font_id)
     return nullptr;
 }
 
+void Dx12ImGuiOverlay::request_font_rebuild() noexcept
+{
+    std::lock_guard<std::mutex> lock(font_mutex_);
+    fonts_dirty_ = true;
+}
+
 int Dx12ImGuiOverlay::push_font(uint32_t font_id)
 {
 #if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
@@ -2324,6 +2410,54 @@ void Dx12ImGuiOverlay::draw_rect_outline(float x, float y, float w, float h,
 #if defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY
 namespace {
 
+void* read_windows_font(const wchar_t* file_name, int& out_len)
+{
+    out_len = 0;
+    wchar_t win_dir[MAX_PATH]{};
+    const UINT n = GetWindowsDirectoryW(win_dir, MAX_PATH);
+    if (n == 0u || n >= MAX_PATH)
+        return nullptr;
+    const std::filesystem::path path = std::filesystem::path(win_dir) / L"Fonts" / file_name;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec) || ec)
+        return nullptr;
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return nullptr;
+    file.seekg(0, std::ios::end);
+    const std::streamoff len = file.tellg();
+    file.seekg(0, std::ios::beg);
+    if (len <= 0 || static_cast<uint64_t>(len) > kMaxFontFileBytes)
+        return nullptr;
+    void* owned = IM_ALLOC(static_cast<std::size_t>(len));
+    if (owned == nullptr)
+        return nullptr;
+    file.read(static_cast<char*>(owned), len);
+    if (!file) {
+        IM_FREE(owned);
+        return nullptr;
+    }
+    out_len = static_cast<int>(len);
+    return owned;
+}
+
+void add_draw_text_sizes(ImGuiIO& io, void* data, int len, bool atlas_owns_data,
+                         std::size_t weight, float ui_scale)
+{
+    static constexpr ImWchar kDrawTextRanges[] = {
+        0x0020, 0x017F, // Basic Latin + Latin Supplement + Latin Extended-A
+        0x2000, 0x206F, // General Punctuation
+        0,
+    };
+    for (std::size_t i = 0u; i < std::size(kDrawTextSizesPx); ++i) {
+        ImFontConfig sized{};
+        sized.FontDataOwnedByAtlas = atlas_owns_data && i == 0u;
+        sized.RasterizerDensity = scaled_font_density(1.0f, ui_scale);
+        g_draw_text_fonts[weight][i] =
+            io.Fonts->AddFontFromMemoryTTF(data, len, kDrawTextSizesPx[i], &sized, kDrawTextRanges);
+    }
+}
+
 void add_crisp_default_font(ImGuiIO& io, float ui_scale)
 {
     static constexpr ImWchar kDefaultRanges[] = {
@@ -2332,53 +2466,33 @@ void add_crisp_default_font(ImGuiIO& io, float ui_scale)
         0x2000, 0x206F, // General Punctuation
         0,
     };
-    static constexpr ImWchar kDrawTextRanges[] = {
-        0x0020, 0x017F, // Basic Latin + Latin Supplement + Latin Extended-A
-        0x2000, 0x206F, // General Punctuation
-        0,
-    };
-    for (ImFont*& baked : g_draw_text_fonts)
-        baked = nullptr;
-    wchar_t win_dir[MAX_PATH]{};
-    const UINT n = GetWindowsDirectoryW(win_dir, MAX_PATH);
-    if (n > 0u && n < MAX_PATH) {
-        const std::filesystem::path segoe =
-            std::filesystem::path(win_dir) / L"Fonts" / L"segoeui.ttf";
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(segoe, ec) && !ec) {
-            std::ifstream file(segoe, std::ios::binary);
-            if (file) {
-                file.seekg(0, std::ios::end);
-                const std::streamoff len = file.tellg();
-                file.seekg(0, std::ios::beg);
-                if (len > 0 && static_cast<uint64_t>(len) <= kMaxFontFileBytes) {
-                    void* owned = IM_ALLOC(static_cast<std::size_t>(len));
-                    if (owned != nullptr) {
-                        file.read(static_cast<char*>(owned), len);
-                        if (file) {
-                            ImFontConfig cfg{};
-                            cfg.RasterizerDensity = scaled_font_density(2.0f, ui_scale);
-                            if (io.Fonts->AddFontFromMemoryTTF(
-                                    owned, static_cast<int>(len), 16.0f, &cfg, kDefaultRanges) != nullptr) {
-                                for (std::size_t i = 0u; i < std::size(kDrawTextSizesPx); ++i) {
-                                    ImFontConfig sized{};
-                                    sized.FontDataOwnedByAtlas = false;
-                                    sized.RasterizerDensity = scaled_font_density(1.0f, ui_scale);
-                                    g_draw_text_fonts[i] = io.Fonts->AddFontFromMemoryTTF(
-                                        owned, static_cast<int>(len), kDrawTextSizesPx[i], &sized,
-                                        kDrawTextRanges);
-                                }
-                                return;
-                            }
-                        } else {
-                            IM_FREE(owned);
-                        }
-                    }
-                }
-            }
-        }
+    static constexpr const wchar_t* kWeightFiles[kTextWeightCount] = {
+        L"segoeui.ttf", L"seguisb.ttf", L"segoeuib.ttf"};
+    for (auto& weight : g_draw_text_fonts) {
+        for (ImFont*& baked : weight)
+            baked = nullptr;
     }
-    io.Fonts->AddFontDefault();
+    int len = 0;
+    void* regular = read_windows_font(kWeightFiles[0], len);
+    if (regular == nullptr) {
+        io.Fonts->AddFontDefault();
+        return;
+    }
+    ImFontConfig cfg{};
+    cfg.RasterizerDensity = scaled_font_density(2.0f, ui_scale);
+    if (io.Fonts->AddFontFromMemoryTTF(regular, len, 16.0f, &cfg, kDefaultRanges) == nullptr) {
+        io.Fonts->AddFontDefault();
+        return;
+    }
+    add_draw_text_sizes(io, regular, len, false, 0u, ui_scale);
+    const uint32_t wanted = g_text_weights_wanted.load();
+    for (std::size_t weight = 1u; weight < kTextWeightCount; ++weight) {
+        if ((wanted & (1u << weight)) == 0u)
+            continue;
+        int weight_len = 0;
+        if (void* data = read_windows_font(kWeightFiles[weight], weight_len))
+            add_draw_text_sizes(io, data, weight_len, true, weight, ui_scale);
+    }
 }
 
 } // namespace

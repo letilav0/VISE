@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 7
+#define VISE_ABI_MINOR 8
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -126,6 +126,14 @@ enum {
     VISE_TEXT_ALIGN_RIGHT  = 2
 };
 
+/* Weights of the overlay's default typeface for vise_draw_api_v1::draw_text_px
+ * (ABI 1.8). Any other value draws regular. */
+enum {
+    VISE_TEXT_WEIGHT_REGULAR  = 0,
+    VISE_TEXT_WEIGHT_SEMIBOLD = 1,
+    VISE_TEXT_WEIGHT_BOLD     = 2
+};
+
 /* 2D immediate-mode overlay drawing primitives passed to vise_hud_fn (ABI 1.4).
  * Coordinates are in pixels (origin top-left); RGBA channels are 0.0f..1.0f.
  * Borrowed table valid only for the duration of the vise_hud_fn callback. */
@@ -165,6 +173,29 @@ typedef struct vise_draw_api_v1 {
         void *ctx,
         vise_str_view_t text,
         float font_scale,
+        float *out_width,
+        float *out_height);
+
+    /* ABI 1.8: text in the overlay's default typeface at size_px pixels and a
+     * VISE_TEXT_WEIGHT_*, from glyphs rasterised at (or within an eighth of) that
+     * size. A weight is rasterised the first time it is asked for and shows from
+     * the next frame; until then the text is drawn regular. A size that is not
+     * finite and positive draws nothing and measures 0. Present when
+     * size >= offsetof(vise_draw_api_v1, measure_text_px) + sizeof(void *). */
+    void (VISE_CALL *draw_text_px)(
+        void *ctx,
+        float x, float y,
+        vise_str_view_t text,
+        float size_px,
+        int32_t weight,
+        float r, float g, float b, float a,
+        int32_t align);
+
+    void (VISE_CALL *measure_text_px)(
+        void *ctx,
+        vise_str_view_t text,
+        float size_px,
+        int32_t weight,
         float *out_width,
         float *out_height);
 } vise_draw_api_v1;

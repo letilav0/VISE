@@ -195,6 +195,16 @@ inline float scaled_font_density(float density, float ui_scale) noexcept
     return std::min(density * ui_scale, std::max(density, kMaxFontRasterizerDensity));
 }
 
+// Regular, semibold and bold (VISE_TEXT_WEIGHT_*); anything else draws regular.
+inline constexpr std::size_t kTextWeightCount = 3u;
+
+inline std::size_t text_weight_index(int32_t weight) noexcept
+{
+    return weight >= 0 && static_cast<std::size_t>(weight) < kTextWeightCount
+               ? static_cast<std::size_t>(weight)
+               : 0u;
+}
+
 inline std::size_t nearest_draw_text_size(float size_px) noexcept
 {
     std::size_t best = 0u;
