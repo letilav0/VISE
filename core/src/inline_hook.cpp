@@ -298,11 +298,10 @@ bool InlineHook::uninstall() noexcept
         return false;
 
 #if VISE_INLINE_HOOK_WIN64
-    // A followed hook gives the jump back only while it is still ours: a module
-    // that followed us in turn keeps its jump, and so keeps working.
+    // The jump is given back only while it is still ours: a module that
+    // followed us in turn keeps its jump, and so keeps working.
     std::uintptr_t live = 0u;
-    if (followed_ &&
-        (!read_abs_jmp64(static_cast<const uint8_t*>(target_), live) || live != detour_))
+    if (!read_abs_jmp64(static_cast<const uint8_t*>(target_), live) || live != detour_)
         return false;
     DWORD old_prot = 0;
     if (!VirtualProtect(target_, patch_len_, PAGE_EXECUTE_READWRITE, &old_prot) &&

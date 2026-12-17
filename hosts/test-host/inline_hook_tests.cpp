@@ -364,8 +364,8 @@ bool test_win64_inline_hook_lifecycle()
         (void)VirtualFree(reinterpret_cast<void*>(kept), 0, MEM_RELEASE);
     }
 
-    // 5. follow_jump hooks in front of another module's jump, and gives the
-    //    jump back only while it is still its own.
+    // 5. follow_jump hooks in front of another module's jump, and no hook
+    //    gives the jump back while another one covers it.
     {
         g_detour_calls = 0;
         InlineHook first;
@@ -425,6 +425,8 @@ bool test_win64_inline_hook_lifecycle()
 
         CHECK(!front.uninstall());
         CHECK(front.installed());
+        CHECK(!first.uninstall());
+        CHECK(first.installed());
         CHECK(target_fn(10) == 11117);
         CHECK(outer.uninstall());
         CHECK(target_fn(10) == 1117);
