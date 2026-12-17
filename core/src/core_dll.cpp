@@ -4889,7 +4889,7 @@ private:
                     0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38,
                 };
                 std::string hook_error;
-                std::atomic<void*> text_trampoline{nullptr};
+                std::atomic<void*>& text_trampoline = vise::core::game_ui_text_original();
                 const bool text_hook_kept = text_lookup_hook.installed();
                 if (text_hook_kept)
                     text_trampoline.store(text_lookup_hook.trampoline());

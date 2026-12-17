@@ -16011,6 +16011,11 @@ void game_ui_text_hook_install(void* original) noexcept
     g_text_original.store(original, std::memory_order_release);
 }
 
+std::atomic<void*>& game_ui_text_original() noexcept
+{
+    return g_text_original;
+}
+
 void game_ui_button_hook_install(void* original) noexcept
 {
     g_button_original.store(original, std::memory_order_release);
