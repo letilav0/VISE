@@ -1500,7 +1500,7 @@ uintptr_t program_via_tls_slot(int32_t slot) noexcept
         return 0u;
     uintptr_t ctx = 0u;
     std::memcpy(&ctx, reinterpret_cast<const void*>(block + 0x1478u), sizeof(ctx));
-    if (ctx < 0x10000u || !is_readable_addr(ctx + 0x40u, 2u * sizeof(uintptr_t)))
+    if (ctx < 0x10000u || !is_readable_addr(ctx, 0x40u + 2u * sizeof(uintptr_t)))
         return 0u;
     uintptr_t vtbl = 0u;
     std::memcpy(&vtbl, reinterpret_cast<const void*>(ctx), sizeof(vtbl));

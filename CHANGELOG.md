@@ -76,6 +76,10 @@ Full release notes: [`docs/releases/v0.7.0.md`](docs/releases/v0.7.0.md).
 - **Luau unload resource cleanup (`plugins/luau/`):** auto-releases `text_key` entries, settings rows, `picture_load`/`picture_rgba` textures, and script-owned `text_set` hashes (preserving hashes overwritten by another script) when a script unloads.
 - **Traditional Chinese menu strings (`plugins/vise-menu/locales/zh-TW.json`, #291):** corrects four mistranslated phrases.
 
+### Fixed
+
+- **Script context read (`core/`):** looking up the running script's program checked only the frame fields at `+0x40` of the thread's script context before reading its vtable at `+0`. A context that is not a pointer, such as `0xFFFFFFFE`, passed that check whenever `+0x40` happened to be mapped, and the vtable read faulted the calling plugin's script fiber. The whole range read is now checked.
+
 ---
 
 ## [0.6.2] - 2026-12-16
