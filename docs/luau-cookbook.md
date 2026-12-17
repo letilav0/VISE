@@ -170,7 +170,7 @@ end
 > - `buf` / `buffer` returns are rejected at signature parse (`"buf is only allowed as a native argument"`). `"->buf"` and `"buf->buffer"` never reach the native. The static checker reports `unsupported-signature-token`.
 > - The pointer is live only for that call. Read results with `buffer.read*` after it returns. Do not store the address.
 > - The address is always 16-byte aligned. Game code reads and writes vector arguments with aligned 16-byte moves, which fault on anything less, and a Luau buffer's bytes are only 8-byte aligned. So a buffer whose bytes are not 16-byte aligned reaches the native as an aligned copy, and whatever the native wrote is copied back into your buffer before `vise.native.call` returns. The same buffer passed twice in one call is one copy, so both arguments still point at the same bytes. You don't have to do anything: a `buffer.create(16)` works as a vector out-pointer.
-> - Buffer storage counts toward the **8 MiB** per-script VM allocator quota (`buffer.create` fails when the quota is exhausted).
+> - Buffer storage counts toward the per-script VM memory budget (**16 MiB** unless `vise.ini` sets `max_memory_bytes`, 8..32 MiB; `buffer.create` fails when the budget is exhausted).
 > - `buf` counts as one Lua argument in arity checks. `u64` is still valid when you already have a pointer; `buf` is how you own the bytes in Luau.
 
 ### Script Structs (`sbuf`)
@@ -258,7 +258,7 @@ local name = vise.memory.read_string(at_of_the_text)
 | Extra trailing `BOOL` cell on `1.0.2.1` setters | `CLOCK::SET_CLOCK_TIME` -> `"i32,i32,i32,b->"`; `CAMERA::SET_CAM_COORD` -> `"i32,v3,b->"`; `CAMERA::SET_CAM_ROT` -> `"i32,v3,i32,b->"`; `VEHICLE::SET_VEHICLE_FORWARD_SPEED` -> `"h,f32,b->"` |
 | Wanted natives take a **16-byte Ped handle**, not player index `0` | `PLAYER::SET_PLAYER_WANTED_LEVEL` -> `"h,i32->"` with `PLAYER::PLAYER_PED_ID()` |
 | Vehicle health & dirt are normalized **`[0.0, 1.0]`** | Pass `1.0` for full engine health, `0.0` for clean body (never `1000.0` or `15.0`) |
-| `8 MiB` per-script VM memory quota (counts Luau's object pages, not only live data) | Keep each script focused; avoid `require()`-ing multiple large libraries in one VM |
+| `16 MiB` per-script VM memory budget (counts Luau's object pages, not only live data; `max_memory_bytes` in `vise.ini`, 8..32 MiB) | Keep each script focused; avoid `require()`-ing multiple large libraries in one VM; pack large data tables into strings or buffers |
 
 ---
 
@@ -1422,7 +1422,7 @@ Before shipping your mod ZIP:
    python scripts/validate-luau-scripts.py scripts/photo_mode_director.luau --strict --check
    ```
 2. **Watcher size cap:** Confirm every `.luau` file is strictly `<= 262,144` bytes (`256 KiB`, default `VISE_LUAU_MAX_SOURCE_BYTES`).
-3. **Offline runtime & 8 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
+3. **Offline runtime & VM memory budget smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
 4. **Never bundle VISE binaries or user configs:** Do not ship `xinput1_4.dll`, `vise_core.dll`, `vise.ini`, or `plugins/vise-menu-settings.json` inside a mod ZIP.
 
 ---
@@ -1544,6 +1544,69 @@ local ok = vise.native.call("VISE::_GIVE_ITEM_TO_PED", "h,u32,i32->i32", ped, PI
 - Offered only on build `1.0.2.1`, where the task pin helpers are verified. On another build it is absent; check `vise.native.resolve("VISE::_GIVE_ITEM_TO_PED")`.
 
 ---
+
+## Subtitles, wardrobe, and story-flow inspection
+
+These built-ins are registered on build `1.0.2.1`. Call them with `vise.native.call` on a script tick. Resolve first when the host might be offline.
+
+Bottom-center subtitles go through the game's `SubtitleData` renderer. The built-in and the `vise.subtitle` helper take the same text and duration:
+
+```luau
+local handle = vise.native.call("VISE::_SHOW_SUBTITLE", "buf,i32->u32", text, duration_ms)
+local cleared = vise.native.call("VISE::_CLEAR_SUBTITLE", "u32->b", handle)
+
+-- vise.subtitle.show(text: string, duration_ms: number?) -> (number?, string?)
+-- vise.subtitle.clear(handle: number?) -> (boolean?, string?)
+local handle2, show_err = vise.subtitle.show(text, duration_ms)
+local cleared2, clear_err = vise.subtitle.clear(handle2)
+```
+
+`duration_ms <= 0` (or omitted on `vise.subtitle.show`) becomes 4000 ms and values above 30000 ms clamp to 30000. Text is printable UTF-8, at most 512 bytes. Both calls require a script tick. `vise.subtitle.show` returns the handle, or `0` when the text was refused. `vise.subtitle.clear` with an omitted handle, `nil`, or `0` clears the latest handle this script showed. Handle `0` on `_CLEAR_SUBTITLE` clears the last handle VISE tracked. C++ plugins use `vise::subtitle::show` / `vise::subtitle::clear`.
+
+Wardrobe clothing is the protagonist's `CInventory::Ext4` container. Grants persist with the save. Pass ped `0` for the local protagonist. A 16-byte ped handle is two cells (`ped_lo`, `ped_hi`) before the other arguments on the built-in. The helper also accepts a `u32`, a hex string, or a 16-byte handle.
+
+```luau
+local n = vise.native.call("VISE::_WARDROBE_ITEM_COUNT", "u32->u32", 0)
+local hash = vise.native.call("VISE::_WARDROBE_GET_ITEM", "u32,u32->u32", 0, 0)
+local owned = vise.native.call("VISE::_WARDROBE_HAS_ITEM", "u32,u32->b", 0, item_hash)
+local added = vise.native.call("VISE::_WARDROBE_ADD_ITEM", "u32,u32,u32->b", 0, item_hash, 0)
+
+-- vise.wardrobe.count(ped: (number | string)?) -> (number?, string?)
+-- vise.wardrobe.get(ped_or_index: number | string, index: number?) -> (number?, string?)
+-- vise.wardrobe.has(item_hash: number, ped: (number | string)?) -> (boolean?, string?)
+-- vise.wardrobe.add(item_hash: number, slot_hash: number?, ped: (number | string)?) -> (boolean?, string?)
+local n2, count_err = vise.wardrobe.count()
+local hash2, get_err = vise.wardrobe.get(0)
+local owned2, has_err = vise.wardrobe.has(item_hash)
+local added2, add_err = vise.wardrobe.add(item_hash, 0, 0)
+```
+
+`vise.wardrobe.count` with no ped, or ped `0`, reads the local inventory. `vise.wardrobe.get` with one argument reads the local inventory at a 0-based index; two arguments read `ped` at `index`. `slot_hash` `0` means `0xA1212100` (`SLOTID_NONE`); pass `0` explicitly to name a ped without a slot. At most 6 new grants run per tick. Every wardrobe call requires a script tick. C++ plugins use `vise::wardrobe::item_count` / `get_item` / `has_item` / `add_item`.
+
+Active story nodes (see [story-flow.md](story-flow.md)). The `vise.story.flow_*` helpers wrap the same built-ins and require a script tick. A failure returns `nil` or `false` plus a reason string.
+
+```luau
+local running = vise.native.call("VISE::_FLOW_IS_RUNNING", "->b")
+local count = vise.native.call("VISE::_FLOW_ACTIVE_COUNT", "->u32")
+local node = vise.native.call("VISE::_FLOW_ACTIVE_NODE", "u32->u32", 0)
+vise.native.call("VISE::_FLOW_REFRESH", "->b")
+local passed = vise.native.call("VISE::_FLOW_PASS_NODE", "u32,i32->b", node, 0)
+
+-- vise.story.flow_status() -> (ViseStoryFlowStatus?, number?, string?)
+-- vise.story.flow_is_running() -> (boolean?, string?)
+-- vise.story.flow_active_count() -> (number?, string?)
+-- vise.story.flow_active_node(index: number) -> (number?, string?)
+-- vise.story.flow_refresh() -> (boolean?, string?)
+-- vise.story.flow_pass_node(node_hash: number, result_code: number?) -> (boolean?, string?)
+local status, status_node, status_err = vise.story.flow_status()
+local running2, run_err = vise.story.flow_is_running()
+local count2, count_err = vise.story.flow_active_count()
+local node2, node_err = vise.story.flow_active_node(0)
+local refreshed, refresh_err = vise.story.flow_refresh()
+local passed2, pass_err = vise.story.flow_pass_node(node2, 0)
+```
+
+`flow_active_node` takes a 0-based index and returns `0` when the index is past the end. `flow_pass_node` / `_FLOW_PASS_NODE` queues result code `0..4` (`0` = completed, the default when the code is omitted) for an active waiting content node. `flow_status` returns the latest request's state and node.
 
 ## Money
 

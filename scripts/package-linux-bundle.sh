@@ -12,6 +12,7 @@
 #   - scripts/examples/*.luau (including perf_hud.luau) and scripts/examples/ui_kit_examples/*.png (the UI kit examples' pictures)
 #   - sdk/vscode/* (tasks.json, vise.ini.schema.json, settings, snippets)
 #   - sdk/luau/vise.d.luau
+#   - plugins/locales/README.txt and plugins/locales/*.json (official VISE Menu packs)
 #   - vise.ini
 #   - vise-bundle.json
 #   - README.md (from docs/linux-runner-guide.md)
@@ -441,6 +442,23 @@ for vscode_file in "${VSCODE_FILES[@]}"; do
     copy_data "$vscode_file" "sdk/vscode/${base_name}"
 done
 copy_data "$LUAU_TYPES_FILE" "sdk/luau/vise.d.luau"
+
+# Official VISE Menu language packs. Custom JSON a user adds later is not in this list.
+LOCALE_DIR="${REPO_ROOT}/plugins/vise-menu/locales"
+for locale_name in de.json es.json fr.json pt-BR.json ru.json tr.json zh-TW.json README.txt; do
+    if [ ! -f "${LOCALE_DIR}/${locale_name}" ]; then
+        die "Required menu locale pack missing: '${LOCALE_DIR}/${locale_name}'."
+    fi
+done
+while IFS= read -r locale_file; do
+    [ -n "$locale_file" ] || continue
+    locale_base="$(basename -- "$locale_file")"
+    case "$locale_base" in
+        *.json|README.txt)
+            copy_data "$locale_file" "plugins/locales/${locale_base}"
+            ;;
+    esac
+done < <(find "$LOCALE_DIR" -maxdepth 1 -type f \( -name '*.json' -o -name 'README.txt' \) | LC_ALL=C sort)
 
 cat <<'EOF' > "${BUNDLE_ROOT}/vise.ini"
 [vise]

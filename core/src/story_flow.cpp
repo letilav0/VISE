@@ -7,6 +7,7 @@
 #include "story_flow_layout.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -33,10 +34,12 @@ constexpr auto teardown = 30s;
 constexpr auto request_timeout = 5s;
 #if defined(_WIN32)
 constexpr auto jump_timeout = 5min;
+constexpr auto auto_refresh_interval = 500ms;
 using namespace story_flow_layout;
 
-// Story controller and VM layout from ViceHook v0.9.1 src/flow.cpp,
-// src/patterns.cpp and the linked jumpcall research. See docs/licenses/vicehook.txt.
+// Story controller, VM, active-node dictionary, binder/executor, and content result handler
+// layout from ViceHook v0.9.1 src/flow.cpp, src/patterns.cpp and the linked jumpcall /
+// resultcall research (MIT). See docs/licenses/vicehook.txt.
 constexpr uintptr_t young_heap_size = 0x200000u;
 constexpr uintptr_t header_mask = 0x00FFFFFFFFFFFFFFull;
 constexpr uint32_t jason = 0x072B3FF4u;
@@ -51,6 +54,33 @@ constexpr uint32_t is_running = 0x38B3EDu;
 constexpr uint32_t jump_flow = 0x7BC90Eu;
 constexpr uint32_t make_comparer = 0x3426Cu;
 constexpr uint32_t set_add = 0x1EFC10u;
+constexpr uint32_t result_handler = 0x14823Cu;
+
+constexpr uint32_t binder_type_index = 20563u;
+constexpr uint32_t executor_type_index = 12027u;
+constexpr uint32_t descriptor_type_index = 15850u;
+constexpr uint32_t deferred_type_index = 22700u;
+constexpr uint32_t behaviour_type_index = 4883u;
+constexpr uint64_t behaviour_type_hash = 0xC9B96DA99E566EC4ull;
+
+struct ContentTypeInfo {
+    uint32_t type_index;
+    uint32_t node_type;
+    int32_t max_code;
+};
+
+constexpr ContentTypeInfo content_types[] = {
+    {1316u, 0x35D4C724u, 0},
+    {2293u, 0x5CCD7730u, 1},
+    {537u,  0x16A2BA4Bu, 2},
+    {1430u, 0x3A48571Fu, 3},
+    {4424u, 0xB5DACFE6u, 4},
+};
+
+constexpr bool vm_bool(uint64_t cell) noexcept
+{
+    return static_cast<uint8_t>(cell) != 0u;
+}
 
 template <class T>
 T read(uintptr_t at)
@@ -107,17 +137,33 @@ bool has_type(uintptr_t object, uintptr_t type)
            (read<uintptr_t>(object) & header_mask) == type;
 }
 
-bool dictionary_has_node(uintptr_t dictionary, uint32_t node)
+bool dictionary_header_ok(uintptr_t dictionary)
 {
-    if (!readable(dictionary, 0x2Au))
+    if (!readable(dictionary, 0x30u))
         return false;
     const auto type = read<uintptr_t>(dictionary) & header_mask;
-    if (!readable(type, 0x38u) || read<uint32_t>(type + 0x34u) != 0x8000004Au)
+    return readable(type, 0x38u) && read<uint32_t>(type + 0x34u) == 0x8000004Au;
+}
+
+uint32_t dictionary_live_count(uintptr_t dictionary)
+{
+    if (!dictionary_header_ok(dictionary))
+        return 0u;
+    const auto count = read<uint32_t>(dictionary + 0x18u);
+    const auto free_count = read<uint32_t>(dictionary + 0x24u);
+    if (count > 100000u || free_count > count)
+        return 0u;
+    return count - free_count;
+}
+
+bool dictionary_has_node(uintptr_t dictionary, uint32_t node)
+{
+    if (!dictionary_header_ok(dictionary))
         return false;
     const auto entries = read<uintptr_t>(dictionary + 0x10u);
     const auto count = read<uint32_t>(dictionary + 0x18u);
     const auto key_offset = read<uint8_t>(dictionary + 0x29u);
-    if (count > 100000u || !readable(entries, 0x28u))
+    if (count == 0u || count > 100000u || !readable(entries, 0x28u))
         return false;
     const auto stride = read<uint32_t>(entries + 0x10u);
     if (key_offset < 8u || key_offset + 4u > stride || stride > 64u ||
@@ -131,6 +177,36 @@ bool dictionary_has_node(uintptr_t dictionary, uint32_t node)
     return false;
 }
 
+bool dictionary_collect_nodes(uintptr_t dictionary, std::vector<uint32_t>& out)
+{
+    out.clear();
+    if (!dictionary_header_ok(dictionary))
+        return false;
+    const auto count = read<uint32_t>(dictionary + 0x18u);
+    if (count > 100000u)
+        return false;
+    if (count == 0u)
+        return true;
+    const auto entries = read<uintptr_t>(dictionary + 0x10u);
+    const auto key_offset = read<uint8_t>(dictionary + 0x29u);
+    if (!readable(entries, 0x28u))
+        return false;
+    const auto stride = read<uint32_t>(entries + 0x10u);
+    if (key_offset < 8u || key_offset + 4u > stride || stride > 64u ||
+        !readable(entries + 0x28u, static_cast<size_t>(stride) * count))
+        return false;
+    out.reserve(std::min<uint32_t>(count, 4096u));
+    for (uint32_t i = 0; i < count; ++i) {
+        const auto entry = entries + 0x28u + static_cast<uintptr_t>(stride) * i;
+        if (read<int32_t>(entry) >= 0) {
+            const auto node = read<uint32_t>(entry + key_offset);
+            if (node != 0u)
+                out.push_back(node);
+        }
+    }
+    return true;
+}
+
 struct RuntimeTypes {
     uintptr_t controller;
     uintptr_t runner;
@@ -140,6 +216,11 @@ struct RuntimeTypes {
     uintptr_t content_store;
     uintptr_t context;
     uintptr_t provider;
+    uintptr_t binder;
+    uintptr_t executor;
+    uintptr_t descriptor;
+    uintptr_t deferred;
+    uintptr_t behaviour;
 };
 
 bool valid_controller(uintptr_t object, const RuntimeTypes& types)
@@ -150,11 +231,48 @@ bool valid_controller(uintptr_t object, const RuntimeTypes& types)
            has_type(read<uintptr_t>(object + 32u), types.store);
 }
 
+bool valid_controller_context(uintptr_t object, const RuntimeTypes& types,
+                              uintptr_t& out_runner, uintptr_t& out_context)
+{
+    if (!valid_controller(object, types))
+        return false;
+    const auto runner = read<uintptr_t>(object + 16u);
+    if (!readable(runner, 0x21u))
+        return false;
+    const auto context = read<uintptr_t>(runner + 8u);
+    if (!has_type(context, types.context) || !readable(context, 0x28u) ||
+        !has_type(read<uintptr_t>(context + 0x10u), types.provider))
+        return false;
+    out_runner = runner;
+    out_context = context;
+    return true;
+}
+
 struct HeapObjects {
     uintptr_t controller = 0;
     bool duplicate = false;
+    uintptr_t any_controller = 0;
+    uint32_t any_controller_nodes = 0;
+    bool any_controller_ticking = false;
+    size_t story_controller_count = 0;
     bool store_ready = false;
+    uintptr_t binders[32]{};
+    size_t binder_count = 0;
+    bool binders_overflow = false;
 };
+
+void record_binder(HeapObjects& found, uintptr_t object)
+{
+    for (size_t i = 0; i < found.binder_count; ++i) {
+        if (found.binders[i] == object)
+            return;
+    }
+    if (found.binder_count < std::size(found.binders)) {
+        found.binders[found.binder_count++] = object;
+    } else {
+        found.binders_overflow = true;
+    }
+}
 
 void scan_heap(uintptr_t start, uintptr_t& budget, const RuntimeTypes& types, HeapObjects& found)
 {
@@ -176,16 +294,27 @@ void scan_heap(uintptr_t start, uintptr_t& budget, const RuntimeTypes& types, He
             const auto limit = at + size;
             for (auto object = at; object + 8u <= limit; object += 8u) {
                 const auto type = read<uintptr_t>(object) & header_mask;
-                if (type == types.controller && valid_controller(object, types)) {
-                    const auto runner = read<uintptr_t>(object + 16u);
-                    if (!readable(runner, 0x21u) || !read<uint8_t>(runner + 0x20u))
+                if (type == types.controller) {
+                    uintptr_t runner = 0;
+                    uintptr_t context = 0;
+                    if (!valid_controller_context(object, types, runner, context))
                         continue;
-                    const auto context = read<uintptr_t>(runner + 8u);
-                    if (!has_type(context, types.context) || !readable(context, 0x18u) ||
-                        !has_type(read<uintptr_t>(context + 0x10u), types.provider))
+                    ++found.story_controller_count;
+                    const bool ticking = read<uint8_t>(runner + 0x20u) != 0u;
+                    const uint32_t nodes = dictionary_live_count(read<uintptr_t>(context + 0x18u));
+                    if (!found.any_controller ||
+                        (ticking && !found.any_controller_ticking) ||
+                        (ticking == found.any_controller_ticking && nodes > found.any_controller_nodes)) {
+                        found.any_controller = object;
+                        found.any_controller_nodes = nodes;
+                        found.any_controller_ticking = ticking;
+                    }
+                    if (!ticking)
                         continue;
                     found.duplicate |= found.controller != 0 && found.controller != object;
                     found.controller = object;
+                } else if (types.binder && type == types.binder) {
+                    record_binder(found, object);
                 } else if (type == types.service && object + 69u <= limit &&
                            read<uint8_t>(object + 68u) == 0) {
                     const auto store = read<uintptr_t>(object + 24u);
@@ -196,6 +325,18 @@ void scan_heap(uintptr_t start, uintptr_t& budget, const RuntimeTypes& types, He
         }
         at = region_end;
     }
+}
+
+void log_warn_fmt(StoryFlow::Log log, const char* text) noexcept
+{
+    if (log && text)
+        log(true, text);
+}
+
+void log_info_fmt(StoryFlow::Log log, const char* text) noexcept
+{
+    if (log && text)
+        log(false, text);
 }
 
 struct VmFunction {
@@ -242,6 +383,17 @@ struct StoryFlow::Tick {
     uintptr_t thread;
     VmCall vm;
     uint8_t original_vm_state = 0;
+    std::vector<uint32_t> active_nodes{};
+};
+
+struct StoryFlow::ToggleCall {
+    StoryFlow& flow;
+    uintptr_t thread;
+    VmCall vm;
+    uint8_t original_vm_state = 0;
+    bool desired = false;
+    bool succeeded = false;
+    std::vector<uint32_t> active_nodes{};
 };
 #endif
 
@@ -303,6 +455,11 @@ void StoryFlow::install(uintptr_t image, NativeRegistry& natives, bool script_di
     offer(story::flow_status_hash, status_native, "VISE::_FLOW_STATUS", jump_reason);
     offer(story::save_write_count_hash, save_writes_native, "VISE::_STORY_SAVE_WRITE_COUNT",
           save_blob_installed() ? nullptr : "story save tracking is inactive");
+    offer(story::flow_is_running_hash, is_running_native, "VISE::_FLOW_IS_RUNNING", jump_reason);
+    offer(story::flow_active_count_hash, active_count_native, "VISE::_FLOW_ACTIVE_COUNT", jump_reason);
+    offer(story::flow_active_node_hash, active_node_native, "VISE::_FLOW_ACTIVE_NODE", jump_reason);
+    offer(story::flow_refresh_hash, refresh_native, "VISE::_FLOW_REFRESH", jump_reason);
+    offer(story::flow_pass_node_hash, pass_node_native, "VISE::_FLOW_PASS_NODE", jump_reason);
 }
 
 bool StoryFlow::read_mission_flag(bool& active) noexcept
@@ -338,21 +495,43 @@ void StoryFlow::sample_mission_flag() noexcept
     (void)update_mission_flag(Clock::now(), active);
 }
 
+void StoryFlow::update_pending() noexcept
+{
+    pending_.store(op_ != Op::none || refresh_requested_, std::memory_order_release);
+}
+
+void StoryFlow::schedule_auto_refresh(Clock::time_point now) noexcept
+{
+    if (!jump_supported_ || vm_faulted_ || op_ != Op::none)
+        return;
+    if (!refresh_requested_ && (!snapshot_valid_ || now >= snapshot_next_auto_refresh_)) {
+        refresh_requested_ = true;
+        refresh_deadline_ = now + request_timeout;
+        next_poll_ = {};
+        update_pending();
+    }
+}
+
 void StoryFlow::finish(FlowStatus result) noexcept
 {
     status_ = result;
-    pending_.store(false, std::memory_order_release);
+    op_ = Op::none;
     if (controller_)
         cooldown_until_ = Clock::now() + teardown;
     controller_ = 0;
+    update_pending();
 }
 
 void StoryFlow::expire_request(Clock::time_point now) noexcept
 {
-    if (pending_.load(std::memory_order_relaxed) && now >= deadline_) {
-        if (log_)
+    if (op_ != Op::none && now >= deadline_) {
+        if (log_ && waiting_for_)
             log_(true, waiting_for_);
         finish(FlowStatus::unavailable);
+    }
+    if (refresh_requested_ && op_ == Op::none && now >= refresh_deadline_) {
+        refresh_requested_ = false;
+        update_pending();
     }
 }
 
@@ -373,16 +552,18 @@ vise_status_t VISE_CALL StoryFlow::run_native(void* user, NativeCallContext& ctx
     bool active = false;
     if (!flow.jump_supported_ || flow.vm_faulted_ || !flow.update_mission_flag(now, active))
         return VISE_ERR_UNAVAILABLE;
-    if (active || now < flow.cooldown_until_ || flow.pending_.load(std::memory_order_relaxed)) {
+    if (active || now < flow.cooldown_until_ || flow.op_ != Op::none) {
         ctx.set_return_i32(0);
         return VISE_OK;
     }
+    flow.op_ = Op::jump;
     flow.node_ = node;
+    flow.pass_code_ = 0;
     flow.status_ = FlowStatus::queued;
     flow.deadline_ = now + request_timeout;
     flow.next_poll_ = {};
     flow.waiting_for_ = "Story Flow: no story interpreter visit before deadline";
-    flow.pending_.store(true, std::memory_order_release);
+    flow.update_pending();
     ctx.set_return_i32(1);
     return VISE_OK;
 }
@@ -424,6 +605,111 @@ vise_status_t VISE_CALL StoryFlow::save_writes_native(void*, NativeCallContext& 
     return VISE_OK;
 }
 
+vise_status_t VISE_CALL StoryFlow::is_running_native(void* user, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 0)
+        return VISE_ERR_INVALID_ARG;
+    auto& flow = *static_cast<StoryFlow*>(user);
+    std::unique_lock lock(flow.mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !flow.jump_supported_)
+        return VISE_ERR_UNAVAILABLE;
+    const auto now = Clock::now();
+    flow.expire_request(now);
+    flow.schedule_auto_refresh(now);
+    ctx.set_return_i32(flow.flow_running_ ? 1 : 0);
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL StoryFlow::active_count_native(void* user, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 0)
+        return VISE_ERR_INVALID_ARG;
+    auto& flow = *static_cast<StoryFlow*>(user);
+    std::unique_lock lock(flow.mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !flow.jump_supported_)
+        return VISE_ERR_UNAVAILABLE;
+    const auto now = Clock::now();
+    flow.expire_request(now);
+    flow.schedule_auto_refresh(now);
+    ctx.set_return_u64(static_cast<uint32_t>(flow.active_nodes_.size()));
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL StoryFlow::active_node_native(void* user, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 1 || ctx.arg_u64(0) > UINT32_MAX)
+        return VISE_ERR_INVALID_ARG;
+    auto& flow = *static_cast<StoryFlow*>(user);
+    std::unique_lock lock(flow.mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !flow.jump_supported_)
+        return VISE_ERR_UNAVAILABLE;
+    const auto index = static_cast<uint32_t>(ctx.arg_u64(0));
+    ctx.set_return_u64(index < flow.active_nodes_.size() ? flow.active_nodes_[index] : 0u);
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL StoryFlow::refresh_native(void* user, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 0)
+        return VISE_ERR_INVALID_ARG;
+    auto& flow = *static_cast<StoryFlow*>(user);
+    std::unique_lock lock(flow.mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || !flow.jump_supported_ || flow.vm_faulted_)
+        return VISE_ERR_UNAVAILABLE;
+    const auto now = Clock::now();
+    flow.expire_request(now);
+    flow.refresh_requested_ = true;
+    flow.refresh_deadline_ = now + request_timeout;
+    if (flow.op_ == Op::none)
+        flow.next_poll_ = {};
+    flow.update_pending();
+    ctx.set_return_i32(1);
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL StoryFlow::pass_node_native(void* user, NativeCallContext& ctx) noexcept
+{
+    if (ctx.arg_count != 2 || ctx.arg_u64(0) > UINT32_MAX ||
+        ctx.arg_u64(1) > static_cast<uint64_t>(story::kMaxPassCode))
+        return VISE_ERR_INVALID_ARG;
+    const auto node = static_cast<uint32_t>(ctx.arg_u64(0));
+    const auto code = static_cast<int32_t>(ctx.arg_u64(1));
+    if (node == 0u)
+        return VISE_ERR_INVALID_ARG;
+
+    auto& flow = *static_cast<StoryFlow*>(user);
+    std::unique_lock lock(flow.mutex_, std::try_to_lock);
+    if (!lock.owns_lock())
+        return VISE_ERR_UNAVAILABLE;
+    const auto now = Clock::now();
+    flow.expire_request(now);
+    bool active = false;
+    if (!flow.jump_supported_ || flow.vm_faulted_ || !flow.update_mission_flag(now, active))
+        return VISE_ERR_UNAVAILABLE;
+    if (flow.op_ != Op::none) {
+        ctx.set_return_i32(0);
+        return VISE_OK;
+    }
+    if (active) {
+        if (flow.log_) {
+            flow.log_(true, "Story Flow pass blocked (preflight): mission is active "
+                            "(runner is paused while a mission script is running)");
+        }
+        ctx.set_return_i32(0);
+        return VISE_OK;
+    }
+    flow.op_ = Op::pass;
+    flow.node_ = node;
+    flow.pass_code_ = code;
+    flow.status_ = FlowStatus::queued;
+    flow.deadline_ = now + request_timeout;
+    flow.next_poll_ = {};
+    flow.waiting_for_ = "Story Flow pass: no story interpreter visit before deadline";
+    flow.update_pending();
+    ctx.set_return_i32(1);
+    return VISE_OK;
+}
+
 void StoryFlow::tick(uintptr_t thread) noexcept
 {
 #if defined(_WIN32)
@@ -437,7 +723,7 @@ void StoryFlow::tick(uintptr_t thread) noexcept
     if (!pending_.load(std::memory_order_relaxed) || now < next_poll_)
         return;
 
-    Tick call{*this, thread, {image_, thread, false, false}, 0};
+    Tick call{*this, thread, {image_, thread, false, false}, 0, {}};
     const auto report = invoke_guarded(run_on_story_thread, &call);
     if (report.faulted || call.vm.failed) {
         if (call.vm.entered) {
@@ -451,7 +737,13 @@ void StoryFlow::tick(uintptr_t thread) noexcept
         if (log_)
             log_(true, call.vm.entered ? "Story Flow: VM call did not complete" :
                                        "Story Flow: fault while probing the script context");
-        finish(FlowStatus::faulted);
+        cached_controller_ = 0;
+        refresh_requested_ = false;
+        if (op_ != Op::none) {
+            finish(FlowStatus::faulted);
+        } else {
+            update_pending();
+        }
     }
 #else
     (void)thread;
@@ -489,10 +781,317 @@ void StoryFlow::run_on_story_thread(void* user)
     flow.next_poll_ = now + 100ms;
     tick.original_vm_state = read<uint8_t>(tick.thread + 0x10u);
 
-    const RuntimeTypes types{type_record(shared, 17881), type_record(shared, 15749),
-                             type_record(shared, 3830), type_record(story, 3869),
-                             type_record(shared, 7817), type_record(shared, 11823),
-                             type_record(shared, 19552), type_record(shared, 14843)};
+    uintptr_t behaviour_rec = type_record(story, behaviour_type_index);
+    if (behaviour_rec && read<uint64_t>(behaviour_rec + 0x10u) != behaviour_type_hash)
+        behaviour_rec = 0;
+
+    const RuntimeTypes types{
+        type_record(shared, 17881),
+        type_record(shared, 15749),
+        type_record(shared, 3830),
+        type_record(story, 3869),
+        type_record(shared, 7817),
+        type_record(shared, 11823),
+        type_record(shared, 19552),
+        type_record(shared, 14843),
+        type_record(shared, binder_type_index),
+        type_record(shared, executor_type_index),
+        type_record(shared, descriptor_type_index),
+        type_record(shared, deferred_type_index),
+        behaviour_rec,
+    };
+
+    const auto update_snapshot_from = [&](uintptr_t controller, uintptr_t runner, uintptr_t context,
+                                          bool query_vm) {
+        flow.cached_controller_ = controller;
+        if (dictionary_collect_nodes(read<uintptr_t>(context + 0x18u), tick.active_nodes))
+            flow.active_nodes_ = tick.active_nodes;
+        const bool ticking = readable(runner, 0x21u) && read<uint8_t>(runner + 0x20u) != 0u;
+        if (query_vm && !flow.vm_faulted_ && read<uint32_t>(shared + 0xF8u) > is_running) {
+            uint64_t running = 0;
+            if (!tick.vm.call(shared, is_running, {controller}, &running))
+                return false;
+            flow.flow_running_ = vm_bool(running);
+        } else {
+            flow.flow_running_ = ticking;
+        }
+        flow.snapshot_valid_ = true;
+        flow.snapshot_next_auto_refresh_ = now + auto_refresh_interval;
+        return true;
+    };
+
+    // 1. Background snapshot refresh (when no mutating flow op is active).
+    if (flow.op_ == Op::none) {
+        if (!flow.refresh_requested_)
+            return;
+        uintptr_t controller = flow.cached_controller_;
+        uintptr_t runner = 0;
+        uintptr_t context = 0;
+        if (!valid_controller_context(controller, types, runner, context)) {
+            controller = 0;
+            const auto young = read<uintptr_t>(flow.young_heap_);
+            const auto old = read<uintptr_t>(flow.old_heap_);
+            HeapObjects objects{};
+            uintptr_t budget = 1u << 30;
+            scan_heap(old, budget, types, objects);
+            if (young != old)
+                scan_heap(young, budget, types, objects);
+            if (objects.any_controller &&
+                valid_controller_context(objects.any_controller, types, runner, context)) {
+                controller = objects.any_controller;
+            }
+        }
+        if (controller) {
+            if (!update_snapshot_from(controller, runner, context, true))
+                return;
+        } else {
+            flow.cached_controller_ = 0;
+            flow.flow_running_ = false;
+            flow.active_nodes_.clear();
+            flow.snapshot_valid_ = true;
+            flow.snapshot_next_auto_refresh_ = now + auto_refresh_interval;
+        }
+        flow.refresh_requested_ = false;
+        flow.update_pending();
+        return;
+    }
+
+    // 2. Pass an active content node (1.0.2.1 binder -> executor -> behaviour -> 0x14823C).
+    if (flow.op_ == Op::pass) {
+        bool active = false;
+        NativeCallContext saving{};
+        const auto save_status = flow.natives_->invoke(natives::MISC::_IS_SAVE_IN_PROGRESS, saving);
+        const char* block_reason = nullptr;
+        if (!flow.update_mission_flag(now, active)) {
+            block_reason = "mission flag is unreadable";
+        } else if (active) {
+            block_reason = "mission is active (runner is paused during active mission)";
+        } else if (save_status == VISE_OK && saving.returns[0] != 0) {
+            block_reason = "save is in progress";
+        }
+        if (block_reason) {
+            char msg[192]{};
+            std::snprintf(msg, sizeof(msg), "Story Flow pass blocked (preflight): %s", block_reason);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        if (!types.binder || !types.executor || !types.descriptor ||
+            !types.deferred || !types.behaviour) {
+            flow.waiting_for_ = "Story Flow pass: required story VM types did not resolve";
+            return;
+        }
+        const auto young = read<uintptr_t>(flow.young_heap_);
+        const auto old = read<uintptr_t>(flow.old_heap_);
+        HeapObjects objects{};
+        uintptr_t budget = 1u << 30;
+        scan_heap(old, budget, types, objects);
+        if (young != old)
+            scan_heap(young, budget, types, objects);
+
+        if (objects.story_controller_count == 0u) {
+            flow.waiting_for_ = "Story Flow pass: no active story controller found in script heaps";
+            return;
+        }
+        if (objects.duplicate) {
+            log_warn_fmt(flow.log_, "Story Flow pass blocked (controller): multiple active story controllers found");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        if (!objects.controller) {
+            if (objects.any_controller) {
+                uintptr_t r = 0, c = 0;
+                if (valid_controller_context(objects.any_controller, types, r, c))
+                    (void)update_snapshot_from(objects.any_controller, r, c, false);
+            }
+            log_warn_fmt(flow.log_, "Story Flow pass blocked (controller): story runner is paused "
+                                    "(mission in progress or flow stopped)");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        const auto controller = objects.controller;
+        uintptr_t runner = 0;
+        uintptr_t context = 0;
+        if (!valid_controller_context(controller, types, runner, context)) {
+            flow.waiting_for_ = "Story Flow pass: story controller context did not validate";
+            return;
+        }
+        (void)update_snapshot_from(controller, runner, context, false);
+
+        if (read<uint8_t>(controller + 56u) != 0u) {
+            log_warn_fmt(flow.log_, "Story Flow pass blocked (controller): flow controller is busy with an active jump");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        if (!dictionary_has_node(read<uintptr_t>(context + 0x18u), flow.node_)) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg), "Story Flow pass blocked: node 0x%08X is not active", flow.node_);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        if (objects.binders_overflow) {
+            log_warn_fmt(flow.log_, "Story Flow pass blocked: too many binder objects in script heaps");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        uintptr_t exec = 0;
+        size_t matched_binders = 0;
+        for (size_t i = 0; i < objects.binder_count; ++i) {
+            const auto b = objects.binders[i];
+            if (!readable(b, 0x18u) || read<uintptr_t>(b + 8u) != runner)
+                continue;
+            const auto candidate_exec = read<uintptr_t>(b + 16u);
+            if (has_type(candidate_exec, types.executor)) {
+                exec = candidate_exec;
+                ++matched_binders;
+            }
+        }
+        if (matched_binders != 1u || !readable(exec, 0x30u)) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Story Flow pass blocked: expected 1 binder for story runner, found %zu",
+                          matched_binders);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        const auto beh_dict = read<uintptr_t>(exec + 0x28u);
+        if (!dictionary_header_ok(beh_dict)) {
+            log_warn_fmt(flow.log_, "Story Flow pass blocked: executor behaviour dictionary is invalid");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        const auto dict_entries = read<uintptr_t>(beh_dict + 0x10u);
+        const auto dict_count = read<int32_t>(beh_dict + 0x18u);
+        const auto key_off = read<uint8_t>(beh_dict + 0x29u);
+        const auto val_off = read<uint16_t>(beh_dict + 0x2Cu);
+        if (dict_count <= 0 || dict_count > 100000 || !readable(dict_entries, 0x28u)) {
+            log_warn_fmt(flow.log_, "Story Flow pass blocked: executor behaviour dictionary has no readable entries");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        const auto stride = read<uint32_t>(dict_entries + 0x10u);
+        if (stride > 128u || key_off < 8u || val_off < key_off + 4u ||
+            static_cast<uint32_t>(val_off) + 16u > stride ||
+            !readable(dict_entries + 0x28u, static_cast<size_t>(stride) * static_cast<size_t>(dict_count))) {
+            log_warn_fmt(flow.log_, "Story Flow pass blocked: executor behaviour dictionary layout mismatch");
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        uintptr_t beh = 0;
+        bool descriptor_mismatch = false;
+        for (int32_t i = 0; i < dict_count; ++i) {
+            const auto entry = dict_entries + 0x28u + static_cast<uintptr_t>(stride) * static_cast<size_t>(i);
+            if (read<int32_t>(entry) < 0 || read<uint32_t>(entry + key_off) != flow.node_)
+                continue;
+            const auto desc = read<uintptr_t>(entry + val_off);
+            if (!has_type(desc, types.descriptor) || !readable(desc, 0x0Cu) ||
+                read<uint32_t>(desc + 8u) != flow.node_) {
+                descriptor_mismatch = true;
+                break;
+            }
+            beh = read<uintptr_t>(entry + val_off + 8u);
+            break;
+        }
+        if (descriptor_mismatch || !beh) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          descriptor_mismatch
+                              ? "Story Flow pass blocked: executor descriptor mismatch for node 0x%08X"
+                              : "Story Flow pass blocked: executor has no behaviour for node 0x%08X",
+                          flow.node_);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        if (!has_type(beh, types.behaviour) || !readable(beh, 0x80u)) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Story Flow pass blocked: node 0x%08X is not a content behaviour (17CA1D94:T4883)",
+                          flow.node_);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        const auto beh_data = read<uintptr_t>(beh + 0x70u);
+        const ContentTypeInfo* matched_ct = nullptr;
+        for (const auto& ct : content_types) {
+            if (has_type(beh_data, type_record(story, ct.type_index))) {
+                matched_ct = &ct;
+                break;
+            }
+        }
+        if (!matched_ct) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Story Flow pass blocked: content node 0x%08X data type does not accept a result code",
+                          flow.node_);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+        if (flow.pass_code_ < 0 || flow.pass_code_ > matched_ct->max_code) {
+            char msg[192]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Story Flow pass blocked: result code %d exceeds max %d for node 0x%08X (type 0x%08X)",
+                          flow.pass_code_, matched_ct->max_code, flow.node_, matched_ct->node_type);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        const bool waiting = read<uint32_t>(beh + 0x08u) == flow.node_ &&
+                             read<uint32_t>(beh + 0x78u) == 0u &&
+                             read<uint8_t>(beh + 0x7Eu) == 1u &&
+                             (read<uint64_t>(beh + 0x58u) | read<uint64_t>(beh + 0x60u)) != 0ull;
+        if (!waiting) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Story Flow pass blocked: behaviour for node 0x%08X is not waiting for a result",
+                          flow.node_);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        const auto deferred = read<uintptr_t>(beh + 0x10u);
+        if (!has_type(deferred, types.deferred) || !readable(deferred, 0x18u) ||
+            read<uintptr_t>(deferred + 0x10u) == 0u) {
+            char msg[160]{};
+            std::snprintf(msg, sizeof(msg),
+                          "Story Flow pass blocked: node 0x%08X has no subscribed Deferred sink",
+                          flow.node_);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+            return;
+        }
+
+        if (read<uint32_t>(story + 0xF8u) <= result_handler) {
+            flow.waiting_for_ = "Story Flow pass: story program lacks the expected result handler";
+            return;
+        }
+
+        if (!tick.vm.call(story, result_handler,
+                          {beh, static_cast<uint64_t>(flow.pass_code_), 1ull}))
+            return;
+
+        char msg[160]{};
+        std::snprintf(msg, sizeof(msg),
+                      "Story Flow pass: delivered result code %d to node 0x%08X",
+                      flow.pass_code_, flow.node_);
+        log_info_fmt(flow.log_, msg);
+        flow.refresh_requested_ = true;
+        flow.refresh_deadline_ = now + request_timeout;
+        flow.finish(FlowStatus::completed);
+        return;
+    }
+
+    // 3. Flow jump completion poll / initiation.
     if (flow.status_ == FlowStatus::running) {
         if (!valid_controller(flow.controller_, types)) {
             flow.finish(FlowStatus::unavailable);
@@ -505,35 +1104,63 @@ void StoryFlow::run_on_story_thread(void* user)
             return;
         const auto runner = read<uintptr_t>(flow.controller_ + 16u);
         const auto context = read<uintptr_t>(runner + 8u);
-        if (running == 0) {
+        const bool is_flow_running = vm_bool(running);
+        flow.flow_running_ = is_flow_running;
+        if (!is_flow_running) {
             (void)tick.vm.call(shared, start_flow, {flow.controller_});
+            if (flow.log_)
+                flow.log_(true, "Story Flow blocked (completion): flow stopped after jump; restarted flow");
             flow.finish(FlowStatus::blocked);
         } else {
-            const bool arrived = has_type(context, type_record(shared, 19552)) &&
-                readable(context, 0x28u) &&
+            const bool context_ok = has_type(context, types.context) && readable(context, 0x28u);
+            if (context_ok && dictionary_collect_nodes(read<uintptr_t>(context + 0x18u), tick.active_nodes)) {
+                flow.active_nodes_ = tick.active_nodes;
+                flow.snapshot_valid_ = true;
+                flow.snapshot_next_auto_refresh_ = now + auto_refresh_interval;
+            }
+            const bool arrived = context_ok &&
                 (dictionary_has_node(read<uintptr_t>(context + 0x18u), flow.node_) ||
                  dictionary_has_node(read<uintptr_t>(context + 0x20u), flow.node_));
+            if (!arrived && flow.log_)
+                flow.log_(true, "Story Flow blocked (completion): target node not present in active or finished flow sets");
             flow.finish(arrived ? FlowStatus::completed : FlowStatus::blocked);
         }
         return;
     }
 
     bool active = false;
-    NativeCallContext player_id{};
-    if (flow.natives_->invoke(natives::PLAYER::PLAYER_ID, player_id) != VISE_OK ||
-        player_id.return_count == 0) {
-        flow.waiting_for_ = "Story Flow: local player index is unavailable on the story thread";
-        return;
-    }
+    // PLAYER::_GET_PLAYER_CHARACTER_HASH (0x04500A90 -> 0x004B0330) expects the
+    // single-player slot index 0 (PLAYER::PLAYER_ID returns a 64-bit object pointer).
     NativeCallContext player{};
-    player.push_i32(static_cast<int32_t>(player_id.returns[0]));
+    player.push_i32(0);
     NativeCallContext saving{};
     const auto player_status = flow.natives_->invoke(natives::PLAYER::_GET_PLAYER_CHARACTER_HASH, player);
     const auto save_status = flow.natives_->invoke(natives::MISC::_IS_SAVE_IN_PROGRESS, saving);
     const auto character = static_cast<uint32_t>(player.returns[0]);
-    if (!flow.update_mission_flag(now, active) || active || now < flow.cooldown_until_ ||
-        player_status != VISE_OK || (character != jason && character != lucia) ||
-        (save_status == VISE_OK && saving.returns[0] != 0)) {
+    const char* block_reason = nullptr;
+    char block_detail[128]{};
+    if (!flow.update_mission_flag(now, active)) {
+        block_reason = "mission flag is unreadable";
+    } else if (active) {
+        block_reason = "mission is active";
+    } else if (now < flow.cooldown_until_) {
+        block_reason = "mission teardown cooldown is active";
+    } else if (player_status != VISE_OK) {
+        std::snprintf(block_detail, sizeof(block_detail),
+                      "PLAYER::_GET_PLAYER_CHARACTER_HASH failed (status=%d)",
+                      static_cast<int>(player_status));
+        block_reason = block_detail;
+    } else if (character != jason && character != lucia) {
+        std::snprintf(block_detail, sizeof(block_detail),
+                      "unexpected player character hash 0x%08X (expected Jason or Lucia)", character);
+        block_reason = block_detail;
+    } else if (save_status == VISE_OK && saving.returns[0] != 0) {
+        block_reason = "save is in progress";
+    }
+    if (block_reason) {
+        char msg[192]{};
+        std::snprintf(msg, sizeof(msg), "Story Flow blocked (preflight): %s", block_reason);
+        log_warn_fmt(flow.log_, msg);
         flow.finish(FlowStatus::blocked);
         return;
     }
@@ -575,6 +1202,11 @@ void StoryFlow::run_on_story_thread(void* user)
     const auto runner = read<uintptr_t>(controller + 16u);
     if (!readable(runner, 0x21u) || read<uint8_t>(runner + 0x20u) == 0 ||
         read<uint8_t>(controller + 56u) != 0) {
+        if (flow.log_) {
+            const bool busy = read<uint8_t>(controller + 56u) != 0;
+            flow.log_(true, busy ? "Story Flow blocked (controller): another flow jump is already in progress"
+                                 : "Story Flow blocked (controller): story runner is not ticking");
+        }
         flow.finish(FlowStatus::blocked);
         return;
     }
@@ -602,12 +1234,13 @@ void StoryFlow::run_on_story_thread(void* user)
     std::memcpy(reinterpret_cast<void*>(set + 8u), &fields, sizeof(fields));
     if (!tick.vm.call(collections, set_add, {set, flow.node_}, &added))
         return;
-    if (!added || read<uint64_t>(gc_count) != gc_before) {
+    if (!vm_bool(added) || read<uint64_t>(gc_count) != gc_before) {
         flow.finish(FlowStatus::unavailable);
         return;
     }
 
     flow.controller_ = controller;
+    flow.cached_controller_ = controller;
     uint64_t running = 0;
     uint64_t task = 0;
     if (!tick.vm.call(shared, stop_flow, {controller}) ||
@@ -618,11 +1251,23 @@ void StoryFlow::run_on_story_thread(void* user)
         }
         return;
     }
-    if (running || read<uint64_t>(gc_count) != gc_before || !has_type(set, set_type) ||
-        read<uint64_t>(set + 24u) != comparer ||
-        !tick.vm.call(shared, jump_flow, {controller, set, 30, 0, 1}, &task) || !task) {
+    const bool still_running = vm_bool(running);
+    const bool gc_changed = read<uint64_t>(gc_count) != gc_before || !has_type(set, set_type) ||
+                            read<uint64_t>(set + 24u) != comparer;
+    const bool jump_refused = !still_running && !gc_changed &&
+                              (!tick.vm.call(shared, jump_flow, {controller, set, 30, 0, 1}, &task) || !task);
+    if (still_running || gc_changed || jump_refused) {
         if (!tick.vm.failed) {
             (void)tick.vm.call(shared, start_flow, {controller});
+            if (flow.log_) {
+                const char* why = still_running ? "StopFlow left story flow still running"
+                                : gc_changed ? "VM GC invalidated target set before Jump"
+                                             : "Jump returned no task";
+                char msg[192]{};
+                std::snprintf(msg, sizeof(msg), "Story Flow blocked (jump): %s (raw=0x%llX)",
+                              why, static_cast<unsigned long long>(running));
+                flow.log_(true, msg);
+            }
             flow.finish(FlowStatus::blocked);
         }
         return;
@@ -630,6 +1275,145 @@ void StoryFlow::run_on_story_thread(void* user)
     flow.status_ = FlowStatus::running;
     flow.waiting_for_ = "Story Flow: the story controller did not finish the jump";
     flow.deadline_ = now + jump_timeout;
+#else
+    (void)user;
+#endif
+}
+
+bool StoryFlow::set_running_sync(uintptr_t thread, bool run) noexcept
+{
+#if defined(_WIN32)
+    if (!jump_supported_ || vm_faulted_ || !thread)
+        return false;
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock())
+        return false;
+    const auto now = Clock::now();
+    expire_request(now);
+    if (op_ != Op::none)
+        return false;
+
+    ToggleCall call{*this, thread, {image_, thread, false, false}, 0, run, false, {}};
+    const auto report = invoke_guarded(toggle_on_story_thread, &call);
+    if (report.faulted || call.vm.failed) {
+        if (call.vm.entered) {
+            (void)invoke_guarded([](void* user) {
+                auto& toggle = *static_cast<ToggleCall*>(user);
+                *reinterpret_cast<volatile uint8_t*>(toggle.thread + 0x10u) =
+                    toggle.original_vm_state;
+            }, &call);
+            vm_faulted_ = true;
+        }
+        if (log_) {
+            log_(true, call.vm.entered
+                           ? "Story Flow: VM call did not complete during set_running"
+                           : "Story Flow: fault while probing script context during set_running");
+        }
+        cached_controller_ = 0;
+        return false;
+    }
+    return call.succeeded;
+#else
+    (void)thread;
+    (void)run;
+    return false;
+#endif
+}
+
+void StoryFlow::toggle_on_story_thread(void* user)
+{
+#if defined(_WIN32)
+    auto& toggle = *static_cast<ToggleCall*>(user);
+    auto& flow = toggle.flow;
+    if (!readable(toggle.thread, 0x98u) || read<uint8_t>(toggle.thread + 0x10u) != 1u)
+        return;
+    const auto root = read<uintptr_t>(toggle.thread + 0x20u);
+    const auto story = imported(root, story_program);
+    const auto shared = imported(root, shared_program);
+    if (!story || !shared || !imported(root, story_modes))
+        return;
+    if (read<uint32_t>(shared + 0xF8u) <= is_running)
+        return;
+
+    const auto slots = static_cast<uintptr_t>(__readgsqword(0x58));
+    const auto block = [&](uint32_t slot) -> uintptr_t {
+        const auto address = slots + slot * sizeof(uintptr_t);
+        if (!readable(address, sizeof(uintptr_t)))
+            return 0;
+        const auto candidate = read<uintptr_t>(address);
+        return readable(candidate + 0x1470u, 16u) &&
+               read<uintptr_t>(candidate + 0x1478u) == toggle.thread ? candidate : 0;
+    };
+    if (!find_story_tls(read<uint32_t>(flow.image_ + tls_index_rva), block))
+        return;
+
+    toggle.original_vm_state = read<uint8_t>(toggle.thread + 0x10u);
+
+    const RuntimeTypes types{
+        type_record(shared, 17881),
+        type_record(shared, 15749),
+        type_record(shared, 3830),
+        type_record(story, 3869),
+        type_record(shared, 7817),
+        type_record(shared, 11823),
+        type_record(shared, 19552),
+        type_record(shared, 14843),
+        0, 0, 0, 0, 0,
+    };
+
+    uintptr_t controller = flow.cached_controller_;
+    uintptr_t runner = 0;
+    uintptr_t context = 0;
+    if (!valid_controller_context(controller, types, runner, context)) {
+        controller = 0;
+        const auto young = read<uintptr_t>(flow.young_heap_);
+        const auto old = read<uintptr_t>(flow.old_heap_);
+        HeapObjects objects{};
+        uintptr_t budget = 1u << 30;
+        scan_heap(old, budget, types, objects);
+        if (young != old)
+            scan_heap(young, budget, types, objects);
+        if (objects.duplicate || objects.story_controller_count != 1u || !objects.any_controller ||
+            !valid_controller_context(objects.any_controller, types, runner, context))
+            return;
+        controller = objects.any_controller;
+    }
+
+    if (read<uint8_t>(controller + 56u) != 0u)
+        return;
+
+    uint64_t running = 0;
+    if (!toggle.vm.call(shared, is_running, {controller}, &running))
+        return;
+
+    const auto now = Clock::now();
+    const bool was_running = vm_bool(running);
+    flow.cached_controller_ = controller;
+    flow.flow_running_ = was_running;
+    if (dictionary_collect_nodes(read<uintptr_t>(context + 0x18u), toggle.active_nodes))
+        flow.active_nodes_ = toggle.active_nodes;
+    flow.snapshot_valid_ = true;
+    flow.snapshot_next_auto_refresh_ = now + auto_refresh_interval;
+
+    if (was_running == toggle.desired) {
+        toggle.succeeded = true;
+        return;
+    }
+
+    if (!toggle.vm.call(shared, toggle.desired ? start_flow : stop_flow, {controller}))
+        return;
+
+    running = 0;
+    if (!toggle.vm.call(shared, is_running, {controller}, &running))
+        return;
+
+    const bool now_running = vm_bool(running);
+    flow.flow_running_ = now_running;
+    if (dictionary_collect_nodes(read<uintptr_t>(context + 0x18u), toggle.active_nodes))
+        flow.active_nodes_ = toggle.active_nodes;
+    flow.snapshot_valid_ = true;
+    flow.snapshot_next_auto_refresh_ = now + auto_refresh_interval;
+    toggle.succeeded = (now_running == toggle.desired);
 #else
     (void)user;
 #endif

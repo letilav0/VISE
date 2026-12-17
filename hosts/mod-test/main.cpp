@@ -10,7 +10,9 @@
 #include <vise/gps_route.hpp>
 #include <vise/hud_hint.hpp>
 #include <vise/interaction_text.hpp>
+#include <vise/clothing_inventory.hpp>
 #include <vise/item_give.hpp>
+#include <vise/subtitle.hpp>
 #include <vise/model_outfits.hpp>
 #include <vise/object_spawn.hpp>
 #include <vise/native_registry.hpp>
@@ -26,12 +28,14 @@
 #include <vise/offline_plugin.hpp>
 #include <vise.hpp>
 #include <vise_luau.h>
+#include <vise_story.hpp>
 
 #include "../../plugins/luau/src/storage.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -478,6 +482,21 @@ constexpr std::pair<uint64_t, const char*> vise_builtin_natives[] = {
     {vise::core::timecycle_var_clear_native_hash, vise::core::timecycle_var_clear_native_name},
     {vise::core::timecycle_var_get_native_hash, vise::core::timecycle_var_get_native_name},
     {vise::core::vehicle_create_native_hash, vise::core::vehicle_create_native_name},
+    {vise::story::flow_run_hash, "VISE::_FLOW_RUN"},
+    {vise::story::mission_active_hash, "VISE::_IS_MISSION_ACTIVE"},
+    {vise::story::flow_status_hash, "VISE::_FLOW_STATUS"},
+    {vise::story::save_write_count_hash, "VISE::_STORY_SAVE_WRITE_COUNT"},
+    {vise::story::flow_is_running_hash, "VISE::_FLOW_IS_RUNNING"},
+    {vise::story::flow_active_count_hash, "VISE::_FLOW_ACTIVE_COUNT"},
+    {vise::story::flow_active_node_hash, "VISE::_FLOW_ACTIVE_NODE"},
+    {vise::story::flow_refresh_hash, "VISE::_FLOW_REFRESH"},
+    {vise::story::flow_pass_node_hash, "VISE::_FLOW_PASS_NODE"},
+    {vise::core::subtitle_show_native_hash, vise::core::subtitle_show_native_name},
+    {vise::core::subtitle_clear_native_hash, vise::core::subtitle_clear_native_name},
+    {vise::core::wardrobe_item_count_native_hash, vise::core::wardrobe_item_count_native_name},
+    {vise::core::wardrobe_get_item_native_hash, vise::core::wardrobe_get_item_native_name},
+    {vise::core::wardrobe_has_item_native_hash, vise::core::wardrobe_has_item_native_name},
+    {vise::core::wardrobe_add_item_native_hash, vise::core::wardrobe_add_item_native_name},
 };
 
 // The fake game and what one test file reported.
@@ -493,8 +512,24 @@ struct FakePicture {
     fs::path file;
 };
 
+struct FakeServedText {
+    uint32_t hash = 0;
+    std::string text;
+    bool served = false;
+};
+
 struct Game {
     std::map<uint64_t, FakePicture> pictures;
+    bool phone_home_active = true;
+    uint32_t phone_overlay_token = 0;
+    char phone_overlay_label[64]{};
+    uint32_t phone_focused_app = 0;
+    uint32_t phone_focused_kind = VISE_GAMEUI_PHONE_FOCUS_NONE;
+    int32_t phone_focused_slot = -1;
+    uint64_t phone_fill_generation = 0;
+    uint64_t phone_clear_generation = 0;
+    uint64_t phone_change_generation = 0;
+    std::vector<FakeServedText> served_text;
     std::vector<std::unique_ptr<FakeNative>> natives;
     std::map<std::string, FakeNative*, std::less<>> by_name;
     std::vector<std::string> logs;
@@ -536,6 +571,12 @@ struct Game {
             n->out_bufs.clear();
             n->calls.clear();
         }
+        phone_overlay_token = 0;
+        phone_overlay_label[0] = '\0';
+        phone_focused_app = 0;
+        phone_focused_kind = VISE_GAMEUI_PHONE_FOCUS_NONE;
+        phone_focused_slot = -1;
+        served_text.clear();
     }
 };
 
@@ -617,6 +658,119 @@ vise_status_t VISE_CALL fake_picture_load(
 vise_status_t VISE_CALL fake_picture_release(void* ctx, uint64_t key) noexcept
 {
     return static_cast<Game*>(ctx)->pictures.erase(key) != 0u ? VISE_OK : VISE_ERR_NOT_FOUND;
+}
+
+bool fake_label_ok(const char* text, std::size_t limit, std::size_t& out_len)
+{
+    out_len = 0;
+    if (!text)
+        return false;
+    while (out_len < limit && text[out_len] != '\0') {
+        const auto ch = static_cast<unsigned char>(text[out_len]);
+        if (ch < 0x20u || ch == 0x7Fu)
+            return false;
+        ++out_len;
+    }
+    return text[out_len] == '\0' && out_len > 0;
+}
+
+vise_status_t VISE_CALL fake_phone_screen_state(void* ctx, vise_gameui_phone_state_v1* out) noexcept
+{
+    if (!ctx || !out || out->size < sizeof(vise_gameui_phone_state_v1))
+        return VISE_ERR_INVALID_ARG;
+    const auto& game = *static_cast<const Game*>(ctx);
+    const uint32_t size = out->size;
+    *out = {};
+    out->size = size;
+    out->home_active = game.phone_home_active ? 1u : 0u;
+    out->native_overlay_busy = game.phone_overlay_token != 0u ? 1u : 0u;
+    out->focused_app_id = game.phone_focused_app;
+    out->focused_app_kind = game.phone_focused_kind;
+    out->focused_slot = game.phone_focused_slot;
+    out->home_fill_generation = game.phone_fill_generation;
+    out->home_clear_generation = game.phone_clear_generation;
+    out->home_change_generation = game.phone_change_generation;
+    out->overlay_token = game.phone_overlay_token;
+    std::memcpy(out->overlay_label, game.phone_overlay_label, sizeof(out->overlay_label));
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL fake_phone_overlay_set(void* ctx, uint32_t token, int32_t active,
+                                              const char* label) noexcept
+{
+    if (!ctx)
+        return VISE_ERR_INVALID_ARG;
+    auto& game = *static_cast<Game*>(ctx);
+    if (active != 0) {
+        if (!game.phone_home_active)
+            return VISE_ERR_UNAVAILABLE;
+        if (token == 0u)
+            return VISE_ERR_INVALID_ARG;
+        char stored[64]{};
+        if (label && label[0] != '\0') {
+            std::size_t length = 0;
+            if (!fake_label_ok(label, 63u, length))
+                return VISE_ERR_INVALID_ARG;
+            std::memcpy(stored, label, length);
+        }
+        std::memcpy(game.phone_overlay_label, stored, sizeof(stored));
+        game.phone_overlay_token = token;
+        game.phone_focused_kind = VISE_GAMEUI_PHONE_FOCUS_NATIVE_OVERLAY;
+        game.phone_focused_app = token;
+        ++game.phone_change_generation;
+        return VISE_OK;
+    }
+    if (game.phone_overlay_token == 0u)
+        return VISE_OK;
+    if (token != 0u && token != game.phone_overlay_token)
+        return VISE_ERR_NOT_FOUND;
+    game.phone_overlay_token = 0u;
+    game.phone_overlay_label[0] = '\0';
+    if (game.phone_focused_kind == VISE_GAMEUI_PHONE_FOCUS_NATIVE_OVERLAY) {
+        game.phone_focused_kind = VISE_GAMEUI_PHONE_FOCUS_NONE;
+        game.phone_focused_app = 0u;
+    }
+    ++game.phone_change_generation;
+    return VISE_OK;
+}
+
+vise_status_t VISE_CALL fake_text_set(void* ctx, uint32_t hash, const char* text) noexcept
+{
+    if (!ctx || hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+    std::size_t length = 0;
+    if (!fake_label_ok(text, 255u, length))
+        return VISE_ERR_INVALID_ARG;
+    auto& game = *static_cast<Game*>(ctx);
+    try {
+        for (auto& slot : game.served_text) {
+            if (slot.hash == hash) {
+                slot.text.assign(text, length);
+                slot.served = true;
+                return VISE_OK;
+            }
+        }
+        if (game.served_text.size() >= 512u)
+            return VISE_ERR_OUT_OF_MEMORY;
+        game.served_text.push_back(FakeServedText{hash, std::string(text, length), true});
+        return VISE_OK;
+    } catch (const std::bad_alloc&) {
+        return VISE_ERR_OUT_OF_MEMORY;
+    }
+}
+
+vise_status_t VISE_CALL fake_text_clear(void* ctx, uint32_t hash) noexcept
+{
+    if (!ctx || hash == 0u)
+        return VISE_ERR_INVALID_ARG;
+    auto& game = *static_cast<Game*>(ctx);
+    for (auto& slot : game.served_text) {
+        if (slot.hash == hash && slot.served) {
+            slot.served = false;
+            return VISE_OK;
+        }
+    }
+    return VISE_ERR_NOT_FOUND;
 }
 
 vise_status_t fake_native(void* user, vise::core::NativeCallContext& ctx) noexcept
@@ -1156,6 +1310,8 @@ struct Options {
     double tick = 0.05;
     bool verbose = false;
     bool keep = false;
+    bool bail = false;
+    bool list_only = false;
 };
 
 [[noreturn]] void usage(const std::string& problem)
@@ -1163,7 +1319,7 @@ struct Options {
     throw std::invalid_argument(
         problem +
         "\nusage: vise-mod-test <mod scripts folder> [--tests <folder>] [--filter <text>]\n"
-        "                     [--seconds <game seconds per file>] [--tick <seconds>] [--verbose] [--keep]\n"
+        "                     [--seconds <game seconds per file>] [--tick <seconds>] [--verbose] [--keep] [--bail] [--list]\n"
         "                     [--json <path|->] [--junit <path>]\n"
         "                     [--lib <VISE scripts/lib>] [--natives <natives.json>] [--plugin <vise-luau>]");
 }
@@ -1217,6 +1373,10 @@ Options parse_options(const std::vector<std::string>& args)
             o.verbose = true;
         else if (a == "--keep")
             o.keep = true;
+        else if (a == "--bail")
+            o.bail = true;
+        else if (a == "--list")
+            o.list_only = true;
         else if (a.starts_with("--"))
             usage("unknown option " + a);
         else if (o.mod.empty())
@@ -1601,6 +1761,10 @@ FileOutcome run_file(const Options& o, const std::vector<vise::core::NativeMapEn
     gameui.picture_load = &fake_picture_load;
     gameui.picture_rgba = &fake_picture_rgba;
     gameui.picture_release = &fake_picture_release;
+    gameui.phone_screen_state = &fake_phone_screen_state;
+    gameui.phone_overlay_set = &fake_phone_overlay_set;
+    gameui.text_set = &fake_text_set;
+    gameui.text_clear = &fake_text_clear;
     const auto bind_gameui = module.symbol<vise_luau_set_gameui_bridge_fn>("vise_luau_set_gameui_bridge");
     if (bind_gameui && bind_gameui(&gameui) != VISE_OK) {
         luau.stop();
@@ -1647,8 +1811,18 @@ FileOutcome run_file(const Options& o, const std::vector<vise::core::NativeMapEn
     luau.stop();
     active_game = nullptr;
 
+    const auto contains_ci = [](std::string_view haystack, std::string_view needle) {
+        if (needle.empty())
+            return true;
+        auto it = std::search(haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+                              [](char a, char b) {
+                                  return std::tolower(static_cast<unsigned char>(a)) ==
+                                         std::tolower(static_cast<unsigned char>(b));
+                              });
+        return it != haystack.end();
+    };
     for (const auto& r : game.results) {
-        if (!o.filter.empty() && r.name.find(o.filter) == std::string::npos)
+        if (!o.filter.empty() && !contains_ci(r.name, o.filter))
             continue;
         Result recorded = r;
         if (r.ok) {
@@ -1701,6 +1875,15 @@ int run(const std::vector<std::string>& args)
     if (files.empty())
         throw std::invalid_argument("no tests found: put files named <name>.test.luau in '" + utf8(o.tests) + "'");
 
+    if (o.list_only) {
+        for (const auto& file : files) {
+            const auto rel = fs::relative(file, o.mod, ec);
+            const auto shown = utf8(!ec && !rel.empty() && *rel.begin() != ".." ? rel : file);
+            std::printf("%s\n", shown.c_str());
+        }
+        return 0;
+    }
+
     const auto run_start = std::chrono::steady_clock::now();
     unsigned passed = 0, failed = 0;
     std::vector<FileOutcome> outcomes;
@@ -1713,7 +1896,10 @@ int run(const std::vector<std::string>& args)
         auto outcome = run_file(o, map.entries, file, shown, annotated);
         passed += outcome.passed;
         failed += outcome.failed;
+        const bool should_bail = o.bail && outcome.failed > 0;
         outcomes.push_back(std::move(outcome));
+        if (should_bail)
+            break;
     }
     const double total_duration_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - run_start).count();

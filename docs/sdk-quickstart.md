@@ -10,14 +10,16 @@ For the full ABI specification and `1.0.2.1` native tables, see [docs/abi.md](ab
 
 - **Windows x64:** Visual Studio 2022 (MSVC C11 / C++20) and CMake `>= 3.24`.
 - **SDK package:** Download and extract `VISE-Offline-Luau-*-windows-x64.zip` (e.g. to `C:\SDK\VISE-Offline-Luau-0.1.0-windows-x64`). It ships:
-  - `include/` — `vise.h` (C11 ABI 1.6), `vise.hpp` (thin C++20 wrapper), `vise_natives.hpp` (1.0.2.1 hash constants), `vise_game.hpp` (header-only C++20 game helpers), and `vise_story.hpp` (1.0.2.1 Story Flow catalog & helpers).
+  - `include/` — `vise.h` (C11 ABI 1.7), `vise.hpp` (thin C++20 wrapper), `vise_natives.hpp` (1.0.2.1 hash constants), `vise_game.hpp` (header-only C++20 game helpers), and `vise_story.hpp` (1.0.2.1 Story Flow catalog & helpers).
   - `lib/cmake/VISE/` — CMake config exporting `vise::sdk` (C11) and `vise::sdk_cpp` (C++20).
   - `bin/vise-sdk-host.exe` — offline plugin host for testing `.asi` modules without launching GTA VI.
   - `examples/sdk-consumer/` — ready-to-build C11 and C++20 consumer project.
 
 ---
 
-## 1. Minimal C11 and C++20 Plugins (ABI 1.6)
+## 1. Minimal C11 and C++20 Plugins (ABI 1.7)
+
+Built-in natives you can call once `invoke_native` is live on `1.0.2.1` (see [story-flow.md](story-flow.md) and [luau-cookbook.md](luau-cookbook.md)): `VISE::_SHOW_SUBTITLE` / `_CLEAR_SUBTITLE`, `VISE::_WARDROBE_ITEM_COUNT` / `_WARDROBE_GET_ITEM` / `_WARDROBE_HAS_ITEM` / `_WARDROBE_ADD_ITEM`, and `VISE::_FLOW_IS_RUNNING` / `_FLOW_ACTIVE_COUNT` / `_FLOW_ACTIVE_NODE` / `_FLOW_REFRESH` / `_FLOW_PASS_NODE`. Dynamic text hashes and phone home occupancy are `text_set` / `text_clear` and `phone_screen_state` / `phone_overlay_set` on `vise_gameui_api_v1` ([ui/c-abi.md](ui/c-abi.md)). Luau binds the phone pair as `vise.gameui.phone.screen_state` and `overlay_set`.
 
 Every VISE `.asi` exports two `extern "C"` entry points declared by `VISE_PLUGIN_ENTRY` (`vise_plugin_init`) and `VISE_PLUGIN_SHUTDOWN` (`vise_plugin_shutdown`). Only C types cross the DLL boundary; always verify host compatibility before calling any vtable function.
 

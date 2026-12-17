@@ -243,6 +243,8 @@ public:
     uint32_t load_font(const std::string& relative_path, float size_px,
                        float rasterizer_density = 1.0f);
     int push_font(uint32_t font_id);
+    // Rebuilds the font atlas before the next frame (a new text weight was asked for).
+    void request_font_rebuild() noexcept;
     void pop_font();
     void measure_text(const char* text, uint32_t font_id, float* out_w, float* out_h);
     void draw_text_ex(float x, float y, const char* text,
@@ -486,6 +488,7 @@ private:
     bool keep_font_srv_slot_ = false;
     bool imgui_in_frame_ = false;
     float ui_scale_ = 1.0f;
+    float font_ui_scale_ = 1.0f;
     int font_push_depth_ = 0;
     int clip_push_depth_ = 0;
 

@@ -142,7 +142,71 @@ std::map<std::string, std::string> hints(std::string_view json)
     }
     return found;
 }
+struct ViseBuiltin {
+    std::string_view name;
+    uint64_t hash;
+};
+
+// Exact 64-bit hashes from core/include/vise/*.hpp and sdk/include/vise_story.hpp.
+constexpr ViseBuiltin kViseBuiltins[] = {
+    {"VISE::_SHOW_HINT", 0x56495345484E5431ull},
+    {"VISE::_SET_INTERACTION_PROMPT_TEXT", 0x5649534549505431ull},
+    {"VISE::_SET_TEXT_LABEL", 0x5649534554584C31ull},
+    {"VISE::_CLEAR_TEXT_LABEL", 0x5649534554584C30ull},
+    {"VISE::_GET_TEXT_LABEL", 0x5649534554584C47ull},
+    {"VISE::_ADD_TEXT_MESSAGE", 0x5649534554584D31ull},
+    {"VISE::_LOAD_OUTFIT_COLLECTION", 0x564953454F434C31ull},
+    {"VISE::_REQUEST_MODEL_OUTFIT", 0x564953454D4F5231ull},
+    {"VISE::_GET_OUTFIT_COLLECTION_ITEM", 0x564953454F434931ull},
+    {"VISE::_CREATE_VEHICLE", 0x5649534543525631ull},
+    {"VISE::_CREATE_PED", 0x5649534550454431ull},
+    {"VISE::_CREATE_OBJECT", 0x5649534543524F31ull},
+    {"VISE::_GIVE_ITEM_TO_PED", 0x5649534547495631ull},
+    {"VISE::_SHOW_OBJECTIVE", 0x564953454F424A31ull},
+    {"VISE::_CLEAR_OBJECTIVE", 0x564953454F424A30ull},
+    {"VISE::_START_GPS_ROUTE", 0x5649534547505331ull},
+    {"VISE::_ADD_CASH", 0x5649534543415331ull},
+    {"VISE::_GET_BANK_BALANCE", 0x5649534542414E4Bull},
+    {"VISE::_LX_BANK", 0x4C5842414E4B3031ull},
+    {"VISE::_SET_TIMECYCLE_VAR_OVERRIDE", 0x5649534554435631ull},
+    {"VISE::_CLEAR_TIMECYCLE_VAR_OVERRIDE", 0x5649534554435630ull},
+    {"VISE::_GET_TIMECYCLE_VAR", 0x5649534554435647ull},
+    {"VISE::_FLOW_RUN", 0x5649534553544F01ull},
+    {"VISE::_IS_MISSION_ACTIVE", 0x5649534553544F02ull},
+    {"VISE::_FLOW_STATUS", 0x5649534553544F03ull},
+    {"VISE::_STORY_SAVE_WRITE_COUNT", 0x5649534553544F04ull},
+    {"VISE::_FLOW_IS_RUNNING", 0x5649534553544F05ull},
+    {"VISE::_FLOW_ACTIVE_COUNT", 0x5649534553544F06ull},
+    {"VISE::_FLOW_ACTIVE_NODE", 0x5649534553544F07ull},
+    {"VISE::_FLOW_REFRESH", 0x5649534553544F08ull},
+    {"VISE::_FLOW_PASS_NODE", 0x5649534553544F09ull},
+    {"VISE::_SHOW_SUBTITLE", 0x5649534553554231ull},
+    {"VISE::_CLEAR_SUBTITLE", 0x5649534553554230ull},
+    {"VISE::_WARDROBE_ITEM_COUNT", 0x5649534557524443ull},
+    {"VISE::_WARDROBE_GET_ITEM", 0x5649534557524447ull},
+    {"VISE::_WARDROBE_HAS_ITEM", 0x5649534557524448ull},
+    {"VISE::_WARDROBE_ADD_ITEM", 0x5649534557524441ull},
+};
 } // namespace
+
+Catalog::Catalog()
+{
+    seed_vise_builtins();
+}
+
+void Catalog::seed_vise_builtins()
+{
+    for (const auto& builtin : kViseBuiltins) {
+        const auto key = upper(builtin.name);
+        const auto [it, inserted] = entries_.emplace(key, Native{builtin.hash, {}});
+        if (!inserted)
+            it->second.hash = builtin.hash;
+        const auto suffix = key.substr(key.rfind(':') + 1);
+        auto& alias = aliases_[suffix];
+        if (std::find(alias.begin(), alias.end(), key) == alias.end())
+            alias.push_back(key);
+    }
+}
 
 bool Catalog::load(const fs::path& profile)
 {
@@ -165,15 +229,21 @@ bool Catalog::load(const fs::path& profile)
             continue;
         auto signatures = hints(json);
         Catalog next;
+        std::size_t loaded = 0;
         for (const auto& entry : map.entries) {
             if (!entry.hash || entry.name.empty())
                 continue;
             const auto name = upper(entry.name);
             auto it = signatures.find(name);
-            next.entries_.emplace(name, Native{entry.hash, it == signatures.end() ? "" : it->second});
-            next.aliases_[name.substr(name.rfind(':') + 1)].push_back(name);
+            const std::string hint = it == signatures.end() ? "" : it->second;
+            const auto [placed, inserted] = next.entries_.emplace(name, Native{entry.hash, hint});
+            if (inserted)
+                next.aliases_[name.substr(name.rfind(':') + 1)].push_back(name);
+            else if (placed->second.hint.empty() && !hint.empty())
+                placed->second.hint = hint;
+            ++loaded;
         }
-        if (next.size()) {
+        if (loaded != 0) {
             *this = std::move(next);
             return true;
         }

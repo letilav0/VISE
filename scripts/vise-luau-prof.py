@@ -124,6 +124,11 @@ VISE_BUILTIN_NATIVES: dict[str, dict[str, str]] = {
         "hash": "0x5649534543524F31",
         "signature": "u64,v3,b->i32",
     },
+    "VISE::_GIVE_ITEM_TO_PED": {
+        "name": "VISE::_GIVE_ITEM_TO_PED",
+        "hash": "0x5649534547495631",
+        "signature": "h,u32,i32->i32",
+    },
     "VISE::_SHOW_OBJECTIVE": {
         "name": "VISE::_SHOW_OBJECTIVE",
         "hash": "0x564953454F424A31",
@@ -173,6 +178,61 @@ VISE_BUILTIN_NATIVES: dict[str, dict[str, str]] = {
         "name": "VISE::_STORY_SAVE_WRITE_COUNT",
         "hash": "0x5649534553544F04",
         "signature": "->u64",
+    },
+    "VISE::_FLOW_IS_RUNNING": {
+        "name": "VISE::_FLOW_IS_RUNNING",
+        "hash": "0x5649534553544F05",
+        "signature": "->b",
+    },
+    "VISE::_FLOW_ACTIVE_COUNT": {
+        "name": "VISE::_FLOW_ACTIVE_COUNT",
+        "hash": "0x5649534553544F06",
+        "signature": "->u32",
+    },
+    "VISE::_FLOW_ACTIVE_NODE": {
+        "name": "VISE::_FLOW_ACTIVE_NODE",
+        "hash": "0x5649534553544F07",
+        "signature": "u32->u32",
+    },
+    "VISE::_FLOW_REFRESH": {
+        "name": "VISE::_FLOW_REFRESH",
+        "hash": "0x5649534553544F08",
+        "signature": "->b",
+    },
+    "VISE::_FLOW_PASS_NODE": {
+        "name": "VISE::_FLOW_PASS_NODE",
+        "hash": "0x5649534553544F09",
+        "signature": "u32,i32->b",
+    },
+    "VISE::_SHOW_SUBTITLE": {
+        "name": "VISE::_SHOW_SUBTITLE",
+        "hash": "0x5649534553554231",
+        "signature": "buf,i32->u32",
+    },
+    "VISE::_CLEAR_SUBTITLE": {
+        "name": "VISE::_CLEAR_SUBTITLE",
+        "hash": "0x5649534553554230",
+        "signature": "u32->b",
+    },
+    "VISE::_WARDROBE_ITEM_COUNT": {
+        "name": "VISE::_WARDROBE_ITEM_COUNT",
+        "hash": "0x5649534557524443",
+        "signature": "h->u32",
+    },
+    "VISE::_WARDROBE_GET_ITEM": {
+        "name": "VISE::_WARDROBE_GET_ITEM",
+        "hash": "0x5649534557524447",
+        "signature": "h,u32->u32",
+    },
+    "VISE::_WARDROBE_HAS_ITEM": {
+        "name": "VISE::_WARDROBE_HAS_ITEM",
+        "hash": "0x5649534557524448",
+        "signature": "h,u32->b",
+    },
+    "VISE::_WARDROBE_ADD_ITEM": {
+        "name": "VISE::_WARDROBE_ADD_ITEM",
+        "hash": "0x5649534557524441",
+        "signature": "h,u32,u32->b",
     },
 }
 VISE_BUILTIN_BY_HASH: dict[str, dict[str, str]] = {

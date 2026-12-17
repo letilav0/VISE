@@ -965,11 +965,13 @@ public:
                       "    \"font_scale\": %.2f,\n"
                       "    \"menu_opacity\": %.2f,\n"
                       "    \"toggle_vk\": %d,\n"
+                      "    \"picture_previews\": %s,\n"
                       "    \"show_telemetry_hud\": %s,\n"
                       "    \"show_perf_hud\": %s,\n"
                       "    \"gamepad_enabled\": %s,\n"
                       "    \"gamepad_combo\": %d,\n"
                       "    \"sound_haptics\": %s,\n"
+                      "    \"live_hover_previews\": %s,\n"
                       "    \"language\": \"%s\"\n"
                       "  },\n",
                       ui.theme,
@@ -980,11 +982,13 @@ public:
                       static_cast<double>(ui.font_scale),
                       static_cast<double>(ui.menu_opacity),
                       ui.toggle_vk,
+                      ui.picture_previews ? "true" : "false",
                       ui.show_telemetry_hud ? "true" : "false",
                       ui.show_perf_hud ? "true" : "false",
                       ui.gamepad_enabled ? "true" : "false",
                       ui.gamepad_combo,
                       ui.sound_haptics ? "true" : "false",
+                      ui.live_hover_previews ? "true" : "false",
                       esc_lang.c_str());
 
         char tuning_buf[1024]{};
@@ -1125,6 +1129,10 @@ public:
                 (void)menu_settings_detail::try_double_to_int(num, parsed.ui.toggle_vk);
                 recognized = true;
             }
+            if (menu_settings_detail::find_json_bool(obj, "picture_previews", bval)) {
+                parsed.ui.picture_previews = bval;
+                recognized = true;
+            }
             if (menu_settings_detail::find_json_bool(obj, "show_telemetry_hud", bval)) {
                 parsed.ui.show_telemetry_hud = bval;
                 recognized = true;
@@ -1143,6 +1151,10 @@ public:
             }
             if (menu_settings_detail::find_json_bool(obj, "sound_haptics", bval)) {
                 parsed.ui.sound_haptics = bval;
+                recognized = true;
+            }
+            if (menu_settings_detail::find_json_bool(obj, "live_hover_previews", bval)) {
+                parsed.ui.live_hover_previews = bval;
                 recognized = true;
             }
             std::string sval;

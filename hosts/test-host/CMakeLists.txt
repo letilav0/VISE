@@ -101,12 +101,11 @@ if(BUILD_TESTING)
         add_test(NAME vise.offline.core.${hook} COMMAND vise_${hook}_tests)
         set_tests_properties(vise.offline.core.${hook} PROPERTIES TIMEOUT 15)
     endforeach()
-    # These patch code many times, and every patch stops all the process's
-    # threads for a moment, so they need longer than the 15s default.
-    set_tests_properties(vise.offline.core.call_hook
-                         PROPERTIES TIMEOUT 30)
-    set_tests_properties(vise.offline.core.entry_hook vise.offline.core.plugin_hook
-                         PROPERTIES TIMEOUT 60)
+    # Each patch snapshots system threads before suspending the other threads
+    # in the test process. Repeated patches take longer on hosts with many threads.
+    set_tests_properties(vise.offline.core.call_hook vise.offline.core.jump_hook
+                         vise.offline.core.plugin_hook PROPERTIES TIMEOUT 90)
+    set_tests_properties(vise.offline.core.entry_hook PROPERTIES TIMEOUT 150)
 
     add_executable(vise_inline_hook_tests inline_hook_tests.cpp)
     target_link_libraries(vise_inline_hook_tests PRIVATE vise::offline_core)

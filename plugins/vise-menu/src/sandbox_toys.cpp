@@ -689,8 +689,8 @@ void Trainer::apply_sandbox_toys_tick(vise::NativeHandle ped, double dt) {
         }
     }
 
-    // ---- 5. Super Punch ----
-    if (inv_.call<bool>(natives::hash::IS_PED_SHOOTING, ped)) {
+    // ---- 5. Super Punch ---- (the last shot only matters to Super Punch)
+    if (cfg.super_punch && inv_.call<bool>(natives::hash::IS_PED_SHOOTING, ped)) {
         sandbox_rt_.last_shot_at = now;
     }
     for (std::size_t i = 0u; i < sandbox_rt_.punched.size();) {

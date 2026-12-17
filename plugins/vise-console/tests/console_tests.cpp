@@ -12,6 +12,16 @@
 #include <iostream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 VISE_PLUGIN_ENTRY(const vise_host_api_v1*, vise_plugin_info_v1*);
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1*);
 
@@ -71,6 +81,69 @@ void catalogTests(const std::filesystem::path& path)
     CHECK(input == "A::TEST");
     run(e, "test");
     CHECK(contains(e, "ambiguous: A::TEST B::TEST"));
+
+    // Builtins survive a catalog replace, and a short "TES" prefix must not hit them.
+    CHECK(e.catalog.resolve("VISE::_SHOW_SUBTITLE").hash == 0x5649534553554231ull);
+    CHECK(e.catalog.resolve("VISE::_WARDROBE_ADD_ITEM").hash == 0x5649534557524441ull);
+    CHECK(e.catalog.resolve("VISE::_FLOW_PASS_NODE").hash == 0x5649534553544F09ull);
+    CHECK(e.catalog.resolve("VISE::_GIVE_ITEM_TO_PED").hash == 0x5649534547495631ull);
+    for (const auto& name : e.catalog.complete("TES"))
+        CHECK(name.rfind("VISE::", 0) != 0);
+}
+
+void viseBuiltinTests()
+{
+    struct Item {
+        const char* name;
+        const char* alias;
+        uint64_t hash;
+        const char* prefix;
+    };
+    constexpr Item items[] = {
+        {"VISE::_SHOW_SUBTITLE", "_SHOW_SUBTITLE", 0x5649534553554231ull, "VISE::_SHOW_SUB"},
+        {"VISE::_WARDROBE_ADD_ITEM", "_WARDROBE_ADD_ITEM", 0x5649534557524441ull, "VISE::_WARDROBE_ADD"},
+        {"VISE::_FLOW_PASS_NODE", "_FLOW_PASS_NODE", 0x5649534553544F09ull, "VISE::_FLOW_PASS"},
+        {"VISE::_GIVE_ITEM_TO_PED", "_GIVE_ITEM_TO_PED", 0x5649534547495631ull, "VISE::_GIVE_ITEM"},
+    };
+
+    Catalog fresh;
+    CHECK(fresh.size() >= 37);
+    for (const auto& item : items) {
+        const std::string lower = [&] {
+            std::string text = item.name;
+            for (char& c : text)
+                if (c >= 'A' && c <= 'Z')
+                    c = static_cast<char>(c - 'A' + 'a');
+            return text;
+        }();
+        CHECK(fresh.resolve(item.name).hash == item.hash);
+        CHECK(fresh.resolve(item.alias).hash == item.hash);
+        CHECK(fresh.resolve(lower).hash == item.hash);
+        const auto matches = fresh.complete(item.prefix);
+        CHECK(!matches.empty() && matches.front() == item.name);
+        Completion tab;
+        std::string input = item.prefix;
+        tab.update(fresh, input);
+        tab.cycle(input);
+        CHECK(input == item.name);
+    }
+    CHECK(fresh.complete("TES").empty());
+
+    // A natives JSON file must not replace a builtin hash.
+    const auto dir = std::filesystem::temp_directory_path() / "vise-builtin-catalog";
+    std::filesystem::create_directories(dir);
+    const auto file = dir / "vise-builtin.json";
+    {
+        std::ofstream out(file);
+        out << R"({"schema":"vise.native_map.v1","build":"test","natives":[
+            {"name":"VISE::_SHOW_SUBTITLE","hash":"0x1"}]})";
+    }
+    Catalog loaded;
+    CHECK(loaded.load(file));
+    CHECK(loaded.resolve("VISE::_SHOW_SUBTITLE").hash == 0x5649534553554231ull);
+    CHECK(loaded.resolve("_show_subtitle").hash == 0x5649534553554231ull);
+    std::filesystem::remove(file);
+    std::filesystem::remove(dir);
 }
 
 uint32_t bits(float f) { return std::bit_cast<uint32_t>(f); }
@@ -432,12 +505,28 @@ struct KeepAside {
     }
 };
 
+// The folder the plugin takes vise.log from: the parent of the folder its own
+// module is in (here the test executable, which the plugin is linked into), or
+// the current folder where it can't tell. Not the current folder on Windows: a
+// single-config build (Ninja) runs the test from the executable's own folder,
+// a Visual Studio build from one above it.
+std::filesystem::path pluginRoot()
+{
+#ifdef _WIN32
+    wchar_t path[32768]{};
+    const auto n = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (n && n < std::size(path))
+        return std::filesystem::path(path).parent_path().parent_path();
+#endif
+    return std::filesystem::current_path();
+}
+
 void fileLogTests()
 {
     // Without read_log the console follows vise.log beside plugins/. The plugin
     // finds that folder itself (beside the executable on Windows), so keep any
     // vise.log already there aside for the test.
-    const auto path = std::filesystem::current_path() / "vise.log";
+    const auto path = pluginRoot() / "vise.log";
     const KeepAside kept(path);
     std::ofstream(path, std::ios::binary) << std::string(20 * 1024, 'x') << "\n[INFO] old\r\n[WARN] half";
     LogHost host(false);
@@ -580,6 +669,7 @@ void fileFollowTests()
 int main(int argc, char** argv) try
 {
     CHECK(argc == 2);
+    viseBuiltinTests();
     catalogTests(argv[1]);
     argumentTests();
     variableTests(argv[1]);

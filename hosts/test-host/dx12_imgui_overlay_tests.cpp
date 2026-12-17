@@ -335,6 +335,12 @@ struct PluginTestState {
     float viewport_h_frame1 = 0.0f;
     float viewport_w_frame2 = 0.0f;
     float viewport_h_frame2 = 0.0f;
+    bool px_api_present = false;
+    float px_regular_w[2]{};
+    float px_regular_h[2]{};
+    float px_semibold_w[2]{};
+    float px_bad_size_w = -1.0f;
+    float px_bad_weight_w = -1.0f;
 };
 
 void log_sink(void* ctx, vise_log_level_t, vise_str_view_t message) noexcept
@@ -570,6 +576,23 @@ int run()
                 !overlay.draw_canvas(state.canvas_id, 20.0f, 20.0f, 80.0f, 80.0f, 1.0f, 1.0f, 1.0f, 1.0f);
             state.canvas_id = 0u;
         }
+        const vise_draw_api_v1 draw = vise::core::make_public_overlay_draw_api(&overlay);
+        state.px_api_present = draw.size >= sizeof(vise_draw_api_v1) && draw.draw_text_px != nullptr &&
+                               draw.measure_text_px != nullptr;
+        if (state.px_api_present && state.cpp_render_callbacks <= 2u) {
+            const unsigned frame = state.cpp_render_callbacks - 1u;
+            draw.measure_text_px(draw.ctx, vise::view("Settings"), 20.0f, VISE_TEXT_WEIGHT_REGULAR,
+                                 &state.px_regular_w[frame], &state.px_regular_h[frame]);
+            draw.measure_text_px(draw.ctx, vise::view("Settings"), 20.0f, VISE_TEXT_WEIGHT_SEMIBOLD,
+                                 &state.px_semibold_w[frame], nullptr);
+            draw.measure_text_px(draw.ctx, vise::view("Settings"), -4.0f, VISE_TEXT_WEIGHT_REGULAR,
+                                 &state.px_bad_size_w, nullptr);
+            float bad_weight_w = 0.0f;
+            draw.measure_text_px(draw.ctx, vise::view("Settings"), 20.0f, 99, &bad_weight_w, nullptr);
+            state.px_bad_weight_w = bad_weight_w - state.px_regular_w[frame];
+            draw.draw_text_px(draw.ctx, 8.0f, 120.0f, vise::view("Settings"), 20.0f,
+                              VISE_TEXT_WEIGHT_SEMIBOLD, 1.0f, 1.0f, 1.0f, 1.0f, VISE_TEXT_ALIGN_LEFT);
+        }
     });
 
     // Install via probe_dx12_vtables auto-discovery (does not receive swap_chain
@@ -720,6 +743,25 @@ int run()
                          state.font_push_frame2, state.font_w, state.font_h,
                          state.font_w_big, state.font_h_big, state.font_drew ? 1 : 0);
             return fail("custom font was not ready on frame 2");
+        }
+        std::error_code font_ec;
+        wchar_t win_dir[MAX_PATH]{};
+        const UINT win_len = GetWindowsDirectoryW(win_dir, MAX_PATH);
+        const bool semibold_on_disk =
+            win_len > 0u && win_len < MAX_PATH &&
+            std::filesystem::is_regular_file(std::filesystem::path(win_dir) / L"Fonts" / L"seguisb.ttf", font_ec);
+        if (!state.px_api_present || state.px_regular_w[0] <= 0.0f ||
+            state.px_regular_h[0] != 20.0f || state.px_regular_h[1] != 20.0f ||
+            state.px_bad_size_w != 0.0f || state.px_bad_weight_w != 0.0f ||
+            state.px_semibold_w[0] != state.px_regular_w[0] ||
+            (semibold_on_disk && state.px_semibold_w[1] <= state.px_regular_w[1])) {
+            std::fprintf(stderr,
+                         "text px: api=%d regular=%f,%f h=%f,%f semibold=%f,%f bad_size=%f bad_weight=%f disk=%d\n",
+                         state.px_api_present ? 1 : 0, state.px_regular_w[0], state.px_regular_w[1],
+                         state.px_regular_h[0], state.px_regular_h[1], state.px_semibold_w[0],
+                         state.px_semibold_w[1], state.px_bad_size_w, state.px_bad_weight_w,
+                         semibold_on_disk ? 1 : 0);
+            return fail("draw_text_px / measure_text_px sizes or weights are wrong");
         }
         if (!state.canvas_drew_frame2 ||
             state.viewport_w_frame2 != static_cast<float>(kInitialWidth) ||

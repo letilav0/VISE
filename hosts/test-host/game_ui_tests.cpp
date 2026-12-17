@@ -4,6 +4,7 @@
 
 #include "gfx_test_files.hpp"
 
+#include <vise/core_config.hpp>
 #include <vise/game_ui_runtime.hpp>
 #include <vise/text_messages.hpp>
 #include <vise/jump_hook.hpp>
@@ -36,10 +37,6 @@
 #include <tuple>
 #include <vector>
 
-namespace {
-
-using namespace vise::core;
-
 #define CHECK(...)                                                                \
     do {                                                                          \
         if (!(__VA_ARGS__)) {                                                     \
@@ -47,6 +44,12 @@ using namespace vise::core;
             return false;                                                         \
         }                                                                         \
     } while (false)
+
+#include "hook_test_page.hpp"
+
+namespace {
+
+using namespace vise::core;
 
 struct RecordSnapshot {
     std::array<uint8_t, 0x100> bytes{};
@@ -422,6 +425,15 @@ int fake_pause_route(void*, void*)
 {
     ++g_ps.pause_route_calls;
     return 7;
+}
+
+void set_fake_pause_trampolines(bool installed) noexcept
+{
+    auto& tr = game_ui_pause_trampolines();
+    tr.parse.store(installed ? reinterpret_cast<void*>(&fake_pause_parse_array) : nullptr);
+    tr.attach.store(installed ? reinterpret_cast<void*>(&fake_pause_attach) : nullptr);
+    tr.send.store(installed ? reinterpret_cast<void*>(&fake_pause_send) : nullptr);
+    tr.route.store(installed ? reinterpret_cast<void*>(&fake_pause_route) : nullptr);
 }
 
 struct FakePauseAttribute {
@@ -1354,6 +1366,28 @@ bool test_picture_insertion()
           lookup.rectangle == rectangle);
     CHECK(game_ui_asset_override(context, data, 0u, rectangle.data()) == nullptr);
     CHECK(lookup.calls == 1);
+
+    // A portrait wallpaper (512x1024) and the picture_load side limit stay on
+    // the override. One pixel past 2048 falls through to the title asset.
+    runtime.pictures[0].width = 512u;
+    runtime.pictures[0].height = 1024u;
+    float portrait[2] = {};
+    game_ui_picture_size(portrait, asset_key);
+    CHECK(portrait[0] == 512.0f && portrait[1] == 1024.0f);
+    CHECK(game_ui_asset_override(context, data, asset_key, rectangle.data()) ==
+          &lookup.image_reference);
+    CHECK(lookup.calls == 2);
+    runtime.pictures[0].width = picture_override_max_side;
+    runtime.pictures[0].height = 1024u;
+    CHECK(game_ui_asset_override(context, data, asset_key, rectangle.data()) ==
+          &lookup.image_reference);
+    CHECK(lookup.calls == 3);
+    runtime.pictures[0].height = picture_override_max_side + 1u;
+    const int calls_before_skip = lookup.calls;
+    CHECK(game_ui_asset_override(context, data, asset_key, rectangle.data()) == nullptr);
+    CHECK(lookup.calls == calls_before_skip);
+    runtime.pictures[0].width = 2u;
+    runtime.pictures[0].height = 2u;
     game_ui_set_override_ready(runtime, false);
 
     CHECK(api->picture_release(api->ctx, key) == VISE_OK);
@@ -2268,6 +2302,115 @@ bool test_text_key_lifecycle()
     return true;
 }
 
+bool fake_title_has_station(uint32_t hash)
+{
+    return hash == 0x12345678u;
+}
+
+const char* set_text_words(uint32_t hash)
+{
+    void* const entry = game_ui_text_lookup_entry(hash);
+    if (!entry)
+        return nullptr;
+    auto* const* const vtable = *static_cast<void* const* const*>(entry);
+    char record[0x30]{};
+    const auto get_text = reinterpret_cast<bool (*)(void*, int, void*)>(vtable[1]);
+    if (!get_text(entry, 0, record))
+        return nullptr;
+    return *reinterpret_cast<const char**>(record + 0x18u);
+}
+
+bool test_text_set_lifecycle()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{}; configure_runtime(runtime, nullptr);
+    const auto* api = make_game_ui_api(runtime);
+    CHECK(api->size >= offsetof(vise_gameui_api_v1, text_clear) + sizeof api->text_clear);
+    CHECK(api->text_set != nullptr && api->text_clear != nullptr);
+
+    constexpr uint32_t station = 0x76690001u;
+    CHECK(api->text_set(api->ctx, station, "Night Drive") == VISE_ERR_NOT_SUPPORTED);
+
+    runtime.game.text_exists = &fake_title_has_station;
+    game_ui_set_text_ready(runtime, true);
+    CHECK(api->text_set(api->ctx, 0u, "Night Drive") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, nullptr) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, "") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, "bad\n") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, station, std::string(256u, 'x').c_str()) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x12345678u, "Title words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x4C415251u, "VISE words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x4C41424Du, "Label words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_set(api->ctx, 0x4D214AACu, "Settings words") == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_clear(api->ctx, 0u) == VISE_ERR_INVALID_ARG);
+    CHECK(api->text_clear(api->ctx, station) == VISE_ERR_NOT_FOUND);
+
+    // Claiming a hash needs the script thread.
+    g_fake.thread_ok = false;
+    CHECK(api->text_set(api->ctx, station, "Night Drive") == VISE_ERR_UNAVAILABLE);
+    CHECK(!game_ui_text_is_ours(station));
+    g_fake.thread_ok = true;
+
+    CHECK(api->text_set(api->ctx, station, "Night Drive") == VISE_OK);
+    CHECK(game_ui_text_is_ours(station));
+    const char* const before = set_text_words(station);
+    CHECK(before && std::strcmp(before, "Night Drive") == 0);
+
+    // Later sets work off the script thread, and a reader keeps the words
+    // before until the set after.
+    g_fake.thread_ok = false;
+    CHECK(api->text_set(api->ctx, station, "Song one") == VISE_OK);
+    g_fake.thread_ok = true;
+    const char* const now = set_text_words(station);
+    CHECK(now && std::strcmp(now, "Song one") == 0);
+    CHECK(std::strcmp(before, "Night Drive") == 0);
+
+    CHECK(api->text_clear(api->ctx, station) == VISE_OK);
+    CHECK(!game_ui_text_is_ours(station));
+    CHECK(api->text_clear(api->ctx, station) == VISE_ERR_NOT_FOUND);
+    CHECK(std::strcmp(now, "Song one") == 0);
+    g_fake.thread_ok = false;
+    CHECK(api->text_set(api->ctx, station, "Song two") == VISE_OK);
+    g_fake.thread_ok = true;
+    const char* const again = set_text_words(station);
+    CHECK(again && std::strcmp(again, "Song two") == 0);
+
+    // 512 hashes per session; hashes already claimed keep working.
+    for (uint32_t i = 1u; i < 512u; ++i)
+        CHECK(api->text_set(api->ctx, station + i * 7u, "Song") == VISE_OK);
+    CHECK(api->text_set(api->ctx, 0x76700000u, "One too many") == VISE_ERR_OUT_OF_MEMORY);
+    CHECK(api->text_set(api->ctx, station, "Song three") == VISE_OK);
+    CHECK(api->text_set(api->ctx, station + 511u * 7u, "Last song") == VISE_OK);
+    const char* const last = set_text_words(station + 511u * 7u);
+    CHECK(last && std::strcmp(last, "Last song") == 0);
+
+    // A core restart stops serving set texts; the same hash can be set again.
+    uint32_t hud_verified = 0u;
+    uint32_t hud_missing = 0u;
+    CHECK(!init_game_ui(runtime, 0u, 0u, "unknown", {}, nullptr, &fake_thread_ready,
+                        &fake_script_ready, nullptr, nullptr, hud_verified, hud_missing));
+    configure_runtime(runtime, nullptr);
+    runtime.game.text_exists = &fake_title_has_station;
+    game_ui_set_text_ready(runtime, true);
+    CHECK(!game_ui_text_is_ours(station));
+    CHECK(std::strcmp(again, "Song two") == 0);
+    CHECK(api->text_set(api->ctx, station, "After restart") == VISE_OK);
+    const char* const restarted = set_text_words(station);
+    CHECK(restarted && std::strcmp(restarted, "After restart") == 0);
+
+    // Clearing an already-served hash must still work after text_ready turns off
+    // (for example after a title-check fault on an unrelated hash).
+    game_ui_set_text_ready(runtime, false);
+    CHECK(api->text_clear(api->ctx, station) == VISE_OK);
+    CHECK(!game_ui_text_is_ours(station));
+    CHECK(api->text_clear(api->ctx, station) == VISE_ERR_NOT_SUPPORTED);
+
+    game_ui_text_reset();
+    CHECK(!game_ui_text_is_ours(station));
+    return true;
+}
+
 bool test_label_pool_full()
 {
     reset_fake();
@@ -3056,6 +3199,21 @@ bool test_pause_parser_detour()
     runtime.pause_ready = true;
     game_ui_set_override_ready(runtime, false);
     const auto* api = make_game_ui_api(runtime);
+    set_fake_pause_trampolines(true);
+    int warnings = 0;
+    runtime.log = [](void* user, const char*) noexcept { ++*static_cast<int*>(user); };
+    runtime.log_user = &warnings;
+
+    // The title forwards the same UI hooks before any rows have been registered.
+    auto* const unreadable = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1000u));
+    game_ui_pause_parse_array(nullptr, unreadable, nullptr);
+    game_ui_pause_attach(nullptr, unreadable, 0u);
+    game_ui_pause_send(unreadable, unreadable);
+    CHECK(game_ui_pause_route(nullptr, unreadable) == 7);
+    CHECK(g_ps.pause_parse_calls == 1 && g_ps.pause_attach_calls == 1 &&
+          g_ps.pause_send_calls == 1 && g_ps.pause_route_calls == 1);
+    CHECK(runtime.pause_ready.load() && warnings == 0);
+
     uint32_t id = 0u;
     CHECK(api->pause_row_add(api->ctx, "LARP", &id) == VISE_OK);
 
@@ -3077,16 +3235,41 @@ bool test_pause_parser_detour()
     }
     putptr(source.data(), 0x48u, children[0].data());
 
-    game_ui_pause_hook_install(
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_parse_array)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_attach)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_send)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_route)));
-    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
-    CHECK(g_ps.pause_parse_calls == 1);
+    for (int i = 0; i < 1400; ++i)
+        game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_parse_calls == 1401);
     CHECK(g_ps.pause_copies == 1);
     CHECK(g_ps.pause_inserts == 1);
-    CHECK(runtime.pause_shape_matches == 1u);
+    CHECK(warnings == 0);
+    CHECK(api->pause_row_remove(api->ctx, id) == VISE_OK);
+    CHECK(api->pause_row_add(api->ctx, "LARP", &id) == VISE_OK);
+    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_inserts == 1);
+
+#if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
+    runtime.game.pause_copy_element = [](void*) -> void* {
+#if defined(_WIN32)
+        const volatile uintptr_t unreadable_address = 0u;
+        return *reinterpret_cast<void* const volatile*>(unreadable_address);
+#else
+        std::raise(SIGSEGV);
+        return nullptr;
+#endif
+    };
+    // A real fault still warns at warn, but is suppressed by the configured error threshold.
+    auto fault_sources = std::array{source, source};
+    std::size_t next_source = 0u;
+    for (const auto* const ini : {"log_level = warn", "log_level = error"}) {
+        const auto config = parse_core_config(ini);
+        CHECK(config.ok);
+        runtime.min_log_level.store(config.config.min_log_level);
+        game_ui_pause_parse_array(nullptr, fault_sources[next_source++].data(), nullptr);
+        CHECK(!runtime.pause_ready.load());
+        CHECK(warnings == 1);
+        game_ui_set_pause_ready(runtime, true);
+    }
+#endif
+    set_fake_pause_trampolines(false);
     return true;
 }
 
@@ -3105,11 +3288,10 @@ bool test_pause_parser_other_arrays()
     const auto* api = make_game_ui_api(runtime);
     uint32_t id = 0u;
     CHECK(api->pause_row_add(api->ctx, "LARP", &id) == VISE_OK);
-    game_ui_pause_hook_install(
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_parse_array)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_attach)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_send)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_route)));
+    set_fake_pause_trampolines(true);
+    int warnings = 0;
+    runtime.log = [](void* user, const char*) noexcept { ++*static_cast<int*>(user); };
+    runtime.log_user = &warnings;
     const auto putptr = [](void* base, std::size_t offset, void* v) {
         std::memcpy(static_cast<uint8_t*>(base) + offset, &v, sizeof(v));
     };
@@ -3150,11 +3332,19 @@ bool test_pause_parser_other_arrays()
     game_ui_pause_parse_array(nullptr, source.data(), nullptr);
     CHECK(g_ps.pause_parse_calls == ++parsed);
 
+    // Unrelated six-child layouts used to warn on every parse, even with no fault.
+    std::array<std::array<uint8_t, 0x68>, 2> extra_children{};
+    putptr(children.back().data(), 0x30u, extra_children.front().data());
+    putptr(extra_children.front().data(), 0x30u, extra_children.back().data());
+    for (int i = 0; i < 1400; ++i)
+        game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_parse_calls == parsed + 1400);
+
     // None of them is the pause list, and the pause rows stay on.
     CHECK(g_ps.pause_copies == 0 && g_ps.pause_inserts == 0);
-    CHECK(runtime.pause_shape_matches == 0u);
+    CHECK(warnings == 0);
     CHECK(runtime.pause_ready.load());
-    game_ui_pause_hook_install(nullptr, nullptr, nullptr, nullptr);
+    set_fake_pause_trampolines(false);
     return true;
 }
 
@@ -4299,9 +4489,9 @@ bool test_phone_wallpaper()
     *reinterpret_cast<void**>(home) = home_class;
     *reinterpret_cast<uint32_t*>(home_class + 0x18u) = 0x910D6A0Fu;
 
-    // Before the phone opens the key is kept but nothing is written.
-    CHECK(api->phone_wallpaper_set(api->ctx, 0x1122334455667788ull) ==
-          VISE_ERR_NOT_SUPPORTED);
+    // Before the phone opens the key is kept and the call succeeds.
+    CHECK(api->phone_wallpaper_set(api->ctx, 0x1122334455667788ull) == VISE_OK);
+    CHECK(runtime.phone_wallpaper.load() == 0x1122334455667788ull);
 
     uint64_t args[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home)};
     void* cell[1] = {args};
@@ -4332,7 +4522,8 @@ bool test_phone_wallpaper()
     void* close_cell[1] = {close_args};
     game_ui_phone_unregister_object(close_cell, nullptr);
     CHECK(runtime.phone_home.load() == 0u);
-    CHECK(api->phone_wallpaper_set(api->ctx, 0x99ull) == VISE_ERR_NOT_SUPPORTED);
+    CHECK(api->phone_wallpaper_set(api->ctx, 0x99ull) == VISE_OK);
+    CHECK(runtime.phone_wallpaper.load() == 0x99ull);
 
     game_ui_set_phone_ready(runtime, false);
     return true;
@@ -5211,6 +5402,317 @@ bool test_phone_screen_rect_and_open_state()
     return true;
 }
 
+bool test_phone_lifecycle_and_overlay_interop()
+{
+    reset_fake();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.phone_symbols_ok = true;
+    runtime.phone_event_symbols_ok = true;
+    game_ui_phone_hook_install(
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original));
+    game_ui_set_phone_ready(runtime, true);
+    game_ui_set_phone_events_ready(runtime, true);
+    const auto peek = +[](uint32_t, void*) -> uint8_t { return 1u; };
+    game_ui_phone_event_original().store(reinterpret_cast<void*>(peek));
+
+    const auto* api = make_game_ui_api(runtime);
+    CHECK(api != nullptr);
+    CHECK(api->size >= offsetof(vise_gameui_api_v1, phone_overlay_set) +
+                           sizeof(api->phone_overlay_set));
+    static_assert(offsetof(vise_gameui_api_v1, phone_screen_state) >
+                  offsetof(vise_gameui_api_v1, text_clear));
+    static_assert(offsetof(vise_gameui_api_v1, phone_overlay_set) >
+                  offsetof(vise_gameui_api_v1, phone_screen_state));
+    CHECK(api->phone_screen_state != nullptr);
+    CHECK(api->phone_overlay_set != nullptr);
+    static_assert(sizeof(vise_gameui_phone_state_v1) == 128u);
+
+    // Argument validation.
+    vise_gameui_phone_state_v1 state{};
+    CHECK(api->phone_screen_state(nullptr, &state) == VISE_ERR_INVALID_ARG);
+    CHECK(api->phone_screen_state(api->ctx, nullptr) == VISE_ERR_INVALID_ARG);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_ERR_INVALID_ARG); // size == 0
+    state.size = static_cast<uint32_t>(sizeof(state) - 4u);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_ERR_INVALID_ARG);
+    state.size = static_cast<uint32_t>(sizeof(state));
+
+    CHECK(api->phone_overlay_set(nullptr, 1u, 1, "PandaMart") == VISE_ERR_INVALID_ARG);
+    CHECK(api->phone_overlay_set(api->ctx, 0u, 1, "PandaMart") == VISE_ERR_INVALID_ARG);
+    CHECK(api->phone_overlay_set(api->ctx, 1u, 1, "bad\nlabel") == VISE_ERR_INVALID_ARG);
+    const std::string too_long(64u, 'A');
+    CHECK(api->phone_overlay_set(api->ctx, 1u, 1, too_long.c_str()) == VISE_ERR_INVALID_ARG);
+    // Claiming while closed returns UNAVAILABLE; releasing while idle is idempotent OK.
+    CHECK(api->phone_overlay_set(api->ctx, 1u, 1, "PandaMart") == VISE_ERR_UNAVAILABLE);
+    CHECK(api->phone_overlay_set(api->ctx, 1u, 0, nullptr) == VISE_OK);
+
+    // Initial closed snapshot.
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 0u && state.home_fill_active == 0u);
+    CHECK(state.native_overlay_busy == 0u && state.overlay_token == 0u);
+    CHECK(state.focused_app_id == 0u && state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_NONE);
+    CHECK(state.focused_tile_id == 0u && state.focused_slot == -1);
+    CHECK(state.home_fill_generation == 0u && state.home_clear_generation == 0u &&
+          state.home_change_generation == 0u);
+    CHECK(state.overlay_label[0] == '\0');
+
+    // Construct a mock home screen with 2 stock tiles.
+    alignas(8) uint8_t home[0x100]{};
+    alignas(8) uint8_t home2[0x100]{};
+    alignas(8) uint8_t home_class[0x80]{};
+    alignas(8) uint8_t list[0x20]{};
+    alignas(8) uint8_t array[0x100]{};
+    alignas(8) uint8_t wrappers[3][0x20]{};
+    alignas(8) uint8_t items[3][0x30]{};
+    alignas(8) uint8_t wrapper_class[0x80]{};
+    alignas(8) uint8_t item_class[0x80]{};
+    *reinterpret_cast<void**>(home) = home_class;
+    *reinterpret_cast<void**>(home2) = home_class;
+    *reinterpret_cast<uint32_t*>(home_class + 0x18u) = 0x910D6A0Fu;
+    *reinterpret_cast<void**>(home + 8u + 0x28u) = list;
+    *reinterpret_cast<void**>(home2 + 8u + 0x28u) = list;
+    *reinterpret_cast<void**>(list + 8u) = array;
+    *reinterpret_cast<uint32_t*>(list + 0x10u) = 2u;
+    *reinterpret_cast<uint32_t*>(list + 0x14u) = 1u;
+    *reinterpret_cast<uint32_t*>(array + 0x8u) = 2u;
+    *reinterpret_cast<uint32_t*>(array + 0xCu) = 16u;
+    *reinterpret_cast<uint32_t*>(array + 0x10u) = 8u;
+    *reinterpret_cast<uint32_t*>(array + 0x14u) = 1u;
+    *reinterpret_cast<void**>(array + 0x20u) = wrapper_class;
+    *reinterpret_cast<uint32_t*>(wrapper_class + 0x18u) = 0x3300F2B0u;
+    *reinterpret_cast<uint32_t*>(item_class + 0x18u) = 0x5E564F80u;
+    for (uint32_t i = 0; i < 2u; ++i) {
+        *reinterpret_cast<void**>(wrappers[i]) = wrapper_class;
+        *reinterpret_cast<void**>(wrappers[i] + 8u) = items[i];
+        *reinterpret_cast<void**>(items[i]) = item_class;
+        *reinterpret_cast<uint32_t*>(items[i] + 8u) = 0x1000u + i;
+        *reinterpret_cast<uint32_t*>(items[i] + 0xCu) = 0x2000u + i;
+        *reinterpret_cast<uint64_t*>(items[i] + 0x10u) = 0x3000u + i;
+        *reinterpret_cast<void**>(array + 0x28u + i * 8u) = wrappers[i];
+    }
+
+    // 1) Home registration transitions home_active 0 -> 1 and bumps home_change_generation.
+    uint64_t reg_args[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home)};
+    void* reg_cell[1] = {reg_args};
+    game_ui_phone_register_object(reg_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 1u && state.home_fill_active == 0u);
+    CHECK(state.home_clear_generation == 0u && state.home_fill_generation == 0u);
+    CHECK(state.home_change_generation == 1u);
+    // Duplicate registration of the same home does not spuriously bump generation.
+    game_ui_phone_register_object(reg_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_change_generation == 1u);
+
+    // 2) Add custom app, trigger grid clear -> fill cycle.
+    uint32_t app_id = 0u;
+    CHECK(api->phone_app_add(api->ctx, "vise_folder", "Folder", 0xABCDull, &app_id) == VISE_OK);
+    CHECK(app_id != 0u);
+    uint64_t clear_args[1] = {reinterpret_cast<uint64_t>(home) + 8u + 0x28u};
+    void* clear_cell[1] = {clear_args};
+    game_ui_phone_array_cleared(clear_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 1u && state.home_fill_active == 1u);
+    CHECK(state.home_clear_generation == 1u && state.home_fill_generation == 0u);
+    CHECK(state.home_change_generation == 2u);
+
+    uint64_t text_args[3] = {0u, 0xA7853678ull, 0u};
+    void* text_cell[1] = {text_args};
+    game_ui_phone_text_created(text_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 1u && state.home_fill_active == 0u);
+    CHECK(state.home_clear_generation == 1u && state.home_fill_generation == 1u);
+    CHECK(state.home_change_generation == 3u);
+
+    // 3) Focus tracking: stock tile -> VISE custom app -> native overlay -> back to VISE -> none.
+    constexpr uint32_t channel = 0xC44A10D7u;
+    uint8_t* fields = home + 8u;
+    fields[0x40u] = 1u; // enable_inputs = 1
+    uint32_t focus_stock[6] = {0x984750E7u, 1u, 0x1001u};
+    CHECK(game_ui_phone_event_peek(channel, focus_stock) == 1u);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_STOCK_APP);
+    CHECK(state.focused_app_id == 0x1001u && state.focused_tile_id == 0x1001u &&
+          state.focused_slot == 1);
+    const uint64_t gen_stock = state.home_change_generation;
+    CHECK(gen_stock > 3u);
+
+    uint32_t focus_vise[6] = {0x984750E7u, 2u, app_id};
+    CHECK(game_ui_phone_event_peek(channel, focus_vise) == 1u && focus_vise[0] == 0u);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_VISE_APP);
+    CHECK(state.focused_app_id == app_id && state.focused_tile_id == app_id &&
+          state.focused_slot == 2);
+    const uint64_t gen_vise = state.home_change_generation;
+    CHECK(gen_vise > gen_stock);
+
+    // 4) Explicit native overlay claim & release (also verified off the script thread!).
+    g_fake.thread_ok = false;
+    constexpr uint32_t pandamart_token = 0x504D0001u;
+    CHECK(api->phone_overlay_set(api->ctx, pandamart_token, 1, "PandaMart") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.native_overlay_busy == 1u && state.overlay_token == pandamart_token);
+    CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_NATIVE_OVERLAY);
+    CHECK(state.focused_app_id == pandamart_token);
+    CHECK(state.focused_tile_id == app_id && state.focused_slot == 2);
+    CHECK(std::strcmp(state.overlay_label, "PandaMart") == 0);
+    const uint64_t gen_overlay = state.home_change_generation;
+    CHECK(gen_overlay == gen_vise + 1u);
+
+    // Idempotent repeat does not bump generation; label change does.
+    CHECK(api->phone_overlay_set(api->ctx, pandamart_token, 1, "PandaMart") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK &&
+          state.home_change_generation == gen_overlay);
+    CHECK(api->phone_overlay_set(api->ctx, pandamart_token, 1, "PandaMart Cart") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(std::strcmp(state.overlay_label, "PandaMart Cart") == 0);
+    CHECK(state.home_change_generation == gen_overlay + 1u);
+
+    // Wrong non-zero token cannot clobber the active overlay.
+    CHECK(api->phone_overlay_set(api->ctx, 0xBAD00001u, 0, nullptr) == VISE_ERR_NOT_FOUND);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.native_overlay_busy == 1u);
+
+    // Matching token releases cleanly and restores underlying VISE focus.
+    CHECK(api->phone_overlay_set(api->ctx, pandamart_token, 0, nullptr) == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.native_overlay_busy == 0u && state.overlay_token == 0u &&
+          state.overlay_label[0] == '\0');
+    CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_VISE_APP &&
+          state.focused_app_id == app_id);
+    CHECK(state.home_change_generation == gen_overlay + 2u);
+
+    // Token 0 force-releases any active overlay.
+    CHECK(api->phone_overlay_set(api->ctx, 0x504D0002u, 1, "OtherMod") == VISE_OK);
+    CHECK(api->phone_overlay_set(api->ctx, 0u, 0, nullptr) == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.native_overlay_busy == 0u);
+    g_fake.thread_ok = true;
+
+    // Back/exit event clears focus back to NONE.
+    uint32_t back[6] = {0xBB5C7348u, 0u, 0xDE4D21CBu};
+    CHECK(game_ui_phone_event_peek(channel, back) == 1u);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_NONE &&
+          state.focused_app_id == 0u && state.focused_slot == -1);
+
+    // 5) Automatic reset on grid clear + re-fill (crashed/non-cooperative native mod).
+    CHECK(api->phone_overlay_set(api->ctx, 0xCAFE0001u, 1, "CrashedMod") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.native_overlay_busy == 1u);
+    const uint64_t gen_before_clear = state.home_change_generation;
+    *reinterpret_cast<uint32_t*>(list + 0x10u) = 2u;
+    *reinterpret_cast<uint32_t*>(array + 0x8u) = 2u;
+    game_ui_phone_array_cleared(clear_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.native_overlay_busy == 0u && state.overlay_token == 0u &&
+          state.overlay_label[0] == '\0');
+    CHECK(state.home_fill_active == 1u && state.home_clear_generation == 2u);
+    CHECK(state.home_change_generation > gen_before_clear);
+    // Even if a mod claims mid-fill, fill completion resets it cleanly.
+    CHECK(api->phone_overlay_set(api->ctx, 0xCAFE0002u, 1, "MidFill") == VISE_OK);
+    game_ui_phone_text_created(text_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.native_overlay_busy == 0u && state.home_fill_active == 0u &&
+          state.home_fill_generation == 2u);
+
+    // 6) Automatic reset on phone unregister (close).
+    CHECK(api->phone_overlay_set(api->ctx, 0xCAFE0003u, 1, "StuckOnClose") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.native_overlay_busy == 1u);
+    const uint64_t gen_before_close = state.home_change_generation;
+    uint64_t unreg_args[1] = {reinterpret_cast<uint64_t>(home)};
+    void* unreg_cell[1] = {unreg_args};
+    game_ui_phone_unregister_object(unreg_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 0u && state.native_overlay_busy == 0u &&
+          state.overlay_token == 0u && state.overlay_label[0] == '\0');
+    CHECK(state.focused_app_kind == VISE_GAMEUI_PHONE_FOCUS_NONE && state.focused_slot == -1);
+    CHECK(state.home_change_generation == gen_before_close + 1u);
+    // Stale release after close is a harmless no-op.
+    CHECK(api->phone_overlay_set(api->ctx, 0xCAFE0003u, 0, nullptr) == VISE_OK);
+
+    // 7) Automatic reset on direct home re-registration (home -> home2 without unregister).
+    game_ui_phone_register_object(reg_cell, nullptr);
+    CHECK(api->phone_overlay_set(api->ctx, 0xCAFE0004u, 1, "BeforeReopen") == VISE_OK);
+    uint64_t reg2_args[2] = {0x5AF9E133ull, reinterpret_cast<uint64_t>(home2)};
+    void* reg2_cell[1] = {reg2_args};
+    game_ui_phone_register_object(reg2_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 1u && state.native_overlay_busy == 0u && state.overlay_token == 0u);
+
+    // 8) Core restart cleanup resets all phone lifecycle state and clears active overlays.
+    CHECK(api->phone_overlay_set(api->ctx, 0xCAFE0005u, 1, "BeforeRestart") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK && state.native_overlay_busy == 1u);
+    uint32_t hud_verified = 0u;
+    uint32_t hud_missing = 0u;
+    (void)init_game_ui(runtime, 0u, 0u, "1.0.2.1", "", nullptr, &fake_thread_ready,
+                       &fake_script_ready, &fake_log, nullptr, hud_verified, hud_missing);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 0u && state.home_fill_active == 0u);
+    CHECK(state.native_overlay_busy == 0u && state.overlay_token == 0u &&
+          state.overlay_label[0] == '\0');
+    CHECK(state.home_fill_generation == 0u && state.home_clear_generation == 0u &&
+          state.home_change_generation == 0u);
+    return true;
+}
+
+bool test_phone_grid_fill_close_publishes_overlay_clear()
+{
+    reset_fake();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.phone_symbols_ok = true;
+    game_ui_phone_hook_install(
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original),
+        reinterpret_cast<void*>(&fake_phone_original));
+    game_ui_set_phone_ready(runtime, true);
+
+    const auto* api = make_game_ui_api(runtime);
+    CHECK(api != nullptr);
+    vise_gameui_phone_state_v1 state{};
+    state.size = static_cast<uint32_t>(sizeof(state));
+
+    // home == 0 makes phone_text_checked return before fill-complete. Closing
+    // with no overlay must not invent a generation bump.
+    runtime.phone_fill_active.store(true, std::memory_order_release);
+    uint64_t text_args[3] = {0u, 0xA7853678ull, 0u};
+    void* text_cell[1] = {text_args};
+    game_ui_phone_text_created(text_cell, nullptr);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_change_generation == 0u);
+    CHECK(state.home_fill_generation == 0u);
+    CHECK(!runtime.phone_fill_active.load(std::memory_order_acquire));
+
+    runtime.phone_home.store(0x1000ull, std::memory_order_release);
+    CHECK(api->phone_overlay_set(api->ctx, 0x0F110001u, 1, "GridFill") == VISE_OK);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.native_overlay_busy == 1u && state.overlay_token == 0x0F110001u);
+    const uint64_t gen_busy = state.home_change_generation;
+    const uint64_t fill_gen = state.home_fill_generation;
+    CHECK(gen_busy >= 1u);
+
+    // Drop home without unregistering so the overlay stays latched, then end
+    // the fill. Pollers only see home_change_generation from the closing clear.
+    runtime.phone_home.store(0u, std::memory_order_release);
+    runtime.phone_fill_active.store(true, std::memory_order_release);
+    game_ui_phone_text_created(text_cell, nullptr);
+    CHECK(!runtime.phone_fill_active.load(std::memory_order_acquire));
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.home_active == 0u);
+    CHECK(state.home_fill_generation == fill_gen);
+    CHECK(state.home_change_generation == gen_busy + 1u);
+
+    runtime.phone_home.store(0x1000ull, std::memory_order_release);
+    CHECK(api->phone_screen_state(api->ctx, &state) == VISE_OK);
+    CHECK(state.native_overlay_busy == 0u && state.overlay_token == 0u);
+    CHECK(state.overlay_label[0] == '\0');
+    return true;
+}
+
 bool test_teardown_clears_active_runtime_and_null_image_base()
 {
     reset_fake();
@@ -5233,7 +5735,7 @@ bool test_teardown_clears_active_runtime_and_null_image_base()
     game_ui_radio_parser(nullptr, nullptr);
     game_ui_settings_hook_install(nullptr, nullptr);
     game_ui_settings_value_change(nullptr, nullptr);
-    game_ui_pause_hook_install(nullptr, nullptr, nullptr, nullptr);
+    set_fake_pause_trampolines(false);
     game_ui_pause_send(nullptr, nullptr);
     CHECK(game_ui_pause_route(nullptr, nullptr) == 0);
 
@@ -5260,11 +5762,7 @@ bool test_pause_plugin_callbacks()
     const auto* api = make_game_ui_api(runtime);
     CHECK(api->available == 1u);
 
-    game_ui_pause_hook_install(
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_parse_array)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_attach)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_send)),
-        reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(&fake_pause_route)));
+    set_fake_pause_trampolines(true);
 
     // Plugin rows can register even when thread_ready() is false (e.g. inside vise_plugin_init).
     g_fake.thread_ok = false;
@@ -5924,6 +6422,34 @@ struct MapSpriteTitle {
     }
 };
 
+const MapSpriteTitle* g_sprite_lookup_title = nullptr;
+
+const void* VISE_CALL fake_sprite_lookup(uint32_t key)
+{
+    const auto& entries = g_sprite_lookup_title->entries;
+    for (std::size_t offset = 0u; offset < entries.size(); offset += 16u) {
+        if (read_u32_test(entries.data(), offset) != key)
+            continue;
+        const void* record = nullptr;
+        std::memcpy(&record, entries.data() + offset + 8u, sizeof(record));
+        return record;
+    }
+    return nullptr;
+}
+
+struct FakeSpriteLookup {
+    explicit FakeSpriteLookup(const MapSpriteTitle& title) noexcept
+    {
+        g_sprite_lookup_title = &title;
+        game_ui_map_sprite_lookup_original().store(reinterpret_cast<void*>(&fake_sprite_lookup));
+    }
+    ~FakeSpriteLookup()
+    {
+        game_ui_map_sprite_lookup_original().store(nullptr);
+        g_sprite_lookup_title = nullptr;
+    }
+};
+
 uint64_t VISE_CALL fake_sprite_setter(void* icon, uint32_t key, uint64_t a3, uint64_t a4)
 {
     auto* const bytes = static_cast<uint8_t*>(icon);
@@ -5974,6 +6500,7 @@ bool test_map_sprites_and_sizing()
     reset_fake();
     MapTitle title;
     MapSpriteTitle sprites;
+    const FakeSpriteLookup lookup{sprites};
     GameUiRuntime runtime{};
     configure_map(runtime, title);
     runtime.picture_ready.store(true, std::memory_order_release);
@@ -6394,6 +6921,7 @@ bool test_map_sprite_faults_and_picture_disable()
     reset_fake();
     MapTitle title;
     MapSpriteTitle sprites;
+    const FakeSpriteLookup lookup{sprites};
     GameUiRuntime runtime{};
     configure_map(runtime, title);
     runtime.picture_ready.store(true, std::memory_order_release);
@@ -6437,15 +6965,14 @@ bool test_map_sprite_faults_and_picture_disable()
     CHECK(api->map_style_add(api->ctx, &ordinary, &style_out) == VISE_OK);
     CHECK(api->map_style_remove(api->ctx, style_out) == VISE_OK);
 
-    // 2. Protected sprite table page: lookup catches the fault, latches map_sprites_disabled,
-    //    logs once, keeps catching after latch and after stop; valid stock table still resolves
-    //    when only map_sprites_disabled is set.
+    // 2. Unreadable template memory affects the registration attempt alone.
+    constexpr std::size_t page_size = 4096u;
 #if defined(_WIN32) && defined(_MSC_VER)
-    void* const page = VirtualAlloc(nullptr, 4096u, MEM_RESERVE, PAGE_NOACCESS);
-    CHECK(page != nullptr);
+    void* const pages = VirtualAlloc(nullptr, 2u * page_size, MEM_RESERVE, PAGE_NOACCESS);
+    CHECK(pages != nullptr);
 #else
-    void* const page = mmap(nullptr, 4096u, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK(page != MAP_FAILED);
+    void* const pages = mmap(nullptr, 2u * page_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(pages != MAP_FAILED);
 #endif
     struct FreePage {
         void* p;
@@ -6454,10 +6981,16 @@ bool test_map_sprite_faults_and_picture_disable()
 #if defined(_WIN32) && defined(_MSC_VER)
             VirtualFree(p, 0u, MEM_RELEASE);
 #else
-            munmap(p, 4096u);
+            munmap(p, 2u * page_size);
 #endif
         }
-    } guard{page};
+    } guard{pages};
+#if defined(_WIN32) && defined(_MSC_VER)
+    CHECK(VirtualAlloc(pages, page_size, MEM_COMMIT, PAGE_READWRITE) == pages);
+#else
+    CHECK(mprotect(pages, page_size, PROT_READ | PROT_WRITE) == 0);
+#endif
+    auto* const page = static_cast<uint8_t*>(pages) + page_size;
 
     runtime.picture_ready.store(true, std::memory_order_release);
     runtime.picture_disabled.store(false, std::memory_order_release);
@@ -6471,50 +7004,117 @@ bool test_map_sprite_faults_and_picture_disable()
     const void* const kept_second = game_ui_map_sprite_lookup_from(kept_second_ref, 0u);
     CHECK(kept_second != nullptr);
     auto unreadable = spec;
-    unreadable.rgba = static_cast<const uint8_t*>(page);
+    unreadable.rgba = page;
     CHECK(api->map_sprite_add(api->ctx, &unreadable, &out) == VISE_ERR_INVALID_ARG);
     unreadable.rgba = nullptr;
-    unreadable.image_path = static_cast<const char*>(page);
+    unreadable.image_path = reinterpret_cast<const char*>(page);
     runtime.scripts_dir = ".";
     CHECK(api->map_sprite_add(api->ctx, &unreadable, &out) == VISE_ERR_INVALID_ARG);
 
-    runtime.game.map_sprite_table = static_cast<const uint8_t* const*>(page);
-    game_ui_set_map_sprites_ready(runtime, true, true, true);
+    constexpr uintptr_t setter_lookup_ret = 0x140000000ull + 0x13017C2u;
+    CHECK(game_ui_map_sprite_lookup_from(0u, setter_lookup_ret) == nullptr);
+    auto retry = spec;
+    retry.name = "template_reload";
+    retry.shape = VISE_GAMEUI_MAP_SPRITE_FRAME_BANK;
+    runtime.game.map_sprite_table = reinterpret_cast<const uint8_t* const*>(page);
     log_count = 0;
-    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, 0u) == nullptr);
-    CHECK(runtime.map_sprites_disabled.load() && log_count == 1);
-    // Second lookup still catches the fault and does not spam logs.
-    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, 0u) == nullptr);
-    CHECK(log_count == 1);
-    // Disabled primary lookups stop returning custom records, but already-published secondary
-    // records stay resolvable for previously bound blips without touching the faulting table.
-    CHECK(game_ui_map_sprite_lookup_from(kept_key, 0u) == nullptr);
-    CHECK(game_ui_map_sprite_lookup_from(kept_second_ref, 0u) == kept_second);
-    // Safe fallback after stop even with protected table.
-    CHECK(game_ui_map_sprites_stop());
-    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, 0u) == nullptr);
-    CHECK(game_ui_map_sprite_lookup_from(kept_second_ref, 0u) == nullptr);
-
-    // Valid stock table still answers stock rows when map_sprites_disabled is set.
-    runtime.game.map_sprite_table =
-        reinterpret_cast<const uint8_t* const*>(sprites.globals.data());
-    game_ui_set_map_sprites_ready(runtime, true, true, true);
-    CHECK(runtime.map_sprites_disabled.load());
-    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, 0u) ==
+    CHECK(api->map_sprite_add(api->ctx, &retry, &out) == VISE_ERR_UNAVAILABLE && out == 0u);
+    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::safehouse_key, setter_lookup_ret) ==
           &sprites.safehouse_rec);
+    CHECK(game_ui_map_sprite_lookup_from(kept_key, 0u) == kept_primary);
+    CHECK(game_ui_map_sprite_lookup_from(kept_second_ref, 0u) == kept_second);
+    CHECK(!runtime.map_sprites_disabled.load() && log_count == 0);
+
+    // A snapshot with an old pointer and a new count can hit a protected page.
+    uint8_t* const edge = page - 16u;
+    std::memcpy(edge, sprites.entries.data(), 16u);
+    const uint8_t* table = edge;
+    std::memcpy(sprites.globals.data(), &table, sizeof(table));
+    uint16_t count = 2u;
+    std::memcpy(sprites.globals.data() + sizeof(table), &count, sizeof(count));
+    runtime.game.map_sprite_table = reinterpret_cast<const uint8_t* const*>(sprites.globals.data());
+    CHECK(api->map_sprite_add(api->ctx, &retry, &out) == VISE_ERR_UNAVAILABLE && out == 0u);
+
+    // A record at page-8 is only 8-byte aligned. The copy must fault if the next
+    // page is protected, then succeed when the same record spans two readable pages.
+    table = sprites.entries.data();
+    count = 4u;
+    std::memcpy(sprites.globals.data(), &table, sizeof(table));
+    std::memcpy(sprites.globals.data() + sizeof(table), &count, sizeof(count));
+    const void* const bank = page - 8u;
+    std::memcpy(sprites.entries.data() + 8u, &bank, sizeof(bank));
+    CHECK(api->map_sprite_add(api->ctx, &retry, &out) == VISE_ERR_UNAVAILABLE && out == 0u);
+    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::bank_key, setter_lookup_ret) == bank);
+#if defined(_WIN32) && defined(_MSC_VER)
+    CHECK(VirtualAlloc(page, page_size, MEM_COMMIT, PAGE_READWRITE) == page);
+#else
+    CHECK(mprotect(page, page_size, PROT_READ | PROT_WRITE) == 0);
+#endif
+    std::memcpy(page - 8u, sprites.bank_rec.bytes.data(), sprites.bank_rec.bytes.size());
+    CHECK(api->map_sprite_add(api->ctx, &retry, &out) == VISE_OK && out != 0u);
+    const auto* const copied = static_cast<const GameUiMapSpriteRecord*>(
+        game_ui_map_sprite_lookup_from(out, 0u));
+    CHECK(copied != nullptr && sprite_record_preserves_geometry(*copied, sprites.bank_rec));
+    CHECK(!runtime.map_sprites_disabled.load() && log_count == 0);
     CHECK(game_ui_map_sprites_stop());
+    CHECK(game_ui_map_sprite_lookup_from(MapSpriteTitle::bank_key, setter_lookup_ret) == bank);
+    CHECK(game_ui_map_sprite_lookup_from(kept_second_ref, 0u) == nullptr);
     CHECK(game_ui_map_stop());
     return true;
 }
 #endif
 
 #if defined(_WIN32) && defined(_M_X64)
+decltype(&VirtualQuery) g_real_virtual_query = nullptr;
+decltype(&SetThreadStackGuarantee) g_real_stack_guarantee = nullptr;
+uint32_t g_virtual_queries = 0u;
+uint32_t g_stack_guarantee_calls = 0u;
+
+SIZE_T WINAPI count_virtual_query(LPCVOID address, PMEMORY_BASIC_INFORMATION info, SIZE_T size)
+{
+    ++g_virtual_queries;
+    return g_real_virtual_query(address, info, size);
+}
+
+BOOL WINAPI count_stack_guarantee(PULONG size)
+{
+    ++g_stack_guarantee_calls;
+    return g_real_stack_guarantee(size);
+}
+
+struct SpriteTableReload {
+    const uint8_t* guarded_page;
+    uint8_t* globals;
+    const uint8_t* replacement;
+    uint32_t hits = 0u;
+};
+thread_local SpriteTableReload* g_sprite_table_reload = nullptr;
+
+LONG CALLBACK reload_sprite_table(EXCEPTION_POINTERS* info)
+{
+    auto* const reload = g_sprite_table_reload;
+    const auto* const fault = info->ExceptionRecord;
+    if (!reload || fault->ExceptionCode != STATUS_GUARD_PAGE_VIOLATION ||
+        fault->NumberParameters < 2u || fault->ExceptionInformation[1] -
+            reinterpret_cast<uintptr_t>(reload->guarded_page) >= hook_test::CodePage::size)
+        return EXCEPTION_CONTINUE_SEARCH;
+    // Let the first copy finish on the old, still readable table. The snapshot
+    // check must detect the new pointer and copy the new geometry on its retry.
+    std::memcpy(reload->globals, &reload->replacement, sizeof(reload->replacement));
+    ++reload->hits;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 bool test_map_sprite_jump_hooks_real_alignment()
 {
     reset_fake();
     MapTitle title;
     MapSpriteTitle sprites;
     GameUiRuntime runtime{};
+    uint32_t verified = 0u;
+    uint32_t missing = 0u;
+    CHECK(!init_game_ui(runtime, 0u, 0u, "unknown", {}, nullptr, &fake_thread_ready,
+                        &fake_script_ready, &fake_log, nullptr, verified, missing));
     configure_map(runtime, title);
     runtime.picture_ready.store(true, std::memory_order_release);
     runtime.image_base = 0x140000000ull;
@@ -6538,12 +7138,36 @@ bool test_map_sprite_jump_hooks_real_alignment()
     } code_guard{base};
     std::memset(base, 0xCC, 0x2000u);
 
-    // 0x1CC3750 -> offset 0x750 (% 8 == 0), exact 1.0.2.1 prologue bytes.
-    constexpr std::array<uint8_t, 8> lookup_prologue = {
-        0x56, 0x0F, 0xB7, 0x15, 0x78, 0x72, 0xCD, 0x07,
+    // Match the title's prologue and alignment, with the RIP-relative count
+    // aimed at the fixture. The rest of the fixture handles one stock key.
+    std::array<uint8_t, 8> lookup_prologue = {
+        0x56, 0x0F, 0xB7, 0x15, 0, 0, 0, 0,
     };
     uint8_t* const lookup_target = base + 0x750u;
+    uint8_t* const lookup_data = base + 0x1000u;
+    const auto count_disp = static_cast<int32_t>(lookup_data - (lookup_target + 8u));
+    std::memcpy(lookup_prologue.data() + 4u, &count_disp, sizeof(count_disp));
     std::memcpy(lookup_target, lookup_prologue.data(), lookup_prologue.size());
+    constexpr uint16_t stock_count = 1u;
+    std::memcpy(lookup_data, &stock_count, sizeof(stock_count));
+    alignas(16) std::array<uint8_t, sizeof(GameUiMapSpriteRecord) + 8u> stock_bytes{};
+    const void* const stock_record = stock_bytes.data() + 8u;
+    std::memcpy(lookup_data + 8u, &stock_record, sizeof(stock_record));
+    std::array<uint8_t, 25> lookup_tail = {
+        0x85, 0xD2,                          // test edx, edx (the relocated count)
+        0x74, 0x11,                          // je miss
+        0x81, 0xF9, 0, 0, 0, 0,              // cmp ecx, stock key
+        0x75, 0x09,                          // jne miss
+        0x48, 0x8B, 0x05, 0, 0, 0, 0,        // mov rax, [rip + stock record pointer]
+        0x5E, 0xC3,                          // pop rsi; ret
+        0x31, 0xC0, 0x5E, 0xC3,              // miss: xor eax, eax; pop rsi; ret
+    };
+    auto* const tail_addr = lookup_target + lookup_prologue.size();
+    const auto record_disp = static_cast<int32_t>((lookup_data + 8u) - (tail_addr + 19u));
+    const uint32_t stock_key = MapSpriteTitle::safehouse_key;
+    std::memcpy(lookup_tail.data() + 6u, &stock_key, sizeof(stock_key));
+    std::memcpy(lookup_tail.data() + 15u, &record_disp, sizeof(record_disp));
+    std::memcpy(tail_addr, lookup_tail.data(), lookup_tail.size());
 
     // 0x13017A0 -> offset 0x7A0 (% 8 == 0), exact 1.0.2.1 prologue + body that calls
     // lookup_target(edx), stores [rsi + 0x20] = rax, writes {0.5f, 0.25f} at [rsi + 0x28],
@@ -6606,11 +7230,40 @@ bool test_map_sprite_jump_hooks_real_alignment()
     JumpHook setter_hook{};
     std::string err;
     CHECK(lookup_hook.install(lookup_target, reinterpret_cast<void*>(&game_ui_map_sprite_lookup),
-                              lookup_prologue, 0u, std::nullopt, &err));
+                              lookup_prologue, lookup_prologue.size(),
+                              JumpHook::RipRelative{1u, 7u}, &err,
+                              &game_ui_map_sprite_lookup_original()));
     CHECK(setter_hook.install(setter_target, reinterpret_cast<void*>(&game_ui_map_set_sprite),
                               setter_prologue, setter_prologue.size(), std::nullopt, &err,
                               &game_ui_map_sprite_setter_original()));
     game_ui_map_set_return_addrs(verified_list_ret, verified_setter_ret);
+
+    using LookupFn = const void*(VISE_CALL*)(uint32_t);
+    using SetterFn = uint64_t(VISE_CALL*)(void*, uint32_t);
+    const auto call_list = reinterpret_cast<LookupFn>(list_caller);
+    const auto call_main = reinterpret_cast<LookupFn>(main_caller);
+    const auto call_sizing = reinterpret_cast<SetterFn>(sizing_caller);
+    const auto call_plain = reinterpret_cast<SetterFn>(plain_caller);
+
+    hook_test::IatOverride api_calls;
+    CHECK(api_calls.install("VirtualQuery", &count_virtual_query, g_real_virtual_query));
+    CHECK(api_calls.install("SetThreadStackGuarantee", &count_stack_guarantee, g_real_stack_guarantee));
+    g_virtual_queries = 0u;
+    g_stack_guarantee_calls = 0u;
+    for (int i = 0; i < 16000; ++i) {
+        CHECK(call_main(stock_key) == stock_record);
+        CHECK(call_list(stock_key) == stock_record);
+        CHECK(call_main(0u) == nullptr);
+    }
+    alignas(16) std::array<uint8_t, 0x150> blip{};
+    CHECK(call_sizing(blip.data() + 0xC0u, stock_key) == 0x123456789ABCDEF0ull);
+    const void* assigned_record = nullptr;
+    std::memcpy(&assigned_record, blip.data() + 0xE0u, sizeof(assigned_record));
+    CHECK(assigned_record == stock_record);
+    CHECK(call_sizing(blip.data() + 0xC0u, 0u) == 0x123456789ABCDEF0ull);
+    std::memcpy(&assigned_record, blip.data() + 0xE0u, sizeof(assigned_record));
+    CHECK(assigned_record == nullptr);
+    CHECK(g_virtual_queries == 0u && g_stack_guarantee_calls == 0u);
 
     // Add a pin sprite and a scaled style.
     std::vector<uint8_t> rgba(4u * 4u * 4u, 255u);
@@ -6630,18 +7283,10 @@ bool test_map_sprite_jump_hooks_real_alignment()
     uint32_t style_key = 0u;
     CHECK(api->map_style_add(api->ctx, &st, &style_key) == VISE_OK);
 
-    using LookupFn = const void*(VISE_CALL*)(uint32_t);
-    using SetterFn = uint64_t(VISE_CALL*)(void*, uint32_t);
-    const auto call_list = reinterpret_cast<LookupFn>(list_caller);
-    const auto call_main = reinterpret_cast<LookupFn>(main_caller);
-    const auto call_sizing = reinterpret_cast<SetterFn>(sizing_caller);
-    const auto call_plain = reinterpret_cast<SetterFn>(plain_caller);
-
     const void* const main_rec = call_main(pin_key);
     const void* const list_rec = call_list(pin_key);
     CHECK(main_rec != nullptr && list_rec != nullptr && list_rec != main_rec);
 
-    alignas(16) std::array<uint8_t, 0x150> blip{};
     std::memcpy(blip.data() + 0x88u, &style_key, sizeof(style_key));
     CHECK(call_plain(blip.data() + 0xC0u, pin_key) == 0x123456789ABCDEF0ull);
     float scaled[2] = {};
@@ -6654,10 +7299,51 @@ bool test_map_sprite_jump_hooks_real_alignment()
     CHECK(std::fabs(scaled[0] - 0.5f * 1.5f * expected_pin_scale) < 1e-4f);
     CHECK(std::fabs(scaled[1] - 0.25f * 1.5f * expected_pin_scale) < 1e-4f);
 
+    g_virtual_queries = 0u;
+    g_stack_guarantee_calls = 0u;
+    CHECK(call_main(stock_key) == stock_record && call_list(stock_key) == stock_record);
+    CHECK(call_main(0u) == nullptr);
+    CHECK(g_virtual_queries == 0u && g_stack_guarantee_calls == 0u);
+
+    {
+        hook_test::CodePage old_table;
+        CHECK(old_table.allocate());
+        std::memcpy(old_table.bytes, sprites.entries.data(), sprites.entries.size());
+        CHECK(old_table.protect(0u, hook_test::CodePage::size, PAGE_READWRITE | PAGE_GUARD));
+        const uint8_t* const old_entries = old_table.bytes;
+        std::memcpy(sprites.globals.data(), &old_entries, sizeof(old_entries));
+        MapSpriteTitle replacement;
+        replacement.bank_rec.bytes[0x20u] ^= 0x80u;
+        SpriteTableReload reload{old_entries, sprites.globals.data(), replacement.entries.data()};
+        struct ReloadHandler {
+            void* handle = AddVectoredExceptionHandler(1u, &reload_sprite_table);
+            ~ReloadHandler()
+            {
+                g_sprite_table_reload = nullptr;
+                if (handle)
+                    RemoveVectoredExceptionHandler(handle);
+            }
+        } handler;
+        CHECK(handler.handle);
+        g_sprite_table_reload = &reload;
+        auto bank = spec;
+        bank.name = "win_bank_reload";
+        bank.shape = VISE_GAMEUI_MAP_SPRITE_FRAME_BANK;
+        uint32_t bank_key = 0u;
+        g_virtual_queries = 0u;
+        CHECK(api->map_sprite_add(api->ctx, &bank, &bank_key) == VISE_OK);
+        CHECK(reload.hits == 1u && g_virtual_queries == 0u);
+        const auto* const copied = static_cast<const GameUiMapSpriteRecord*>(call_main(bank_key));
+        CHECK(copied && sprite_record_preserves_geometry(*copied, replacement.bank_rec));
+        const uint8_t* const entries = sprites.entries.data();
+        std::memcpy(sprites.globals.data(), &entries, sizeof(entries));
+    }
+
     CHECK(game_ui_map_sprites_stop());
     CHECK(game_ui_map_stop());
     CHECK(setter_hook.uninstall());
     CHECK(lookup_hook.uninstall());
+    game_ui_map_sprite_lookup_original().store(nullptr, std::memory_order_release);
     game_ui_map_sprite_setter_original().store(nullptr, std::memory_order_release);
     CHECK(std::memcmp(lookup_target, lookup_prologue.data(), lookup_prologue.size()) == 0);
     CHECK(std::memcmp(setter_target, setter_prologue.data(), setter_prologue.size()) == 0);
@@ -7322,6 +8008,24 @@ bool test_map_row_registry_and_styles()
     const auto* api = make_game_ui_api(runtime);
     CHECK(std::strstr(runtime.status_text.data(), "map_rows=ready") != nullptr);
 
+#if defined(_WIN32) && defined(_M_X64)
+    {
+        hook_test::IatOverride api_calls;
+        CHECK(api_calls.install("SetThreadStackGuarantee", &count_stack_guarantee,
+                                g_real_stack_guarantee));
+        g_stack_guarantee_calls = 0u;
+        const uint32_t stock = 0x1458B7E2u;
+        uint32_t colour = 0u;
+        game_ui_map_cat_shown_0(nullptr, stock);
+        game_ui_map_row_push(&stock);
+        game_ui_map_row_colour(nullptr, &colour);
+        game_ui_map_row_event_deliver(nullptr, nullptr);
+        game_ui_map_row_invoke(nullptr);
+        CHECK(g_fake_push_fallback == stock);
+        CHECK(g_stack_guarantee_calls == 0u);
+    }
+#endif
+
     uint32_t top_id = 0u;
     vise_gameui_map_row_v1 row{};
     row.size = sizeof(row);
@@ -7533,7 +8237,7 @@ int main()
 #endif
         !test_texture_set_hold() || !test_texture_set_limit_and_shutdown() ||
         !test_texture_sets_go_back_on_the_game_thread() ||
-        !test_text_hook() || !test_text_hook_bounds() || !test_text_key_lifecycle() ||
+        !test_text_hook() || !test_text_hook_bounds() || !test_text_key_lifecycle() || !test_text_set_lifecycle() ||
         !test_label_pool_full() || !test_bridge_pool_full() || !test_label_skips_title_text() ||
 #if (defined(_WIN32) && defined(_MSC_VER)) || defined(__linux__)
         !test_text_key_title_fault() ||
@@ -7559,6 +8263,8 @@ int main()
         !test_radio_hardening_null_storage_rollback_and_disabled() ||
         !test_picture_empty_scripts_dir_rejected() ||
         !test_phone_screen_rect_and_open_state() ||
+        !test_phone_lifecycle_and_overlay_interop() ||
+        !test_phone_grid_fill_close_publishes_overlay_clear() ||
         !test_teardown_clears_active_runtime_and_null_image_base() ||
         !test_pause_plugin_callbacks() ||
         !test_map_style_validation() ||

@@ -26,7 +26,13 @@ inline constexpr uint16_t kInvalidRawEntryIndex = 0xFFFFu;
 inline constexpr uint32_t kInvalidFileTypeId    = 0xFFu;
 inline constexpr uint32_t kInvalidLocalSlot     = 0x3FFFFFu;
 inline constexpr uint32_t kInvalidStrIndex      = 0xFFFFFFFFu;
+inline constexpr uint32_t kGameInvalidStrIndex  = 0x0FFFFFFFu;
+inline constexpr uint32_t kMapTypesFileTypeId   = 0x4Au;
 inline constexpr uint32_t kRsc8Magic            = 0x38435352u; // "RSC8"
+
+[[nodiscard]] inline bool valid_stream_index(uint32_t index) noexcept {
+    return index < kGameInvalidStrIndex;
+}
 
 enum class StreamEntryState : uint8_t {
     Pending = 0,
@@ -36,6 +42,7 @@ enum class StreamEntryState : uint8_t {
     ReplacedLate = 4,
     SkippedLoaded = 5,
     Failed = 6,
+    RequestedMapTypes = 7,
 };
 
 [[nodiscard]] inline const char* stream_entry_state_name(StreamEntryState s) noexcept {
@@ -47,6 +54,7 @@ enum class StreamEntryState : uint8_t {
         case StreamEntryState::ReplacedLate:       return "replaced_late";
         case StreamEntryState::SkippedLoaded:      return "skipped_loaded";
         case StreamEntryState::Failed:             return "failed";
+        case StreamEntryState::RequestedMapTypes:  return "requested_map_types";
         default:                                   return "unknown";
     }
 }
@@ -59,6 +67,7 @@ enum class StreamEventKind : uint8_t {
     ReplacedLate = 4,
     SkippedLoaded = 5,
     SyncError = 6,
+    RequestedMapTypes = 7,
 };
 
 [[nodiscard]] inline const char* stream_event_kind_name(StreamEventKind k) noexcept {
@@ -70,6 +79,7 @@ enum class StreamEventKind : uint8_t {
         case StreamEventKind::ReplacedLate:       return "replaced_late";
         case StreamEventKind::SkippedLoaded:      return "skipped_loaded";
         case StreamEventKind::SyncError:          return "sync_error";
+        case StreamEventKind::RequestedMapTypes:  return "requested_map_types";
         default:                                  return "unknown";
     }
 }
@@ -96,6 +106,11 @@ struct StreamEntry {
     uint32_t str_index = kInvalidStrIndex;
     bool is_resource = false;
     StreamEntryState state = StreamEntryState::Pending;
+
+    [[nodiscard]] bool needs_map_types_request() const noexcept {
+        return state == StreamEntryState::RegisteredAddon && is_resource &&
+               file_type_id == kMapTypesFileTypeId && valid_stream_index(str_index);
+    }
 };
 
 struct StreamScanStats {
@@ -124,6 +139,7 @@ struct StreamStateCounts {
     std::size_t bound_to_raw = 0u;
     std::size_t intercepted_at_mount = 0u;
     std::size_t registered_addon = 0u;
+    std::size_t pending_map_types = 0u;
     std::size_t replaced_late = 0u;
     std::size_t skipped_loaded = 0u;
     std::size_t failed = 0u;
@@ -521,10 +537,31 @@ public:
 
         {
             std::unique_lock lock(mutex_);
-            entries_ = std::move(next_entries);
+            entries_.swap(next_entries);
             hash32_map_.clear();
             hash64_map_.clear();
             bound_count_.store(0u, std::memory_order_release);
+            // An unchanged type file can have a native slot before the first
+            // title-thread sync. Keep that request pending across a rescan.
+            for (const auto& previous : next_entries) {
+                if (!previous.needs_map_types_request()) {
+                    continue;
+                }
+                const auto current = std::lower_bound(entries_.begin(), entries_.end(), previous.local_utf8_path,
+                    [](const StreamEntry& entry, const std::string& path) {
+                        return entry.local_utf8_path < path;
+                    });
+                if (current == entries_.end() || current->local_utf8_path != previous.local_utf8_path ||
+                    current->file_size != previous.file_size) {
+                    continue;
+                }
+                const auto i = static_cast<std::size_t>(current - entries_.begin());
+                if (bind_entry_locked(i, previous.raw_entry_idx, previous.file_type_id,
+                                      previous.hash32, previous.hash64, previous.is_resource)) {
+                    current->state = previous.state;
+                    current->str_index = previous.str_index;
+                }
+            }
             generation_.fetch_add(1u, std::memory_order_acq_rel);
             last_stats_ = stats;
             stream_root_ = scan_root;
@@ -787,7 +824,13 @@ public:
                 case StreamEntryState::Pending:            ++out.pending; break;
                 case StreamEntryState::BoundToRaw:         ++out.bound_to_raw; break;
                 case StreamEntryState::InterceptedAtMount: ++out.intercepted_at_mount; break;
-                case StreamEntryState::RegisteredAddon:    ++out.registered_addon; break;
+                case StreamEntryState::RegisteredAddon:
+                    ++out.registered_addon;
+                    if (e.needs_map_types_request()) {
+                        ++out.pending_map_types;
+                    }
+                    break;
+                case StreamEntryState::RequestedMapTypes:  ++out.registered_addon; break;
                 case StreamEntryState::ReplacedLate:       ++out.replaced_late; break;
                 case StreamEntryState::SkippedLoaded:      ++out.skipped_loaded; break;
                 case StreamEntryState::Failed:             ++out.failed; break;
@@ -963,6 +1006,44 @@ struct StreamSyncSummary {
     std::size_t not_ready = 0u;
 };
 
+enum class MapTypesRequestResult {
+    Requested,
+    NotReady,
+    Failed,
+};
+
+// Run on the title thread after reconciliation so all companion drawables have
+// been registered before MapTypesStore starts resolving archetypes.
+template <typename Request, typename Log>
+void request_registered_map_types(StreamIndex& index, StreamSyncSummary& summary,
+                                  Request&& request, Log&& log) {
+    uint64_t gen = 0u;
+    const auto entries = index.snapshot_entries(&gen);
+    for (std::size_t i = 0u; i < entries.size(); ++i) {
+        const auto& entry = entries[i];
+        if (!entry.needs_map_types_request()) {
+            continue;
+        }
+        switch (request(entry.str_index)) {
+            case MapTypesRequestResult::Requested:
+                index.mark_entry_state_if_generation(
+                    gen, i, StreamEntryState::RequestedMapTypes, entry.str_index);
+                log(StreamEventKind::RequestedMapTypes, entry.local_utf8_path.c_str(),
+                    "requested a permanent MapTypesStore reference");
+                break;
+            case MapTypesRequestResult::NotReady:
+                ++summary.not_ready;
+                break;
+            case MapTypesRequestResult::Failed:
+                index.mark_entry_state_if_generation(gen, i, StreamEntryState::Failed);
+                ++summary.failures;
+                log(StreamEventKind::SyncError, entry.local_utf8_path.c_str(),
+                    "failed to request the registered MapTypesStore resource");
+                break;
+        }
+    }
+}
+
 // A startup pass snapshots the index once. Each subsequent mount checks only the
 // entries whose streaming modules were unavailable in that generation.
 class EarlyAddonRetry {
@@ -1015,6 +1096,8 @@ public:
     // Calls original strPackfileManager::RegisterStreamingFile(&out_str_index, handle).
     virtual bool call_register_streaming_file(uint32_t handle,
                                               uint32_t& out_str_index) = 0;
+
+    virtual MapTypesRequestResult request_map_types(uint32_t str_index) = 0;
 
     // GetStreamingModuleByTypeId -> FindSlotFromHashKey -> MakeStrIndex.
     // Returns false if the streaming module for `file_type_id` is not ready yet.
@@ -1213,7 +1296,8 @@ public:
             if (plan.action == StreamSyncAction::RegisterAddon) {
                 uint32_t new_str_index = kInvalidStrIndex;
                 if (backend_->call_register_streaming_file(
-                        static_cast<uint32_t>(entry.raw_entry_idx), new_str_index)) {
+                        static_cast<uint32_t>(entry.raw_entry_idx), new_str_index) &&
+                    valid_stream_index(new_str_index)) {
                     index_->mark_entry_state_if_generation(
                         gen, i, StreamEntryState::RegisteredAddon, new_str_index);
                     index_->record_addon_registered();
@@ -1259,6 +1343,11 @@ public:
             for (std::size_t i = 0u; i < snapshot.size(); ++i) {
                 reconcile(gen, i, snapshot[i]);
             }
+            request_registered_map_types(*index_, summary,
+                [&](uint32_t str_index) { return backend_->request_map_types(str_index); },
+                [&](StreamEventKind kind, const char* path, const char* detail) {
+                    emit_log(kind, path, detail);
+                });
         }
         return summary;
     }

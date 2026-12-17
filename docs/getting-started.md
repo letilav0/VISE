@@ -192,7 +192,7 @@ Run `vise-manage doctor` against your runner folder whenever something doesn't l
 
 - [Live-Game Verification Matrix (`v0.6.0`)](live-verification.md) — Runner compatibility across Windows (`CNF-Larp`, `Larp`, `LarpCity`, `LARPSLOP`, `ReVIctory`, `Vesper`, `VIctory`, `Vodka`) and Linux (`xmem`), plus verified live-game features.
 - [Story Flow & Save Protection](story-flow.md) — 266 story graph nodes (`220` named missions), `vise.story.*` scripting API, and NPC disguise save protection.
-- [Modding Guide](modding-guide.md) — Full Luau & C++20 ABI 1.6 (`<vise_game.hpp>`) API reference, all **13 deep binary RE references**, and **GTA VI `1.0.2.1` Modder Gotchas**.
+- [Modding Guide](modding-guide.md) — Full Luau & C++20 ABI 1.7 (`<vise_game.hpp>`) API reference, all **13 deep binary RE references**, and **GTA VI `1.0.2.1` Modder Gotchas**.
 - [Luau Mod Starter Pack](../scripts/examples/README.md) — Complete hotkey matrix for all bundled `.luau` mods.
 - [GTA VI `1.0.2.1` ECS & Engine Architecture Reference](architecture/gta6-scarlett-ecs-reference.md) — Deep engine internals for native & RE developers.
 - [Changelog](../CHANGELOG.md) — Complete release history and verification milestones.

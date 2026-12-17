@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -58,6 +59,9 @@ public:
     // Paints commands synchronously into a w x h straight-alpha RGBA8 picture (tests).
     static bool paint_once(const std::vector<Command>& commands, uint32_t width, uint32_t height,
                            std::vector<uint8_t>& out_rgba);
+    // Measures drawText (font 0) width as a fraction of viewport_w, trailing spaces included.
+    static float measure_text_width(std::string_view utf8, float size,
+                                    float viewport_w, float viewport_h) noexcept;
 
     struct Impl;
 

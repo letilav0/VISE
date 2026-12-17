@@ -5,8 +5,9 @@ Two parts that work together or alone:
 - **`scripts/stream-prop/stream_prop.py`** turns a Wavefront OBJ into a prop
   model the game can stream: `<name>.zdr` (the drawable) and `<name>.ztyp` (an
   archetype file that makes `<name>` a model). Drop both into
-  `<runner>/mods/stream/addon/` and `vise-vfs` registers them before the game
-  reads its archetype files; scripts then spawn the prop by name.
+  `<runner>/mods/stream/addon/` so `vise-vfs` can register them and request
+  the archetype file through the game's MapTypesStore on the title thread.
+  Scripts can spawn the prop by name once the archetype has loaded.
 - **`scripts/lib/body_prop.luau`** wears an object on a ped: pinned to a bone so
   it moves with the body, at a place given in the ped's own frame, kept there
   however the ped stands or moves.
@@ -51,6 +52,8 @@ py -I scripts/stream-prop/stream_prop.py --obj my_cam.obj --name my_cam \
 ```
 
 That writes `mods/stream/addon/my_cam.zdr` and `mods/stream/addon/my_cam.ztyp`.
+The writer pads each RSC8 section larger than 64 KiB to a whole 64 KiB block
+and stores the padded size in its header.
 Without `--palette`, the OBJ's own texture coordinates are used on the shader
 given by `--shader`.
 
@@ -86,8 +89,8 @@ prop may show flat grey before its colours load.
 
 - `--stock-typ` puts the new archetype into a copy of the donor's archetype
   file instead (`mods/stream/am_electronics.ztyp`, standing in for the stock
-  file, which the game always loads). Two mods that do this to the same file
-  replace each other, so use it only if the file of its own is not taken.
+  file when the game loads it). Two mods that do this to the same file
+  replace each other.
 - `--replace` writes `mods/stream/<donor model>.zdr` only: every object of that
   stock model then shows your mesh, no new name needed.
 
@@ -180,6 +183,8 @@ an already-open request can still resume attachment.
 
 - `vise.log` shows `[vise-vfs] [stream:registered_addon] ...my_cam.zdr` and
   `...my_cam.ztyp` at start-up.
+- `[stream:requested_map_types] ...my_cam.ztyp` shows that MapTypesStore
+  accepted the permanent request. Loading happens asynchronously.
 - `STREAMING::IS_MODEL_VALID` (`u64->b`) with `vise.mm3_64("my_cam")` is true
   once the game knows the model.
 - `py -I scripts/test-stream-prop.py` runs the tool's tests (no game files).

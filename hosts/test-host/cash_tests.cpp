@@ -370,6 +370,24 @@ bool test_multistack_bank_and_empty_wallet_credit()
     return true;
 }
 
+bool test_overwide_pathset_rejected_and_bank_flag_untruncated()
+{
+    CashNative native;
+    reset(native, 100, 500);
+
+    NativeCallContext bad_ctx;
+    bad_ctx.push_u64((1ull << 32u) | wallet);
+    bad_ctx.push_i64(50);
+    CHECK(cash_native(&native, bad_ctx) == VISE_ERR_INVALID_ARG);
+    CHECK(g.wallet_item.quantity == 100);
+
+    NativeCallContext bank_ctx;
+    bank_ctx.push_u64(1ull << 32u);
+    CHECK(bank_balance_native(&native, bank_ctx) == VISE_OK);
+    CHECK(bank_ctx.return_i64() == 500);
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -388,6 +406,7 @@ int main()
         {"reused_display_field_is_left_alone", test_reused_display_field_is_left_alone},
         {"args_and_unresolved", test_args_and_unresolved},
         {"multistack_bank_and_empty_wallet_credit", test_multistack_bank_and_empty_wallet_credit},
+        {"overwide_pathset_rejected_and_bank_flag_untruncated", test_overwide_pathset_rejected_and_bank_flag_untruncated},
     };
     int failed = 0;
     for (const auto& test : tests) {

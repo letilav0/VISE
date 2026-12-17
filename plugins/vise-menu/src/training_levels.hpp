@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace vise_menu::training {
 
@@ -62,6 +63,14 @@ inline constexpr std::uintptr_t kArenaSizeRva = 0x0ABCE1B0u;
 inline constexpr std::uintptr_t kMapTypeRva   = 0x0ABC4750u;
 inline constexpr std::size_t    kMinArenaSize = 4096u;
 inline constexpr std::size_t    kMaxArenaSize = 64u * 1024u * 1024u;
+
+// Story-VM scans and the Win32 region walk share one budget: 16 x 64 KiB.
+// A poll that asked VirtualQuery about the whole arena (up to 64 MiB) every
+// 30 ms / 500 ms ignored this cap.
+inline constexpr std::size_t kArenaChunkBytes = 64u * 1024u;
+inline constexpr std::size_t kArenaScanBudgetBytes = 1024u * 1024u;
+static_assert(kArenaScanBudgetBytes % kArenaChunkBytes == 0u,
+              "arena scan budget must be a whole number of chunks");
 
 // Levels count from 0 in the VM record (the in-game Fitness app displays 1-based).
 // Regular skills cap at index 3 (level 4); Lucia's strength has a special index 4 (level 5, body type 16).
@@ -143,6 +152,153 @@ struct ArenaBounds {
     }
 
     bool operator==(const ArenaBounds&) const noexcept = default;
+};
+
+// One committed run VirtualQuery (or a test probe) already described.
+struct ArenaRegionSpan {
+    std::uintptr_t begin = 0u;
+    std::uintptr_t end = 0u; // exclusive
+    std::uint64_t checked_ms = 0u;
+};
+
+// `acceptable` is the platform's commit / protect check. `begin` must cover
+// the cursor (`begin <= cursor < end`); the walker does not skip a hole.
+struct ArenaRegionProbe {
+    bool acceptable = false;
+    std::uintptr_t begin = 0u;
+    std::uintptr_t end = 0u;
+};
+
+// Remembers arena region boundaries so a later poll does not VirtualQuery
+// them again until kRecheckMs. A pass probes at most kQueryBudgetBytes of
+// newly examined address space (the last probe may finish a larger region,
+// because one query already described it). While a refresh is unfinished the
+// last complete cover of the same bounds is still returned. A failed probe,
+// a different base/size/map, or note_read_fault() drops the cache.
+class ArenaQueryCache {
+public:
+    static constexpr std::size_t kQueryBudgetBytes = kArenaScanBudgetBytes;
+    static constexpr std::uint64_t kRecheckMs = 1000u;
+
+    struct Stats {
+        std::size_t probes = 0u;
+        std::size_t bytes_probed = 0u;
+    };
+
+    void invalidate() noexcept {
+        bounds_ = {};
+        regions_.clear();
+        cursor_ = 0u;
+        pass_open_ = false;
+        published_ = false;
+        verified_ms_ = 0u;
+    }
+
+    void note_read_fault(std::uintptr_t addr, std::size_t n) noexcept {
+        if (bounds_.valid() && bounds_.contains(addr, n)) {
+            invalidate();
+        }
+    }
+
+    [[nodiscard]] bool published() const noexcept { return published_; }
+
+    [[nodiscard]] std::size_t cached_region_count() const noexcept { return regions_.size(); }
+
+    // End of the contiguous cached prefix that starts at bounds.base.
+    [[nodiscard]] std::uintptr_t cached_prefix_end() const noexcept {
+        std::uintptr_t end = bounds_.base;
+        for (const ArenaRegionSpan& span : regions_) {
+            if (span.begin != end) {
+                break;
+            }
+            end = span.end;
+        }
+        return end;
+    }
+
+    template <class ProbeFn>
+    [[nodiscard]] ArenaBounds poll(const ArenaBounds& candidate,
+                                   std::uint64_t now_ms,
+                                   ProbeFn&& probe,
+                                   Stats* stats = nullptr) {
+        if (stats != nullptr) {
+            *stats = {};
+        }
+        if (!candidate.valid()) {
+            invalidate();
+            return {};
+        }
+        if (!(candidate == bounds_)) {
+            invalidate();
+            bounds_ = candidate;
+            cursor_ = candidate.base;
+            pass_open_ = true;
+        }
+
+        const bool fresh = published_ && !pass_open_ && now_ms >= verified_ms_ &&
+                           (now_ms - verified_ms_) < kRecheckMs;
+        if (fresh) {
+            return bounds_;
+        }
+        if (!pass_open_) {
+            // Same bounds, cover expired: walk again, but keep serving it
+            // until a probe fails or the new pass finishes.
+            pass_open_ = true;
+            cursor_ = bounds_.base;
+            regions_.clear();
+        }
+
+        const std::uintptr_t arena_end = bounds_.base + bounds_.size;
+        std::size_t budget = kQueryBudgetBytes;
+        try {
+            while (cursor_ < arena_end && budget > 0u) {
+                const ArenaRegionProbe got = probe(cursor_);
+                if (stats != nullptr) {
+                    ++stats->probes;
+                }
+                if (!got.acceptable || got.begin > cursor_ || got.end <= cursor_) {
+                    invalidate();
+                    return {};
+                }
+                const std::uintptr_t step_end = got.end < arena_end ? got.end : arena_end;
+                if (step_end <= cursor_) {
+                    invalidate();
+                    return {};
+                }
+                const std::size_t step = static_cast<std::size_t>(step_end - cursor_);
+                regions_.push_back(ArenaRegionSpan{cursor_, step_end, now_ms});
+                cursor_ = step_end;
+                if (stats != nullptr) {
+                    stats->bytes_probed += step;
+                }
+                if (step >= budget) {
+                    budget = 0u;
+                } else {
+                    budget -= step;
+                }
+            }
+        } catch (...) {
+            invalidate();
+            return {};
+        }
+
+        if (cursor_ >= arena_end) {
+            pass_open_ = false;
+            published_ = true;
+            verified_ms_ = now_ms;
+            cursor_ = bounds_.base;
+            return bounds_;
+        }
+        return published_ ? bounds_ : ArenaBounds{};
+    }
+
+private:
+    ArenaBounds bounds_{};
+    std::vector<ArenaRegionSpan> regions_{};
+    std::uintptr_t cursor_ = 0u;
+    bool pass_open_ = false;
+    bool published_ = false;
+    std::uint64_t verified_ms_ = 0u;
 };
 
 struct Binding {
@@ -355,9 +511,10 @@ public:
             return mask;
         }
 
-        // Bounded scan: up to 16 x 64 KiB = 1 MiB per tick so frame pacing stays smooth.
-        std::array<std::uintptr_t, 0x10000u / sizeof(std::uintptr_t)> chunk{};
-        for (int batch = 0; batch < 16 && scan_offset_ < arena_.size; ++batch) {
+        // Bounded scan: kArenaScanBudgetBytes per tick so frame pacing stays smooth.
+        constexpr int kScanBatches = static_cast<int>(kArenaScanBudgetBytes / kArenaChunkBytes);
+        std::array<std::uintptr_t, kArenaChunkBytes / sizeof(std::uintptr_t)> chunk{};
+        for (int batch = 0; batch < kScanBatches && scan_offset_ < arena_.size; ++batch) {
             const std::size_t bytes = std::min<std::size_t>(sizeof(chunk), arena_.size - scan_offset_);
             const std::uintptr_t start = arena_.base + scan_offset_;
             if (!ops.read_bytes(ops.ctx, start, chunk.data(), bytes)) {

@@ -15,7 +15,7 @@ One line per report. **Static** reports come from disassembly. **In game** repor
 | [entity-lifecycle](entity-lifecycle-1.0.2.1.md) | in game | async create, task objects, type tokens, deleting, reuse hazard, pools |
 | [world-doors](world-doors-1.0.2.1.md) | in game | door registry, record layout, unlocking from a script |
 | [blips-and-cash](blips-and-cash-1.0.2.1.md) | in game | blip styles that draw, robbery cash props |
-| [ambient-speech](ambient-speech-1.0.2.1.md) | in game | triggering and forcing ambient ped speech |
+| [ambient-speech](ambient-speech-1.0.2.1.md) | in game | triggering and forcing ambient ped speech; `SubtitleData` bottom-center subtitles (`VISE::_SHOW_SUBTITLE`) and per-line viseme clips |
 | [skeleton-pose](skeleton-pose-1.0.2.1.md) | in game | writing ped pose, what gets overwritten |
 | [outfits-and-peds-tasks](outfits-and-peds-tasks-1.0.2.1.md) | in game | outfit natives, ped tasks, ragdoll, shooting |
 | [vehicles-driving-traffic](vehicles-driving-traffic-1.0.2.1.md) | in game | control inputs, driving tasks, rotation, traffic lights |
@@ -29,6 +29,6 @@ One line per report. **Static** reports come from disassembly. **In game** repor
 | [wardrobe-ped-models](wardrobe-ped-models-1.0.2.1.md) | static | ped models, wardrobe |
 | [law-peds-world](law-peds-world-1.0.2.1.md) | static | law system, world peds |
 | [weather-time-water](weather-time-water-1.0.2.1.md) | static | weather, wind, clock and time, water and ocean |
-| [cam-hud-streaming](cam-hud-streaming-1.0.2.1.md), [explosions-radio-weapons](explosions-radio-weapons-1.0.2.1.md), [interiors-props-timecycles](interiors-props-timecycles-1.0.2.1.md), [inventory-weapons-combat](inventory-weapons-combat-1.0.2.1.md), [player-swap-and-mods](player-swap-and-mods-1.0.2.1.md), [vehicle-paints-cosmetics](vehicle-paints-cosmetics-1.0.2.1.md), [zones-pathfind-scripts](zones-pathfind-scripts-1.0.2.1.md) | static | camera and HUD, explosions and weapons, interiors, inventory, player swap, paints, zones and scripts |
+| [cam-hud-streaming](cam-hud-streaming-1.0.2.1.md), [explosions-radio-weapons](explosions-radio-weapons-1.0.2.1.md), [interiors-props-timecycles](interiors-props-timecycles-1.0.2.1.md), [inventory-weapons-combat](inventory-weapons-combat-1.0.2.1.md), [player-swap-and-mods](player-swap-and-mods-1.0.2.1.md), [vehicle-paints-cosmetics](vehicle-paints-cosmetics-1.0.2.1.md), [zones-pathfind-scripts](zones-pathfind-scripts-1.0.2.1.md) | static | camera and HUD, explosions and weapons, interiors, inventory (`CInventory::Ext4` wardrobe, `HUD_SHOP_MENU`, `CPhotoManager`), player swap, paints, zones and scripts |
 
 Native-name discovery and file-system reports (`discovered-unnamed-natives*`, `promotion-candidates-v0.3`, `rage9-fidevice-vfs`, `scarlett-1.0.2.1-assets`) are generated or file-format reports and are not listed.

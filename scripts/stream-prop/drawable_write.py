@@ -20,9 +20,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import zdr  # noqa: E402
+import rsc8  # noqa: E402
 from mesh import Mesh  # noqa: E402
 
-RSC8 = 0x38435352
 CLUSTER_VERTS = 128
 CLUSTER_TRIS = 128
 CELL = 16.0  # cluster centres are stored on a grid of 1/16 m
@@ -223,10 +223,11 @@ def transplant(data, sys_flags, gfx_flags, lod_meshes, shader, lod_dist):
     """The donor drawable with new meshes. `lod_meshes`: one entry per level of
     detail, nearest first (the last one serves the rest): a mesh drawn with
     `shader`, or a list of (shader, mesh) parts."""
-    sys_size = sys_flags & 0x7FFFFFF0
+    sys_size = sys_flags & rsc8.SYSTEM_SIZE_MASK
     r = zdr.Resource(data, sys_size)
-    if len(r.gfx) != gfx_flags & 0xFFFFFFF0:
-        raise SystemExit(f'the donor is {len(r.gfx)} bytes of graphics, its flags say {gfx_flags & 0xFFFFFFF0}')
+    gfx_size = gfx_flags & rsc8.GRAPHICS_SIZE_MASK
+    if len(r.gfx) != gfx_size:
+        raise SystemExit(f'the donor is {len(r.gfx)} bytes of graphics, its flags say {gfx_size}')
     dr = zdr.Drawable(r)
     sys_ = r.sys
     new_blob = {}  # old graphics offset -> new bytes
@@ -307,13 +308,9 @@ def transplant(data, sys_flags, gfx_flags, lod_meshes, shader, lod_dist):
         gfx += bytes(-len(gfx) % 256)
         placed[t] = len(gfx)
         gfx += new_blob[t] if t in new_blob else r.gfx[t:targets[k + 1] if k + 1 < len(targets) else len(r.gfx)]
-    gfx += bytes(-len(gfx) % 16)
     for o in ptrs:
         struct.pack_into('<Q', sys_, o, zdr.GFX + placed[zdr.u64(sys_, o) - zdr.GFX])
-    version = 0x1F00 | (sys_flags & 0xF) << 4 | (gfx_flags & 0xF)
-    new_sys = (sys_flags & 0x8000000F) | len(sys_)
-    new_gfx = (gfx_flags & 0xF) | len(gfx)
-    return struct.pack('<4I', RSC8, version, new_sys, new_gfx) + bytes(sys_) + bytes(gfx)
+    return rsc8.resource(sys_, gfx, sys_flags, gfx_flags)
 
 
 def texture_records(r, shader_at):
@@ -364,10 +361,11 @@ def share_textures(data, from_shader, to_shader, names):
     """A written drawable (.zdr bytes, not compressed) whose shader
     `to_shader` draws with `from_shader`'s textures in the slots `names`."""
     magic, _, sys_flags, gfx_flags = struct.unpack_from('<4I', data, 0)
-    sys_size = sys_flags & 0x7FFFFFF0
-    if magic != RSC8 or len(data) != 16 + sys_size + (gfx_flags & 0xFFFFFFF0):
+    sys_size = sys_flags & rsc8.SYSTEM_SIZE_MASK
+    gfx_size = gfx_flags & rsc8.GRAPHICS_SIZE_MASK
+    if magic != rsc8.MAGIC or len(data) != rsc8.HEADER_SIZE + sys_size + gfx_size:
         raise SystemExit('not a drawable as transplant() writes it')
-    r = zdr.Resource(data[16:], sys_size)
+    r = zdr.Resource(data[rsc8.HEADER_SIZE:], sys_size)
     dr = zdr.Drawable(r)
     copy_texture_keys(r, r.sp(dr.group + 16), dr.shader_count, from_shader, to_shader, names)
-    return bytes(data[:16]) + bytes(r.sys) + bytes(r.gfx)
+    return bytes(data[:rsc8.HEADER_SIZE]) + bytes(r.sys) + bytes(r.gfx)

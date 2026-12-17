@@ -620,10 +620,12 @@ bool test_two_threads_patch_at_once()
     HANDLE threads[2] = {CreateThread(nullptr, 0, patch_loop, &a, 0, nullptr),
                          CreateThread(nullptr, 0, patch_loop, &b, 0, nullptr)};
     CHECK(threads[0] != nullptr && threads[1] != nullptr);
-    const DWORD waited = WaitForMultipleObjects(2, threads, TRUE, 12000);
-    CHECK(waited == WAIT_OBJECT_0);
+    const DWORD waited = WaitForMultipleObjects(2, threads, TRUE, 90000u);
+    if (waited != WAIT_OBJECT_0)
+        (void)WaitForMultipleObjects(2, threads, TRUE, INFINITE);
     (void)CloseHandle(threads[0]);
     (void)CloseHandle(threads[1]);
+    CHECK(waited == WAIT_OBJECT_0);
     CHECK(a.done.load() == PatchLoop::rounds && b.done.load() == PatchLoop::rounds);
     CHECK(std::memcmp(first.bytes, sum_args, sizeof(sum_args)) == 0);
     CHECK(std::memcmp(second.bytes, sum_args, sizeof(sum_args)) == 0);

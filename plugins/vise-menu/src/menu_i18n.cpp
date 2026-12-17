@@ -510,6 +510,8 @@ const std::unordered_map<std::string_view, std::string_view>& builtin_zh_cn_tabl
         {"Font Size", "字体大小"},
         {"Scales menu text on top of UI Scale, without changing the menu's size.", "在界面缩放基础上单独调节文字大小，不改变菜单面板尺寸。"},
         {"Menu Opacity", "菜单透明度"},
+        {"Picture Previews", "图片预览"},
+        {"Show a picture beside supported menu entries using the game's own artwork.", "在支持的菜单项旁显示游戏自带的预览图片。"},
         {"Adjusts menu and HUD panel background opacity (80% to 100%) without dimming text readability.", "调节菜单与 HUD 面板背景不透明度（80%–100%），不影响文字清晰度。"},
         {"Menu Width", "菜单宽度"},
         {"Normalized menu width (0.18 to 0.30 of screen width).", "菜单占屏幕宽度的比例（0.18–0.30）。"},

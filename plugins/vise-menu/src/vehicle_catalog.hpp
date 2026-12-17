@@ -426,6 +426,13 @@ inline constexpr std::array<VehicleEntry, 329> kVehicleCatalog = {{
 // Kerosene's vehicles.txt and vehicle_parts.txt. A preset selects a kit and parts
 // for an existing base model. Numbered entries are distinct selectable presets.
 inline constexpr auto kVehicleVariants = std::to_array<VehicleVariant>({
+    {"coquette4", "Invetero Coquette D10 (Wrapped 1)", "veh_cat_sports", 0x5D4BA9DEu},
+    {"coquette4", "Invetero Coquette D10 (Wrapped 2)", "veh_cat_sports", 0x2ADF61F5u},
+    {"tempesta", "Pegassi Tempesta (Wrapped 1)", "veh_cat_super", 0x015C91B5u},
+    {"tempesta", "Pegassi Tempesta (Wrapped 2)", "veh_cat_super", 0x62E1CF09u},
+    {"tempesta", "Pegassi Tempesta (Black)", "veh_cat_super", 0x691E2C3Bu},
+    {"stockade", "Gruppe Sechs Stockade", "veh_cat_commercial", 0x526BC3A0u},
+    {"scorcher", "Del Perro Scorcher (Version 2)", "veh_cat_bicycles", 0x07A85E2Cu},
     {"ambulance", "Declasse Ambulance 1", "veh_cat_emergency", 0x7F996E99u},
     {"ambulance", "Declasse Ambulance 2", "veh_cat_emergency", 0xEAADF9E2u},
     {"ambulance", "Declasse Ambulance 3", "veh_cat_emergency", 0x2AB73B9Fu},
@@ -500,6 +507,35 @@ inline constexpr auto kVehicleVariants = std::to_array<VehicleVariant>({
     {"stanierg2", "Stanier G2 Taxi 3", "veh_cat_service", 0x6A501E37u},
     {"verus", "Lifeguard Verus", "veh_cat_service", 0xD7248959u},
 });
+
+// These two 1.0.2.1 factory kits omit body pieces. Preserve only parts
+// actually fitted before the swap, never the old paint or livery.
+// Body allowlists from Kerosene src/vehpresets.cpp (MIT).
+template<class Installed, class Apply, class Restore>
+bool apply_vehicle_kit(uint32_t preset, Installed installed, Apply apply, Restore restore) {
+    const bool is_stockade = preset == 0x526BC3A0u || preset == 0x6459677Bu;
+    if (!is_stockade && preset != 0x691E2C3Bu) return apply();
+    constexpr uint32_t stockade[] = {
+        0xD4F4F125u, 0x88201601u, 0xF4E59FE4u, 0x44FD5428u, 0x41158B4Cu,
+        0x720D918Du, 0xF53E76ADu, 0xBE101AADu, 0xE2FFD230u, 0x004DED54u, 0x7633AF9Du};
+    constexpr uint32_t tempesta[] = {0x5CB36189u, 0xF4594156u};
+    std::array<uint32_t, std::size(stockade)> before{};
+    size_t count = 0;
+    const auto remember = [&](const auto& parts) {
+        for (auto part : parts) if (installed(part)) before[count++] = part;
+    };
+    if (is_stockade) remember(stockade);
+    else remember(tempesta);
+    if (!count || (is_stockade && before[0] != stockade[0])) return false;
+    if (!apply()) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (!installed(before[i])) restore(before[i]);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!installed(before[i])) return false;
+    }
+    return true;
+}
 
 [[nodiscard]] inline size_t vehicle_category_spawn_count(const VehicleCategoryInfo& category) noexcept {
     size_t count = category.count;

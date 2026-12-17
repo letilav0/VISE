@@ -30,6 +30,7 @@ an unregistered object and no draw.
 | `phone.wallpaper_set` | implemented | Home object `+0x50` write and field notify; repeated at each open. |
 | `phone.picture_set` | NOT_SUPPORTED | the same app-object picture fields |
 | `phone.is_open` / `screen_rect` / `set_screen_rect` | implemented | Lock-free phone open state and normalized (`0..1`) phone screen rect calibration for custom apps and live canvases. |
+| `phone.screen_state` / `overlay_set` | implemented | Thread-safe phone home lifecycle snapshot (`home_active`, grid clear/fill/change generations, focus kind/id, `native_overlay_busy`) and optional overlay occupancy signaling with auto-reset on phone close, grid rebuild, core restart, and script unload. |
 | `phone.call_show` / `call_update` / `call_end` / `call_state` | implemented | Hooks `UiCallScreen` (`0xDD4396C6`, class `0x15D17818`) via `_REGISTER_OBJECT`/`_DATABINDING_UNREGISTER_OBJECT`/`_EVENTS_UI_NOTIFY_FIELD_CHANGED` for live caller name, status, icon, background and `_isOnCall` state overrides with GC-pointer safety and clean restore. Programmatic launch from a closed phone reports `can_launch=false` / `UNAVAILABLE` (armed for next registration). |
 
 Icons and wallpaper pictures are ready on the native side once the object layer exists: `picture_load`
@@ -118,9 +119,11 @@ one 8-byte field into the object the phone's script already registered and tells
   `NearHook` (first 13 bytes) on `_EVENTS_UI_NOTIFY_FIELD_CHANGED` (handler `0x044CC9A0`) notices
   `&home+0x50` after the script's own notification and writes our key back, then notifies again.
   The key is also re-applied when the home object registers.
-- **Errors.** `NOT_SUPPORTED` when the phone symbols or the home object are absent; the wanted key is
-  kept for the next open. `UNAVAILABLE` off the script thread or after a fault. No barrier is needed:
-  the value is a raw 64-bit picture key, not a heap reference.
+- **Errors.** `NOT_SUPPORTED` when the phone symbols are absent. When the home object is absent the
+  wanted key is kept and the call returns `VISE_OK`; the next open writes it. A loaded picture taller
+  or wider than 2048 px is `INVALID_ARG` and is not stored. A key that is not one of our pictures
+  (a stock asset, or a synthetic key) is stored as given. `UNAVAILABLE` off the script thread or
+  after a fault. No barrier is needed: the value is a raw 64-bit picture key, not a heap reference.
 - **Diagnostics.** `phone.wallpaper_set` logs
   `game ui phone: wallpaper write key=0x... home=... ok|failed` (or `home=(null) queued`);
   `picture_load` logs `game ui picture: decoded first=#RRGGBBAA checksum=0x...` so a blank or white
@@ -300,6 +303,8 @@ rectangle. Native live drawing on the phone glass remains unavailable.
 
 - **Phone geometry & open state (`vise.gameui.phone`):**
   - `vise.gameui.phone.is_open()` returns `true` while the phone home object is registered (lock-free, safe from both `vise.on_tick` and `vise.ui.on_hud`).
+  - `vise.gameui.phone.screen_state()` returns a thread-safe lifecycle snapshot (`{ home_active, home_fill_active, native_overlay_busy, focused_app_id, focused_app_kind, focused_tile_id, focused_slot, home_fill_generation, home_clear_generation, home_change_generation, overlay_token, overlay_label }`), safe from both `vise.on_tick` and `vise.ui.on_hud`. Folder/shell mods can observe `home_active`, `home_clear_generation`, `home_fill_generation`, `home_change_generation`, `focused_app_kind` (`"none"`, `"vise_app"`, `"native_overlay"`, `"stock_app"`), and `native_overlay_busy` to detect phone closes and home-grid re-entries without relying on every native overlay to signal release.
+  - `vise.gameui.phone.overlay_set(token, active, label?)` lets a Luau or native C++ phone app optionally claim (`active = true`, non-zero `token`, optional UTF-8 `label` up to 63 bytes) or release (`active = false`) overlay ownership over the phone home screen. Active overlay state automatically clears on phone close/unregister, new home registration, home-grid clear/fill, core restart, and Luau script unload/reload.
   - `vise.gameui.phone.screen_rect()` returns the normalized `(x, y, w, h)` phone screen rectangle in `0..1` coordinates (defaults to `0.775, 0.445, 0.175, 0.485` for 16:9).
   - `vise.gameui.phone.set_screen_rect(x, y, w, h)` recalibrates the phone rect for ultrawide or custom aspect ratios.
 - **Overlay primitives & live streaming textures (`vise.ui` and `vise_core_get_ui_bridge`):**

@@ -9,8 +9,10 @@
 #if defined(VISE_TEST_STORY_CORE)
 #include <vise/story_flow.hpp>
 #include <windows.h>
+#include <intrin.h>
 #include <cstring>
 #include <span>
+#include <vector>
 #endif
 
 #include <cmath>
@@ -100,6 +102,24 @@ void test_story_flow_layout() {
         run.push_i32(0x10BB0C98);
         CHECK(worker.invoke(vise::story::flow_run_hash, run) == VISE_ERR_UNAVAILABLE);
         CHECK(worker.contains(vise::story::save_write_count_hash));
+        CHECK(worker.contains(vise::story::flow_is_running_hash));
+        CHECK(worker.contains(vise::story::flow_active_count_hash));
+        CHECK(worker.contains(vise::story::flow_active_node_hash));
+        CHECK(worker.contains(vise::story::flow_refresh_hash));
+        CHECK(worker.contains(vise::story::flow_pass_node_hash));
+        {
+            vise::core::NativeCallContext empty_ctx{};
+            CHECK(worker.invoke(vise::story::flow_is_running_hash, empty_ctx) == VISE_ERR_UNAVAILABLE);
+            CHECK(worker.invoke(vise::story::flow_active_count_hash, empty_ctx) == VISE_ERR_UNAVAILABLE);
+            CHECK(worker.invoke(vise::story::flow_refresh_hash, empty_ctx) == VISE_ERR_UNAVAILABLE);
+            vise::core::NativeCallContext idx_ctx{};
+            idx_ctx.push_u64(0u);
+            CHECK(worker.invoke(vise::story::flow_active_node_hash, idx_ctx) == VISE_ERR_UNAVAILABLE);
+            vise::core::NativeCallContext pass_ctx{};
+            pass_ctx.push_u64(0x8584206Eu);
+            pass_ctx.push_i32(0);
+            CHECK(worker.invoke(vise::story::flow_pass_node_hash, pass_ctx) == VISE_ERR_UNAVAILABLE);
+        }
 
         vise::core::NativeRegistry registry;
         vise::core::StoryFlow flow;
@@ -121,6 +141,503 @@ void test_story_flow_layout() {
         CHECK(queued_registry.invoke(vise::story::flow_status_hash, status) == VISE_OK);
         CHECK(status.returns[0] == 0x10BB0C98u && status.returns[1] ==
               static_cast<uint64_t>(vise::story::FlowStatus::queued));
+
+        // Verify Story Flow preflight passes player index 0 (not PLAYER::PLAYER_ID's
+        // 64-bit pointer) to PLAYER::_GET_PLAYER_CHARACTER_HASH, and logs clear reasons
+        // whenever preflight blocks.
+        struct FakeProg {
+            alignas(16) uint8_t bytes[0x160]{};
+        };
+        struct ImportEntry {
+            uintptr_t program;
+            uint32_t hash;
+            uint32_t pad;
+            uint64_t extra;
+        };
+        FakeProg root_prog{}, story_prog{}, shared_prog{}, modes_prog{};
+        auto write_u32 = [](uint8_t* p, std::size_t off, uint32_t v) { std::memcpy(p + off, &v, sizeof(v)); };
+        auto write_ptr = [](uint8_t* p, std::size_t off, uintptr_t v) { std::memcpy(p + off, &v, sizeof(v)); };
+        write_u32(story_prog.bytes, 0x10u, 0x17CA1D94u);
+        write_u32(shared_prog.bytes, 0x10u, 0x08D17348u);
+        write_u32(modes_prog.bytes, 0x10u, 0x0E8E47D1u);
+        ImportEntry imports[3]{
+            {reinterpret_cast<uintptr_t>(story_prog.bytes), 0x17CA1D94u, 0u, 0u},
+            {reinterpret_cast<uintptr_t>(shared_prog.bytes), 0x08D17348u, 0u, 0u},
+            {reinterpret_cast<uintptr_t>(modes_prog.bytes), 0x0E8E47D1u, 0u, 0u},
+        };
+        write_u32(root_prog.bytes, 0x144u, 3u);
+        write_ptr(root_prog.bytes, 0x148u, reinterpret_cast<uintptr_t>(imports));
+
+        alignas(16) uint8_t story_vm[0x98]{};
+        story_vm[0x10] = 1u;
+        write_ptr(story_vm, 0x20u, reinterpret_cast<uintptr_t>(root_prog.bytes));
+
+        // Place a large unused thread_local buffer so the test binary's static PE TLS
+        // block (gs:[0x58][0]) safely covers offset +0x1478 without touching CRT TLS.
+        static thread_local alignas(16) uint8_t g_story_tls_pad[0x4000]{};
+        volatile uint8_t touch_tls = g_story_tls_pad[0];
+        (void)touch_tls;
+        const auto tls_slots = reinterpret_cast<const uintptr_t*>(__readgsqword(0x58));
+        const uintptr_t slot0 = tls_slots ? tls_slots[0] : 0u;
+        const uintptr_t pad_lo = reinterpret_cast<uintptr_t>(g_story_tls_pad);
+        const uintptr_t pad_hi = pad_lo + sizeof(g_story_tls_pad);
+        const bool tls_slot_safe = slot0 != 0u && (slot0 + 0x1470u >= pad_lo) && (slot0 + 0x1480u <= pad_hi);
+        CHECK(tls_slot_safe);
+        if (tls_slot_safe) {
+            uint8_t saved_tls_bytes[16]{};
+            std::memcpy(saved_tls_bytes, reinterpret_cast<const void*>(slot0 + 0x1470u), sizeof(saved_tls_bytes));
+            write_ptr(reinterpret_cast<uint8_t*>(slot0), 0x1478u, reinterpret_cast<uintptr_t>(story_vm));
+            const uint8_t tls_idx_bytes[4]{0u, 0u, 0u, 0u};
+            CHECK(seed(tls_index_rva, tls_idx_bytes));
+
+            static std::vector<std::string> flow_logs;
+            auto capture_log = [](bool warn, const char* msg) {
+                flow_logs.push_back(std::string(warn ? "W:" : "I:") + (msg ? msg : ""));
+            };
+
+            struct PreflightMock {
+                uint32_t char_hash = 0x072B3FF4u;
+                uint64_t saving = 0u;
+                int32_t seen_player_idx = -1;
+                int char_calls = 0;
+                int player_id_calls = 0;
+            } mock{};
+
+            auto register_mocks = [&](vise::core::NativeRegistry& reg) {
+                // Register a bogus pointer-like PLAYER::PLAYER_ID to prove StoryFlow does NOT use it.
+                CHECK(reg.register_native(
+                    0xBE0F39BFDF49C015ULL,
+                    [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+                        auto& m = *static_cast<PreflightMock*>(u);
+                        ++m.player_id_calls;
+                        ctx.set_return_u64(0x00007FF812345678ULL);
+                        return VISE_OK;
+                    },
+                    &mock, "PLAYER::PLAYER_ID") == VISE_OK);
+                CHECK(reg.register_native(
+                    0x6BB683FC651CCE47ULL,
+                    [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+                        auto& m = *static_cast<PreflightMock*>(u);
+                        ++m.char_calls;
+                        m.seen_player_idx = ctx.arg_count > 0 ? static_cast<int32_t>(ctx.args[0]) : -99;
+                        ctx.set_return_u64(m.seen_player_idx == 0 ? m.char_hash : 0u);
+                        return VISE_OK;
+                    },
+                    &mock, "PLAYER::_GET_PLAYER_CHARACTER_HASH") == VISE_OK);
+                CHECK(reg.register_native(
+                    0xF5B05E48C919637EULL,
+                    [](void* u, vise::core::NativeCallContext& ctx) noexcept -> vise_status_t {
+                        auto& m = *static_cast<PreflightMock*>(u);
+                        ctx.set_return_u64(m.saving);
+                        return VISE_OK;
+                    },
+                    &mock, "MISC::_IS_SAVE_IN_PROGRESS") == VISE_OK);
+            };
+
+            // Case 1: Jason (slot 0) passes preflight and moves on to the collections check (stays queued).
+            flow_logs.clear();
+            mock = PreflightMock{0x072B3FF4u, 0u, -1, 0, 0};
+            {
+                vise::core::NativeRegistry reg;
+                register_mocks(reg);
+                vise::core::StoryFlow sf;
+                sf.install(reinterpret_cast<uintptr_t>(image), reg, true, capture_log);
+                vise::core::NativeCallContext r{};
+                r.push_i32(0x10BB0C98);
+                CHECK(reg.invoke(vise::story::flow_run_hash, r) == VISE_OK && r.returns[0] == 1u);
+                sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                CHECK(mock.player_id_calls == 0);
+                CHECK(mock.char_calls == 1 && mock.seen_player_idx == 0);
+                vise::core::NativeCallContext st{};
+                CHECK(reg.invoke(vise::story::flow_status_hash, st) == VISE_OK);
+                CHECK(st.returns[1] == static_cast<uint64_t>(vise::story::FlowStatus::queued));
+            }
+
+            // Case 2: Non-protagonist hash blocks and logs the exact character hash reason.
+            flow_logs.clear();
+            mock = PreflightMock{0x12345678u, 0u, -1, 0, 0};
+            {
+                vise::core::NativeRegistry reg;
+                register_mocks(reg);
+                vise::core::StoryFlow sf;
+                sf.install(reinterpret_cast<uintptr_t>(image), reg, true, capture_log);
+                vise::core::NativeCallContext r{};
+                r.push_i32(0x10BB0C98);
+                CHECK(reg.invoke(vise::story::flow_run_hash, r) == VISE_OK && r.returns[0] == 1u);
+                sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                vise::core::NativeCallContext st{};
+                CHECK(reg.invoke(vise::story::flow_status_hash, st) == VISE_OK);
+                CHECK(st.returns[1] == static_cast<uint64_t>(vise::story::FlowStatus::blocked));
+                bool saw_hash_log = false;
+                for (const auto& l : flow_logs) {
+                    if (l.find("Story Flow blocked (preflight):") != std::string::npos &&
+                        l.find("0x12345678") != std::string::npos)
+                        saw_hash_log = true;
+                }
+                CHECK(saw_hash_log);
+            }
+
+            // Case 3: Save in progress blocks and logs the save reason.
+            flow_logs.clear();
+            mock = PreflightMock{0xD058819Fu, 1u, -1, 0, 0};
+            {
+                vise::core::NativeRegistry reg;
+                register_mocks(reg);
+                vise::core::StoryFlow sf;
+                sf.install(reinterpret_cast<uintptr_t>(image), reg, true, capture_log);
+                vise::core::NativeCallContext r{};
+                r.push_i32(0x10BB0C98);
+                CHECK(reg.invoke(vise::story::flow_run_hash, r) == VISE_OK && r.returns[0] == 1u);
+                sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                vise::core::NativeCallContext st{};
+                CHECK(reg.invoke(vise::story::flow_status_hash, st) == VISE_OK);
+                CHECK(st.returns[1] == static_cast<uint64_t>(vise::story::FlowStatus::blocked));
+                bool saw_save_log = false;
+                for (const auto& l : flow_logs) {
+                    if (l.find("Story Flow blocked (preflight): save is in progress") != std::string::npos)
+                        saw_save_log = true;
+                }
+                CHECK(saw_save_log);
+            }
+
+            // Case 4: Verify new inspection & pass-node natives, C++ SDK wrappers, active-node
+            // snapshot reading, and full 1.0.2.1 binder/executor/behaviour validation transitions.
+            {
+                static_assert(vise::story::flow_run_hash == 0x5649534553544F01ull);
+                static_assert(vise::story::mission_active_hash == 0x5649534553544F02ull);
+                static_assert(vise::story::flow_status_hash == 0x5649534553544F03ull);
+                static_assert(vise::story::save_write_count_hash == 0x5649534553544F04ull);
+                static_assert(vise::story::flow_is_running_hash == 0x5649534553544F05ull);
+                static_assert(vise::story::flow_active_count_hash == 0x5649534553544F06ull);
+                static_assert(vise::story::flow_active_node_hash == 0x5649534553544F07ull);
+                static_assert(vise::story::flow_refresh_hash == 0x5649534553544F08ull);
+                static_assert(vise::story::flow_pass_node_hash == 0x5649534553544F09ull);
+                static_assert(vise::story::kDefaultPassCode == 0 && vise::story::kMaxPassCode == 4);
+
+                auto* shared_types = static_cast<uint8_t*>(
+                    VirtualAlloc(nullptr, 23000u * 0x88u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+                auto* story_types = static_cast<uint8_t*>(
+                    VirtualAlloc(nullptr, 5200u * 0x88u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+                auto* fake_heap = static_cast<uint8_t*>(
+                    VirtualAlloc(nullptr, 0x10000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+                CHECK(shared_types != nullptr && story_types != nullptr && fake_heap != nullptr);
+                if (shared_types && story_types && fake_heap) {
+                    auto init_rec = [&](uint8_t* table, uintptr_t prog_addr, uint32_t idx,
+                                        uint32_t generic_tok = 0u, uint64_t identity_hash = 0ull) -> uintptr_t {
+                        uint8_t* rec = table + static_cast<std::size_t>(idx) * 0x88u;
+                        if (identity_hash)
+                            std::memcpy(rec + 0x10u, &identity_hash, sizeof(identity_hash));
+                        write_u32(rec, 0x1Cu, idx);
+                        if (generic_tok)
+                            write_u32(rec, 0x34u, generic_tok);
+                        write_ptr(rec, 0x50u, prog_addr);
+                        return reinterpret_cast<uintptr_t>(rec);
+                    };
+
+                    const auto shared_addr = reinterpret_cast<uintptr_t>(shared_prog.bytes);
+                    const auto story_addr = reinterpret_cast<uintptr_t>(story_prog.bytes);
+                    write_ptr(shared_prog.bytes, 0x30u, reinterpret_cast<uintptr_t>(shared_types));
+                    write_ptr(story_prog.bytes, 0x30u, reinterpret_cast<uintptr_t>(story_types));
+                    write_u32(shared_prog.bytes, 0xF8u, 0u);
+                    write_u32(story_prog.bytes, 0xF8u, 0u);
+
+                    const auto rec_ctl = init_rec(shared_types, shared_addr, 17881u);
+                    const auto rec_runner = init_rec(shared_types, shared_addr, 15749u);
+                    const auto rec_api = init_rec(shared_types, shared_addr, 3830u);
+                    const auto rec_ctx = init_rec(shared_types, shared_addr, 19552u);
+                    const auto rec_prov = init_rec(shared_types, shared_addr, 14843u);
+                    const auto rec_dict = init_rec(shared_types, shared_addr, 100u, 0x8000004Au);
+                    const auto rec_binder = init_rec(shared_types, shared_addr, 20563u);
+                    const auto rec_exec = init_rec(shared_types, shared_addr, 12027u);
+                    const auto rec_desc = init_rec(shared_types, shared_addr, 15850u);
+                    const auto rec_def = init_rec(shared_types, shared_addr, 22700u);
+
+                    const auto rec_store = init_rec(story_types, story_addr, 3869u);
+                    const auto rec_beh = init_rec(story_types, story_addr, 4883u, 0u, 0xC9B96DA99E566EC4ull);
+                    const auto rec_data_completed = init_rec(story_types, story_addr, 1316u);
+
+                    // Layout objects inside fake_heap (8-byte aligned).
+                    auto* obj_ctl = fake_heap + 0x0100u;
+                    auto* obj_api = fake_heap + 0x0200u;
+                    auto* obj_runner = fake_heap + 0x0300u;
+                    auto* obj_store = fake_heap + 0x0400u;
+                    auto* obj_ctx = fake_heap + 0x0500u;
+                    auto* obj_prov = fake_heap + 0x0600u;
+                    auto* obj_active_dict = fake_heap + 0x0700u;
+                    auto* obj_active_arr = fake_heap + 0x0800u;
+                    auto* obj_binder = fake_heap + 0x0900u;
+                    auto* obj_exec = fake_heap + 0x0A00u;
+                    auto* obj_beh_dict = fake_heap + 0x0B00u;
+                    auto* obj_beh_arr = fake_heap + 0x0C00u;
+                    auto* obj_desc = fake_heap + 0x0D00u;
+                    auto* obj_beh = fake_heap + 0x0E00u;
+                    auto* obj_data = fake_heap + 0x0F00u;
+                    auto* obj_def = fake_heap + 0x1000u;
+
+                    write_ptr(obj_ctl, 0x00u, rec_ctl);
+                    write_ptr(obj_ctl, 0x08u, reinterpret_cast<uintptr_t>(obj_api));
+                    write_ptr(obj_ctl, 0x10u, reinterpret_cast<uintptr_t>(obj_runner));
+                    write_ptr(obj_ctl, 0x20u, reinterpret_cast<uintptr_t>(obj_store));
+                    obj_ctl[56u] = 0u;
+
+                    write_ptr(obj_api, 0x00u, rec_api);
+                    write_ptr(obj_store, 0x00u, rec_store);
+                    write_ptr(obj_prov, 0x00u, rec_prov);
+
+                    write_ptr(obj_runner, 0x00u, rec_runner);
+                    write_ptr(obj_runner, 0x08u, reinterpret_cast<uintptr_t>(obj_ctx));
+                    obj_runner[0x20u] = 1u;
+
+                    write_ptr(obj_ctx, 0x00u, rec_ctx);
+                    write_ptr(obj_ctx, 0x10u, reinterpret_cast<uintptr_t>(obj_prov));
+                    write_ptr(obj_ctx, 0x18u, reinterpret_cast<uintptr_t>(obj_active_dict));
+
+                    // Active dictionary: 3 slots (2 live: 0x8584206E, 0xBE16EF50; 1 free slot hash=-1).
+                    write_ptr(obj_active_dict, 0x00u, rec_dict);
+                    write_ptr(obj_active_dict, 0x10u, reinterpret_cast<uintptr_t>(obj_active_arr));
+                    write_u32(obj_active_dict, 0x18u, 3u);
+                    write_u32(obj_active_dict, 0x24u, 1u);
+                    obj_active_dict[0x29u] = 8u;
+                    write_u32(obj_active_arr, 0x10u, 24u);
+                    auto set_active_slot = [&](uint32_t slot, int32_t hash_code, uint32_t node_id) {
+                        auto* e = obj_active_arr + 0x28u + static_cast<std::size_t>(slot) * 24u;
+                        std::memcpy(e, &hash_code, sizeof(hash_code));
+                        write_u32(e, 8u, node_id);
+                    };
+                    set_active_slot(0u, 1, 0x8584206Eu);
+                    set_active_slot(1u, -1, 0xDEADBEEFu);
+                    set_active_slot(2u, 2, 0xBE16EF50u);
+
+                    // Point old_heap_rva and young_heap_rva to fake_heap.
+                    const uintptr_t heap_addr = reinterpret_cast<uintptr_t>(fake_heap);
+                    std::memcpy(image + old_heap_rva, &heap_addr, sizeof(heap_addr));
+                    std::memcpy(image + young_heap_rva, &heap_addr, sizeof(heap_addr));
+                    image[flag_rva] = 0u;
+
+                    flow_logs.clear();
+                    mock = PreflightMock{0x072B3FF4u, 0u, -1, 0, 0};
+                    vise::core::NativeRegistry reg;
+                    register_mocks(reg);
+                    vise::core::StoryFlow sf;
+                    sf.install(reinterpret_cast<uintptr_t>(image), reg, true, capture_log);
+
+                    // Build a thin vise_host_api_v1 wrapper around NativeRegistry to test vise::story C++ SDK helpers.
+                    vise_host_api_v1 host_api{};
+                    host_api.size = sizeof(host_api);
+                    host_api.abi_major = VISE_ABI_MAJOR;
+                    host_api.abi_minor = VISE_ABI_MINOR;
+                    host_api.ctx = &reg;
+                    host_api.invoke_native = [](void* ctx_ptr, uint64_t hash, vise_native_ctx_v1* raw) noexcept -> vise_status_t {
+                        auto& r = *static_cast<vise::core::NativeRegistry*>(ctx_ptr);
+                        vise::core::NativeCallContext call{};
+                        call.arg_count = raw->arg_count;
+                        std::memcpy(call.args.data(), raw->args, sizeof(raw->args));
+                        const auto st = r.invoke(hash, call);
+                        raw->return_count = call.return_count;
+                        std::memcpy(raw->returns, call.returns.data(), sizeof(raw->returns));
+                        return st;
+                    };
+                    const vise::Host host(&host_api);
+
+                    // Argument validation checks.
+                    {
+                        vise::core::NativeCallContext bad{};
+                        bad.push_u64(1u);
+                        CHECK(reg.invoke(vise::story::flow_is_running_hash, bad) == VISE_ERR_INVALID_ARG);
+                        CHECK(reg.invoke(vise::story::flow_active_count_hash, bad) == VISE_ERR_INVALID_ARG);
+                        CHECK(reg.invoke(vise::story::flow_refresh_hash, bad) == VISE_ERR_INVALID_ARG);
+
+                        vise::core::NativeCallContext bad_node{};
+                        CHECK(reg.invoke(vise::story::flow_active_node_hash, bad_node) == VISE_ERR_INVALID_ARG);
+                        bad_node.push_u64(0x100000000ull);
+                        CHECK(reg.invoke(vise::story::flow_active_node_hash, bad_node) == VISE_ERR_INVALID_ARG);
+
+                        vise::core::NativeCallContext bad_pass{};
+                        bad_pass.push_u64(0u);
+                        bad_pass.push_i32(0);
+                        CHECK(reg.invoke(vise::story::flow_pass_node_hash, bad_pass) == VISE_ERR_INVALID_ARG);
+
+                        vise::core::NativeCallContext bad_code_neg{};
+                        bad_code_neg.push_u64(0x8584206Eu);
+                        bad_code_neg.push_i32(-1);
+                        CHECK(reg.invoke(vise::story::flow_pass_node_hash, bad_code_neg) == VISE_ERR_INVALID_ARG);
+
+                        vise::core::NativeCallContext bad_code_hi{};
+                        bad_code_hi.push_u64(0x8584206Eu);
+                        bad_code_hi.push_i32(5);
+                        CHECK(reg.invoke(vise::story::flow_pass_node_hash, bad_code_hi) == VISE_ERR_INVALID_ARG);
+                    }
+
+                    // Active-node snapshot refresh + C++ SDK helpers.
+                    const auto refreshed = vise::story::refresh_flow(host);
+                    CHECK(refreshed.has_value() && *refreshed);
+                    CHECK(sf.pending());
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(!sf.pending());
+
+                    const auto is_run = vise::story::is_flow_running(host);
+                    CHECK(is_run.has_value() && *is_run);
+                    const auto cnt = vise::story::active_node_count(host);
+                    CHECK(cnt.has_value() && *cnt == 2u);
+                    const auto n0 = vise::story::active_node_at(host, 0u);
+                    const auto n1 = vise::story::active_node_at(host, 1u);
+                    const auto n2 = vise::story::active_node_at(host, 2u);
+                    CHECK(n0.has_value() && *n0 == 0x8584206Eu);
+                    CHECK(n1.has_value() && *n1 == 0xBE16EF50u);
+                    CHECK(n2.has_value() && *n2 == 0u);
+                    const auto all_nodes = vise::story::active_nodes(host);
+                    CHECK(all_nodes.has_value() && all_nodes->size() == 2u &&
+                          (*all_nodes)[0] == 0x8584206Eu && (*all_nodes)[1] == 0xBE16EF50u);
+
+                    // Pause runner and free one active slot; cached controller fast-path still refreshes cleanly.
+                    obj_runner[0x20u] = 0u;
+                    set_active_slot(2u, -1, 0xBE16EF50u);
+                    write_u32(obj_active_dict, 0x24u, 2u);
+                    CHECK(vise::story::refresh_flow(host).value_or(false));
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(!sf.pending());
+                    CHECK(vise::story::is_flow_running(host) == std::optional<bool>{false});
+                    CHECK(vise::story::active_node_count(host) == std::optional<uint32_t>{1u});
+
+                    auto has_log = [&](const char* needle) {
+                        for (const auto& l : flow_logs) {
+                            if (l.find(needle) != std::string::npos)
+                                return true;
+                        }
+                        return false;
+                    };
+
+                    // Pass-node check A: mission active refuses in preflight immediately.
+                    flow_logs.clear();
+                    image[flag_rva] = 1u;
+                    const auto pass_active = vise::story::pass_node(host, 0x8584206Eu, 0);
+                    CHECK(pass_active.has_value() && !*pass_active);
+                    CHECK(has_log("Story Flow pass blocked (preflight): mission is active"));
+                    image[flag_rva] = 0u;
+
+                    // Pass-node check B: save in progress blocks on story thread.
+                    flow_logs.clear();
+                    mock.saving = 1u;
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{true});
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::queued);
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("Story Flow pass blocked (preflight): save is in progress"));
+                    mock.saving = 0u;
+
+                    // Pass-node check C: paused runner blocks on story thread.
+                    flow_logs.clear();
+                    obj_runner[0x20u] = 0u;
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("story runner is paused"));
+                    obj_runner[0x20u] = 1u;
+
+                    // Pass-node check D: non-active node blocks cleanly.
+                    flow_logs.clear();
+                    CHECK(vise::story::pass_node(host, 0x11223344u, 0) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("node 0x11223344 is not active"));
+
+                    // Pass-node check E: missing binder blocks cleanly.
+                    flow_logs.clear();
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("expected 1 binder for story runner, found 0"));
+
+                    // Populate valid binder -> executor -> behaviour dict -> T4883 behaviour -> T1316 data -> T22700 Deferred.
+                    write_ptr(obj_binder, 0x00u, rec_binder);
+                    write_ptr(obj_binder, 0x08u, reinterpret_cast<uintptr_t>(obj_runner));
+                    write_ptr(obj_binder, 0x10u, reinterpret_cast<uintptr_t>(obj_exec));
+
+                    write_ptr(obj_exec, 0x00u, rec_exec);
+                    write_ptr(obj_exec, 0x28u, reinterpret_cast<uintptr_t>(obj_beh_dict));
+
+                    write_ptr(obj_beh_dict, 0x00u, rec_dict);
+                    write_ptr(obj_beh_dict, 0x10u, reinterpret_cast<uintptr_t>(obj_beh_arr));
+                    write_u32(obj_beh_dict, 0x18u, 1u);
+                    obj_beh_dict[0x29u] = 8u;
+                    const uint16_t val_off = 16u;
+                    std::memcpy(obj_beh_dict + 0x2Cu, &val_off, sizeof(val_off));
+
+                    write_u32(obj_beh_arr, 0x10u, 32u);
+                    {
+                        auto* e = obj_beh_arr + 0x28u;
+                        const int32_t hc = 7;
+                        std::memcpy(e, &hc, sizeof(hc));
+                        write_u32(e, 8u, 0x8584206Eu);
+                        write_ptr(e, 16u, reinterpret_cast<uintptr_t>(obj_desc));
+                        write_ptr(e, 24u, reinterpret_cast<uintptr_t>(obj_beh));
+                    }
+
+                    write_ptr(obj_desc, 0x00u, rec_desc);
+                    write_u32(obj_desc, 0x08u, 0x8584206Eu);
+
+                    write_ptr(obj_data, 0x00u, rec_data_completed);
+
+                    write_ptr(obj_def, 0x00u, rec_def);
+                    write_ptr(obj_def, 0x10u, 0x12345678u);
+
+                    write_ptr(obj_beh, 0x00u, rec_beh);
+                    write_u32(obj_beh, 0x08u, 0x8584206Eu);
+                    write_ptr(obj_beh, 0x10u, reinterpret_cast<uintptr_t>(obj_def));
+                    const uint64_t guid_lo = 0x1122334455667788ull;
+                    std::memcpy(obj_beh + 0x58u, &guid_lo, sizeof(guid_lo));
+                    write_ptr(obj_beh, 0x70u, reinterpret_cast<uintptr_t>(obj_data));
+                    write_u32(obj_beh, 0x78u, 0u);
+                    obj_beh[0x7Eu] = 1u;
+
+                    // Pass-node check F: result code exceeding T1316 max (0) blocks cleanly.
+                    flow_logs.clear();
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 2) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("result code 2 exceeds max 0"));
+
+                    // Pass-node check G: behaviour not listening blocks cleanly.
+                    flow_logs.clear();
+                    obj_beh[0x7Eu] = 0u;
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("not waiting for a result"));
+                    obj_beh[0x7Eu] = 1u;
+
+                    // Pass-node check H: unsubscribed Deferred sink blocks cleanly.
+                    flow_logs.clear();
+                    write_ptr(obj_def, 0x10u, 0u);
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    CHECK(vise::story::flow_status(host)->status == vise::story::FlowStatus::blocked);
+                    CHECK(has_log("no subscribed Deferred sink"));
+                    write_ptr(obj_def, 0x10u, 0x12345678u);
+
+                    // Pass-node check I: all structural validations pass; stops safely at result_handler
+                    // bytecode bounds check (stays queued without invoking fake script_call), and rejects
+                    // concurrent pass/jump requests while queued.
+                    flow_logs.clear();
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{true});
+                    sf.tick(reinterpret_cast<uintptr_t>(story_vm));
+                    const auto final_st = vise::story::flow_status(host);
+                    CHECK(final_st.has_value() && final_st->node == 0x8584206Eu &&
+                          final_st->status == vise::story::FlowStatus::queued);
+                    CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{false});
+                    CHECK(vise::story::run_flow(host, 0x8584206Eu) == std::optional<bool>{false});
+
+                    // Clean up heap pointers in fake image.
+                    std::memset(image + old_heap_rva, 0, sizeof(uintptr_t));
+                    std::memset(image + young_heap_rva, 0, sizeof(uintptr_t));
+                }
+                if (shared_types) VirtualFree(shared_types, 0, MEM_RELEASE);
+                if (story_types) VirtualFree(story_types, 0, MEM_RELEASE);
+                if (fake_heap) VirtualFree(fake_heap, 0, MEM_RELEASE);
+            }
+
+            std::memcpy(reinterpret_cast<void*>(slot0 + 0x1470u), saved_tls_bytes, sizeof(saved_tls_bytes));
+        }
     }
     CHECK(VirtualFree(image, 0, MEM_RELEASE));
 #endif

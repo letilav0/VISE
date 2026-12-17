@@ -145,6 +145,7 @@ vise_status_t SpawnInterceptor::register_filter(uint64_t owner_id,
         slot.replace_models.clear();
         out_handle.id = static_cast<uint32_t>(i + 1u);
         out_handle.generation = slot.generation;
+        activate_registration_locked();
         return VISE_OK;
     }
     return VISE_ERR_OUT_OF_MEMORY;
@@ -210,6 +211,7 @@ vise_status_t SpawnInterceptor::register_rule(uint64_t owner_id,
             slot.replace_models = std::move(replace_copy);
             out_handle.id = static_cast<uint32_t>(i + 1u);
             out_handle.generation = slot.generation;
+            activate_registration_locked();
             return VISE_OK;
         }
         return VISE_ERR_OUT_OF_MEMORY;
@@ -226,6 +228,8 @@ vise_status_t SpawnInterceptor::unregister(vise_handle_t handle) noexcept
     auto& slot = slots_[handle.id - 1u];
     if (!slot.occupied || slot.generation != handle.generation)
         return VISE_ERR_NOT_FOUND;
+    if (!slot.quarantined)
+        active_filters_.fetch_sub(1u, std::memory_order_release);
     slot.occupied = false;
     slot.quarantined = false;
     slot.is_rule = false;
@@ -243,6 +247,8 @@ uint32_t SpawnInterceptor::clear_owner(uint64_t owner_id) noexcept
     for (auto& slot : slots_) {
         if (!slot.occupied || slot.owner_id != owner_id)
             continue;
+        if (!slot.quarantined)
+            active_filters_.fetch_sub(1u, std::memory_order_release);
         slot.occupied = false;
         slot.quarantined = false;
         slot.is_rule = false;
@@ -258,6 +264,7 @@ uint32_t SpawnInterceptor::clear_owner(uint64_t owner_id) noexcept
 void SpawnInterceptor::clear_all() noexcept
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    active_filters_.store(0u, std::memory_order_release);
     for (auto& slot : slots_) {
         slot.occupied = false;
         slot.quarantined = false;
@@ -271,6 +278,10 @@ void SpawnInterceptor::clear_all() noexcept
 
 void SpawnInterceptor::set_enabled(bool enabled) noexcept
 {
+    std::lock_guard<std::mutex> lock(mutex_);
+    enable_overridden_ = true;
+    if (enabled && active_filters_.load(std::memory_order_relaxed) != 0u)
+        install_game_hooks_locked();
     enabled_.store(enabled, std::memory_order_release);
 }
 
@@ -279,11 +290,53 @@ bool SpawnInterceptor::enabled() const noexcept
     return enabled_.load(std::memory_order_acquire);
 }
 
+bool SpawnInterceptor::should_intercept_game_spawn() const noexcept
+{
+    return active_filters_.load(std::memory_order_acquire) != 0u && enabled();
+}
+
+void SpawnInterceptor::set_game_hook_installer(InstallGameHooksFn install, void* user) noexcept
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    install_game_hooks_ = install;
+    install_game_hooks_user_ = user;
+    if (should_intercept_game_spawn())
+        install_game_hooks_locked();
+}
+
+void SpawnInterceptor::activate_registration_locked() noexcept
+{
+    const bool enable = !enable_overridden_ || enabled();
+    if (enable) {
+        install_game_hooks_locked();
+        enabled_.store(true, std::memory_order_release);
+    }
+    active_filters_.fetch_add(1u, std::memory_order_release);
+}
+
+void SpawnInterceptor::install_game_hooks_locked() noexcept
+{
+    if (const auto install = install_game_hooks_) {
+        install_game_hooks_ = nullptr;
+        install(install_game_hooks_user_);
+    }
+}
+
 void SpawnInterceptor::set_game_hooks_active(bool ped_hook_active,
                                              bool vehicle_hook_active) noexcept
 {
-    game_ped_hook_active_.store(ped_hook_active, std::memory_order_release);
-    game_vehicle_hook_active_.store(vehicle_hook_active, std::memory_order_release);
+    set_ped_game_hook_active(ped_hook_active);
+    set_vehicle_game_hook_active(vehicle_hook_active);
+}
+
+void SpawnInterceptor::set_ped_game_hook_active(bool active) noexcept
+{
+    game_ped_hook_active_.store(active, std::memory_order_release);
+}
+
+void SpawnInterceptor::set_vehicle_game_hook_active(bool active) noexcept
+{
+    game_vehicle_hook_active_.store(active, std::memory_order_release);
 }
 
 void SpawnInterceptor::set_timeout_policy(uint32_t soft_timeout_us,
@@ -342,6 +395,8 @@ void SpawnInterceptor::quarantine_slot(vise_handle_t handle, const char* reason,
         if (handle.id > 0u && handle.id <= slots_.size()) {
             auto& slot = slots_[handle.id - 1u];
             if (slot.occupied && slot.generation == handle.generation) {
+                if (!slot.quarantined)
+                    active_filters_.fetch_sub(1u, std::memory_order_release);
                 slot.quarantined = true;
                 owner_id = slot.owner_id;
             }
@@ -403,7 +458,8 @@ SpawnDecision SpawnInterceptor::evaluate(const SpawnRequest& request) noexcept
     if (!valid_single_kind(request.kind) || request.model_hash == 0u)
         return decision;
 
-    if (!enabled_.load(std::memory_order_acquire)) {
+    const bool game_spawn = request.source == SpawnSource::game_hook;
+    if (!(game_spawn ? should_intercept_game_spawn() : enabled())) {
         decision.bypassed = true;
         return decision;
     }
@@ -416,17 +472,21 @@ SpawnDecision SpawnInterceptor::evaluate(const SpawnRequest& request) noexcept
 
     ScopedBypass recursion_guard;
 
-    if (request.kind == SpawnKind::ped)
-        ped_seen_.fetch_add(1u, std::memory_order_relaxed);
-    else
-        vehicle_seen_.fetch_add(1u, std::memory_order_relaxed);
-
     // Snapshot matching non-quarantined filters under lock, then run unlocked so
     // filters cannot deadlock if they inspect stats or unregister handles.
     std::vector<ActiveCandidate> candidates;
     try {
         const uint32_t kind_bit = static_cast<uint32_t>(request.kind);
         std::lock_guard<std::mutex> lock(mutex_);
+        // A registration can disappear between the detour's fast path and this lock.
+        if (game_spawn && !should_intercept_game_spawn()) {
+            decision.bypassed = true;
+            return decision;
+        }
+        if (request.kind == SpawnKind::ped)
+            ped_seen_.fetch_add(1u, std::memory_order_relaxed);
+        else
+            vehicle_seen_.fetch_add(1u, std::memory_order_relaxed);
         for (std::size_t i = 0u; i < slots_.size(); ++i) {
             const auto& slot = slots_[i];
             if (!slot.occupied || slot.quarantined)

@@ -502,6 +502,9 @@ public:
     std::unordered_map<uint64_t, ExistingSlotSpec> existing_slots{};
 
     std::vector<uint32_t> registered_handles{};
+    std::vector<uint32_t> map_types_requests{};
+    std::size_t registrations_at_request = 0u;
+    vise_vfs::MapTypesRequestResult map_types_result = vise_vfs::MapTypesRequestResult::Requested;
     std::vector<uint64_t> slot_lookups{};
     std::vector<ReplaceCall> replace_calls{};
     uint32_t next_str_index = 5000u;
@@ -564,6 +567,12 @@ public:
         out_local_idx = it->second.local_idx;
         out_str_index = it->second.str_index;
         return true;
+    }
+
+    vise_vfs::MapTypesRequestResult request_map_types(uint32_t str_index) override {
+        map_types_requests.push_back(str_index);
+        registrations_at_request = registered_handles.size();
+        return map_types_result;
     }
 
     bool is_loaded(uint32_t str_index) override {
@@ -748,6 +757,95 @@ void test_stream_router_scenarios() {
               sc.active_bound() == 4u,
           "StreamStateCounts reflects final states of all 5 entries");
     check(events.size() >= 8u, "StreamLogFn received lifecycle events");
+}
+
+void test_addon_map_types_requests() {
+    using vise_vfs::MapTypesRequestResult;
+    using vise_vfs::StreamEntryState;
+    constexpr auto type_id = vise_vfs::kMapTypesFileTypeId;
+    constexpr auto root = "F:/mods/stream/addon/a_types.ztyp";
+    constexpr auto drawable = "F:/mods/stream/addon/b_prop.zdr";
+    constexpr auto stock = "F:/mods/stream/addon/c_stock.ztyp";
+    constexpr auto rejected = "F:/mods/stream/addon/d_rejected.ztyp";
+    constexpr auto failed = "F:/mods/stream/addon/e_failed.ztyp";
+
+    vise_vfs::StreamIndex index;
+    MockStreamBackend backend;
+    std::vector<vise_vfs::StreamEventKind> events;
+    vise_vfs::StreamRouter router(&index, &backend, &mock_stream_log_collector, &events);
+    check(index.add_entry(root, "a_types", "ztyp"), "map types add-on indexed");
+    check(index.add_entry(drawable, "b_prop", "zdr"), "companion drawable indexed");
+    check(index.add_entry(stock, "c_stock", "ztyp"), "stock type override indexed");
+    backend.raw_files[root] = {100u, {type_id, 0x100u, 0x100u, true}};
+    backend.raw_files[drawable] = {101u, {2u, 0x101u, 0x101u, true}};
+    backend.raw_files[stock] = {102u, {type_id, 0x102u, 0x102u, true}};
+    backend.existing_slots[MockStreamBackend::slot_key(type_id, 0x102u)] = {true, 2u, 1234u, false};
+
+    const auto early = router.sync_pending(true);
+    check(early.addons_registered == 2u && backend.map_types_requests.empty(),
+          "mount thread registers add-ons without requesting a permanent reference");
+    check(index.state_counts().pending_map_types == 1u,
+          "early map types registration schedules a title-thread request");
+    backend.map_types_result = MapTypesRequestResult::NotReady;
+    const auto first_tick = router.sync_pending();
+    check(first_tick.not_ready == 1u && first_tick.late_replacements == 1u &&
+              backend.map_types_requests == std::vector<uint32_t>{5000u},
+          "title tick requests only the add-on MapTypes slot and retries if the manager is unready");
+    check(index.state_counts().pending_map_types == 1u && backend.registrations_at_request == 2u,
+          "companion drawable is already registered and unready request stays pending");
+
+    backend.map_types_result = MapTypesRequestResult::Requested;
+    (void)router.sync_pending();
+    (void)router.sync_pending();
+    check(backend.map_types_requests == std::vector<uint32_t>{5000u, 5000u} &&
+              index.state_counts().pending_map_types == 0u && index.state_counts().registered_addon == 2u,
+          "successful permanent request is recorded once");
+    check(std::count(events.begin(), events.end(), vise_vfs::StreamEventKind::RequestedMapTypes) == 1,
+          "successful request emits its own event");
+
+    check(index.add_entry(rejected, "d_rejected", "ztyp"), "rejected map types indexed");
+    backend.raw_files[rejected] = {103u, {type_id, 0x103u, 0x103u, true}};
+    backend.next_str_index = vise_vfs::kGameInvalidStrIndex;
+    const auto invalid = router.sync_pending();
+    check(invalid.failures == 1u && invalid.addons_registered == 0u &&
+              backend.map_types_requests.size() == 2u,
+          "native invalid streaming index never becomes a map types request");
+
+    check(index.add_entry(failed, "e_failed", "ztyp"), "failed map types indexed");
+    backend.raw_files[failed] = {104u, {type_id, 0x104u, 0x104u, true}};
+    backend.next_str_index = 6000u;
+    backend.map_types_result = MapTypesRequestResult::Failed;
+    const auto failure = router.sync_pending();
+    (void)router.sync_pending();
+    vise_vfs::StreamEntry entry{};
+    check(failure.failures == 1u && failure.addons_registered == 1u &&
+              backend.map_types_requests == std::vector<uint32_t>{5000u, 5000u, 6000u} &&
+              index.get_entry(4u, entry) && entry.state == StreamEntryState::Failed,
+          "title-thread registration requests immediately and does not retry failed native mutations");
+}
+
+void test_rescan_keeps_pending_map_types_request() {
+    const auto root = std::filesystem::temp_directory_path() / "vise_vfs_unit_map_types_rescan";
+    const auto file = root / "addon" / "custom.ztyp";
+    std::filesystem::create_directories(file.parent_path());
+    std::ofstream(file) << "RSC8";
+
+    vise_vfs::StreamIndex index;
+    check(index.scan(root, 8u).file_count == 1u, "rescan: one map type file indexed");
+    check(index.bind_entry(0u, 32u, vise_vfs::kMapTypesFileTypeId, 17u, 17u, true),
+          "rescan: type file bound to raw streamer");
+    index.mark_entry_state(0u, vise_vfs::StreamEntryState::RegisteredAddon, 5000u);
+
+    check(index.scan(root, 8u).file_count == 1u && index.state_counts().pending_map_types == 1u,
+          "rescan: an unchanged type file retains its pending request");
+    MockStreamBackend backend;
+    vise_vfs::StreamRouter router(&index, &backend);
+    (void)router.sync_pending();
+    check(backend.map_types_requests == std::vector<uint32_t>{5000u} && backend.registered_handles.empty(),
+          "rescan: the title thread requests the retained native slot");
+    std::filesystem::remove(file);
+    std::filesystem::remove(file.parent_path());
+    std::filesystem::remove(root);
 }
 
 void test_early_addon_registration_and_not_ready_retry() {
@@ -2116,6 +2214,8 @@ int main() {
     test_shutdown_runtime_leaks_on_drain_timeout();
     test_stream_index_scan_and_lookup();
     test_stream_router_scenarios();
+    test_addon_map_types_requests();
+    test_rescan_keeps_pending_map_types_request();
     test_early_addon_registration_and_not_ready_retry();
     test_layer1_excludes_stream_and_layer2_rsc8_safety();
     test_security_and_reliability_hardening();

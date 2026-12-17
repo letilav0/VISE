@@ -119,3 +119,29 @@ Layer 2 enables FiveM `stream/`-style single-file streaming asset overrides and 
    - **Miss (`localIdx == 0x3FFFFF`):** Brand-new add-on asset — calls original `RegisterStreamingFile(&outStrIndex, rawEntryIdx)`.
    - **Existing & `!IsLoaded`:** Safe late replacement — calls `SetObjectHandle(&strIndex, rawEntryIdx)` and `SetResourceFlag(strIndex, isResource)`.
    - **Existing & `IsLoaded`:** Skipped safely (`SkippedLoaded`) without touching the loaded slot (prevents `0x0258E3B2` crashes).
+
+### MapTypesStore and loose archetype resources
+
+`RegisterStreamingFile` allocates the slot, assigns its collection handle and
+sets its resource metadata. The stock archetype data-file loader performs a
+separate request. The constructor at `0x05BB1EE0` identifies `MapTypesStore`
+(`0x07C21AC8`, vtable `0x061D0ED0`) as file type `0x4A`. After a name lookup,
+the loader at `0x05807E81` marks bit 0 of the store slot's byte at `+0x0C` and
+calls `0x01A24810` with request flags `2`. That routine keys the retained
+reference by the store's local slot and submits the global streaming index
+through `0x04FEFC40` on first insertion. VFS uses this path on the title thread
+for newly registered type resources after reconciling the companion drawables.
+
+The Meta fixup at `0x04E95360` walks the block descriptors at root `+0x38`.
+It advances by a schema's record size for typed blocks (`0x04E95400`) and by
+the primitive stride for pointer blocks (`0x04E960D0`). The resolver at
+`0x04E95B70` reads a 1-based block number from bits 0–19 and an offset from
+bits 20–55. It adds that offset to the descriptor's data pointer at
+`0x04E95B95`. Typed block lengths must be whole records. An alignment gap
+inside a typed block can make the final iteration write past the block into
+the adjacent pointer list.
+
+The RSC8 decoder at `0x04EFCAA0` uses each size word's upper bits for the
+64 KiB portion and bits 4–15 for an optional tail. The loose prop writer pads
+large sections so each can be described without a tail. This still leaves
+the Meta block lengths at their exact record sizes.

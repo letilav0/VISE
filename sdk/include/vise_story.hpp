@@ -1,9 +1,13 @@
 #pragma once
 
+#include "vise.hpp"
+
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <optional>
 #include <string_view>
+#include <vector>
 
 namespace vise::story {
 
@@ -11,6 +15,14 @@ inline constexpr uint64_t flow_run_hash = 0x5649534553544F01ull;
 inline constexpr uint64_t mission_active_hash = 0x5649534553544F02ull;
 inline constexpr uint64_t flow_status_hash = 0x5649534553544F03ull;
 inline constexpr uint64_t save_write_count_hash = 0x5649534553544F04ull;
+inline constexpr uint64_t flow_is_running_hash = 0x5649534553544F05ull;
+inline constexpr uint64_t flow_active_count_hash = 0x5649534553544F06ull;
+inline constexpr uint64_t flow_active_node_hash = 0x5649534553544F07ull;
+inline constexpr uint64_t flow_refresh_hash = 0x5649534553544F08ull;
+inline constexpr uint64_t flow_pass_node_hash = 0x5649534553544F09ull;
+
+inline constexpr int32_t kDefaultPassCode = 0;
+inline constexpr int32_t kMaxPassCode = 4;
 
 enum class FlowStatus : int32_t {
     idle, queued, running, completed, blocked, unavailable, faulted,
@@ -371,6 +383,108 @@ inline const Mission* find(std::string_view name, bool& ambiguous) noexcept
         match = &mission;
     }
     return match;
+}
+
+struct FlowStatusInfo {
+    uint32_t node = 0;
+    FlowStatus status = FlowStatus::unavailable;
+};
+
+[[nodiscard]] inline std::optional<bool> is_mission_active(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(mission_active_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+[[nodiscard]] inline std::optional<bool> is_flow_running(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(flow_is_running_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+[[nodiscard]] inline std::optional<FlowStatusInfo> flow_status(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(flow_status_hash, call) != VISE_OK || call.ctx.return_count < 2u)
+        return std::nullopt;
+    return FlowStatusInfo{
+        call.return_u32(0u),
+        static_cast<FlowStatus>(call.return_i32(1u)),
+    };
+}
+
+[[nodiscard]] inline std::optional<bool> run_flow(vise::Host host, uint32_t node) noexcept
+{
+    vise::NativeCall call{};
+    call.push_u32(node);
+    if (host.invoke_native(flow_run_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+[[nodiscard]] inline std::optional<bool> refresh_flow(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(flow_refresh_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+[[nodiscard]] inline std::optional<uint32_t> active_node_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(flow_active_count_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u32();
+}
+
+[[nodiscard]] inline std::optional<uint32_t> active_node_at(vise::Host host, uint32_t index) noexcept
+{
+    vise::NativeCall call{};
+    call.push_u32(index);
+    if (host.invoke_native(flow_active_node_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u32();
+}
+
+[[nodiscard]] inline std::optional<std::vector<uint32_t>> active_nodes(vise::Host host)
+{
+    const auto count = active_node_count(host);
+    if (!count.has_value())
+        return std::nullopt;
+    std::vector<uint32_t> nodes;
+    nodes.reserve(*count);
+    for (uint32_t i = 0; i < *count; ++i) {
+        const auto node = active_node_at(host, i);
+        if (!node.has_value())
+            return std::nullopt;
+        if (*node != 0u)
+            nodes.push_back(*node);
+    }
+    return nodes;
+}
+
+[[nodiscard]] inline std::optional<bool> pass_node(vise::Host host, uint32_t node,
+                                                   int32_t code = kDefaultPassCode) noexcept
+{
+    vise::NativeCall call{};
+    call.push_u32(node);
+    call.push_i32(code);
+    if (host.invoke_native(flow_pass_node_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+[[nodiscard]] inline std::optional<uint64_t> save_write_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(save_write_count_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u64();
 }
 
 } // namespace vise::story

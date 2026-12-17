@@ -1216,6 +1216,7 @@ void MenuUi::set_open(bool open) noexcept {
         return;
     }
     open_ = open;
+    ++hover_page_revision_;
     if (open_) {
         smooth_sel_y_ = -1.0f;
         smooth_scroll_frac_ = -1.0f;
@@ -1387,6 +1388,7 @@ void MenuUi::set_page_builder(std::function<MenuPage(const std::string& menu_id)
 }
 
 void MenuUi::reset_to_root() {
+    ++hover_page_revision_;
     nav_stack_.clear();
     nav_titles_.clear();
     current_menu_id_ = "main";
@@ -1428,6 +1430,17 @@ const MenuRow* MenuUi::selected_row() const noexcept {
         return nullptr;
     }
     return &active_page_.rows[static_cast<std::size_t>(raw_idx)];
+}
+
+HoverPreviewSelection MenuUi::hover_preview_selection() const noexcept {
+    if (open_ && !is_filter_active()) {
+        const auto* row = selected_row();
+        if (row && row->hover_preview.kind != HoverPreviewKind::None) {
+            return {row->hover_preview, hover_page_revision_,
+                    filtered_indices_[static_cast<std::size_t>(selected_index_)]};
+        }
+    }
+    return {};
 }
 
 void MenuUi::begin_filter() {
@@ -1924,6 +1937,7 @@ void MenuUi::enter_submenu(const std::string& target_id) {
     nav_stack_.push_back(current_menu_id_);
     nav_titles_.push_back(compact_crumb_label(current_menu_id_, active_page_.subtitle));
     current_menu_id_ = target_id;
+    ++hover_page_revision_;
 
     const auto it = last_selected_.find(current_menu_id_);
     selected_index_ = (it != last_selected_.end()) ? it->second : 0;
@@ -2284,6 +2298,7 @@ void MenuUi::nav_back() {
     if (key_capture_active_ && key_capture_.draining()) {
         return; // The capture already ended; it closes once its key is released.
     }
+    ++hover_page_revision_;
     if (text_input_active_) {
         cancel_text_input();
         emit_feedback(MenuSoundEvent::Back);
@@ -2318,7 +2333,7 @@ void MenuUi::nav_back() {
 
 void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
                     ImFont* title_font, ImFont* body_font, ImFont* bold_font,
-                    const HudState& hud, float dt_sec) {
+                    const HudState& hud, float dt_sec, const art::DrawPicture& draw_picture) {
     if (!dl || !std::isfinite(screen_w) || !std::isfinite(screen_h) ||
         screen_w <= 16.0f || screen_h <= 16.0f) {
         return;
@@ -2508,7 +2523,14 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
 
         const ImVec2 cnt_sz = f_bold->CalcTextSizeA(sub_size, FLT_MAX, 0.0f, counter_buf);
         const float cnt_text_y = snap_px(sub_y + (sub_h - cnt_sz.y) * 0.5f);
-        const float sub_clip_max = std::max(menu_x + pad_x + 40.0f, menu_x + menu_w - pad_x - cnt_sz.x - 10.0f);
+        const float counter_x = menu_x + menu_w - pad_x - cnt_sz.x;
+        const std::string preview_status = active_page_.show_preview_status
+            ? global_menu_i18n().translate(settings_.live_hover_previews ? "PREVIEW ON" : "PREVIEW OFF")
+            : std::string{};
+        const float status_w = measure_utf8_text(f_bold, sub_size, preview_status.c_str(), 0.0f, fb).x;
+        const float status_x = counter_x - status_w - 9.0f;
+        const float sub_clip_max = std::max(menu_x + pad_x + 12.0f,
+            (preview_status.empty() ? counter_x : status_x) - 10.0f);
         const float avail_sub_w = sub_clip_max - (menu_x + pad_x);
 
         dl->PushClipRect(ImVec2(menu_x + pad_x, sub_y), ImVec2(sub_clip_max, sub_y + sub_h), true);
@@ -2562,7 +2584,12 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         }
         dl->PopClipRect();
 
-        dl->AddText(f_bold, sub_size, ImVec2(menu_x + menu_w - pad_x - cnt_sz.x, cnt_text_y),
+        if (!preview_status.empty()) {
+            draw_utf8_text(dl, f_bold, sub_size, ImVec2(status_x, cnt_text_y),
+                           settings_.live_hover_previews ? pal.accent : IM_COL32(158, 174, 196, 215),
+                           preview_status.c_str(), 0.0f, fb);
+        }
+        dl->AddText(f_bold, sub_size, ImVec2(counter_x, cnt_text_y),
                     IM_COL32(240, 244, 248, 250), counter_buf);
 
         if (script_banner != nullptr) {
@@ -3028,6 +3055,65 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         const float exact_h = std::clamp((desc_y + desc_h) - menu_y, 16.0f, std::max(16.0f, screen_h - menu_y));
         const float exact_w = std::clamp(menu_w, 16.0f, std::max(16.0f, screen_w - menu_x));
         last_menu_bounds_ = MenuPanelBounds{menu_x, menu_y, exact_w, exact_h};
+        // The filtered selection is authoritative. Never display the previous
+        // row's image while the current picture is still loading.
+        const MenuRow* selected = selected_row();
+        if (settings_.picture_previews && !text_input_active_ && selected && (selected->picture.key || selected->picture.style == art::Style::Paint)) {
+            const auto& pic = selected->picture;
+            const float gap = snap_px(12.0f * ui_scale);
+            const float left_space = menu_x - 2.0f * gap;
+            const float right_space = screen_w - menu_x - menu_w - 2.0f * gap;
+            const bool left = right_space < menu_w && left_space > right_space;
+            const float pw = std::floor(std::min(menu_w, left ? left_space : right_space));
+            const float ph = std::floor(pw * 0.5f);
+            const float px = snap_px(left ? menu_x - gap - pw : menu_x + menu_w + gap);
+            const float bar_h = snap_px(std::max(row_h, body_size * 1.6f));
+            const float py = menu_y;
+            const float iy = py + bar_h;
+            if (pw >= 165.0f * ui_scale && iy + ph + gap <= screen_h) {
+                bool drawn = false;
+                if (pic.style == art::Style::Paint) {
+                    const float split = snap_px(px + pw * 0.63f);
+                    dl->AddRectFilled({px, iy}, {split, iy + ph}, pic.primary);
+                    dl->AddRectFilled({split, iy}, {px + pw, iy + ph}, pic.secondary);
+                    dl->AddLine({split, iy}, {split, iy + ph}, IM_COL32(0, 0, 0, 120), 1.0f);
+                    drawn = true;
+                } else if (draw_picture) {
+                    drawn = draw_picture(pic, px, iy, pw, ph);
+                }
+                if (drawn) {
+                    dl->AddRectFilledMultiColor({px, py}, {px + pw, iy},
+                        pal.header_tl, pal.header_tr, pal.header_br, pal.header_bl);
+                    dl->AddRectFilled({px, iy - 2.0f}, {px + pw, iy}, pal.accent);
+                    const float pad = std::min(pad_x, 12.0f * ui_scale);
+                    float right_edge = px + pw - pad;
+                    if (pic.badge) {
+                        const float fs = std::min(sub_size, bar_h * .39f);
+                        const auto z = f_bold->CalcTextSizeA(fs, FLT_MAX, 0, pic.badge);
+                        if (z.x < pw * .46f) {
+                            const float by = snap_px(py + (bar_h - z.y) * .5f);
+                            dl->AddRectFilled({right_edge-z.x-5, by-2}, {right_edge+5, by+z.y+2}, IM_COL32(0,0,0,104), 3);
+                            dl->AddText(f_bold, fs, {right_edge-z.x, by}, pal.accent, pic.badge);
+                            right_edge -= z.x + pad + 6;
+                        }
+                    }
+                    const float room = right_edge - px - pad;
+                    const auto& label = selected->label;
+                    float fs = std::min(body_size, bar_h * .52f);
+                    float tw = measure_utf8_text(f_bold, fs, label.c_str(), 0.f, fb).x;
+                    if (tw > room) fs = std::max(fs * .70f, fs * room / tw);
+                    dl->PushClipRect({px + pad, py}, {right_edge, iy}, true);
+                    draw_utf8_text(dl, f_bold, fs, {px + pad, snap_px(py + (bar_h-fs)*.5f)},
+                                   IM_COL32_WHITE, label.c_str(), 0.f, fb);
+                    dl->PopClipRect();
+                    dl->AddRect({px,py}, {px+pw,iy+ph}, IM_COL32(255,255,255,48));
+                    // Wine's compact overlay window must contain both panels.
+                    const float x0 = std::min(menu_x, px);
+                    last_menu_bounds_ = MenuPanelBounds{x0, menu_y, std::max(menu_x+exact_w, px+pw)-x0,
+                                                         std::max(exact_h,bar_h+ph)};
+                }
+            }
+        }
         last_bounds_screen_w_ = screen_w;
         last_bounds_screen_h_ = screen_h;
     } else {

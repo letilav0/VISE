@@ -3,11 +3,14 @@
 #include <vise.hpp>
 #include <vise_game.hpp>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 
 namespace vise_menu::natives {
@@ -504,6 +507,7 @@ inline constexpr uint64_t ANIMPOSTFX_STOP_ALL                = 0xB39B02DE99A9F5F
 inline constexpr uint64_t ANIMPOSTFX_SUSPEND_UPDATES         = 0x36A2FD5E51462329ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t SET_HUD_ENABLED                    = 0xE51744387071BD00ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t SET_SHOW_MINIMAP_OVERRIDE          = 0xA1EA197B49682366ULL; // (b) -> void (1 -> 0)
+inline constexpr uint64_t SET_MINIMAP_HIDE_FOW               = 0x1B95E258670B3C14ULL; // (b) -> void (1 -> 0)
 inline constexpr uint64_t SKIP_RADIO_FORWARD                 = 0x71D163DA92244226ULL; // () -> void (0 -> 0)
 inline constexpr uint64_t CHANGE_ENTITY_RADIO_STATION        = 0xBB4785FF35F169D8ULL; // (Entity, u32, b, b) -> b (5 -> 1)
 inline constexpr uint64_t GET_PLAYER_RADIO_STATION_HASH      = 0x0329D4DB2FC4C2D5ULL; // () -> u32 (0 -> 1)
@@ -749,6 +753,37 @@ class Invoker {
 public:
     void bind(const vise_host_api_v1* host) noexcept {
         host_ = host;
+        end_frame();
+    }
+
+    // One script tick's memo of a few pure reads (see memo_read()): the tick
+    // asks for the player ped, its vehicle and whether they exist many times
+    // over, and the world does not move during a tick. Only between
+    // begin_frame() and end_frame(), and only on the thread that began it;
+    // every other native through this invoker empties it, since that call may
+    // have changed what the reads return. Outside a frame nothing is kept.
+    void begin_frame() noexcept {
+        memo_on_.store(false, std::memory_order_relaxed);
+        memo_used_ = 0u;
+        memo_thread_.store(std::this_thread::get_id(), std::memory_order_relaxed);
+        memo_on_.store(true, std::memory_order_release);
+    }
+    void end_frame() noexcept {
+        memo_on_.store(false, std::memory_order_release);
+    }
+    [[nodiscard]] uint32_t memo_hits() const noexcept { return memo_hits_; }
+
+    // Reads the tick makes every frame between the memo's reads. Reading
+    // changes nothing, so they leave the memo as it is (they are not kept).
+    [[nodiscard]] static constexpr bool keeps_memo(uint64_t native_hash) noexcept {
+        return native_hash == hash::GET_ENTITY_COORDS || native_hash == hash::GET_ENTITY_HEADING ||
+               native_hash == hash::GET_ENTITY_SPEED || native_hash == hash::GET_VEHICLE_ENVEFF_SCALE ||
+               native_hash == hash::IS_PED_SHOOTING || native_hash == hash::GET_ENTITY_MODEL;
+    }
+
+    [[nodiscard]] static constexpr bool memo_read(uint64_t native_hash) noexcept {
+        return native_hash == hash::GET_PLAYER_PED || native_hash == hash::PLAYER_PED_ID ||
+               native_hash == hash::DOES_ENTITY_EXIST || native_hash == hash::GET_VEHICLE_PED_IS_USING;
     }
 
     [[nodiscard]] bool ready() const noexcept {
@@ -790,7 +825,7 @@ public:
         }
         vise::NativeCall nc{};
         (push_arg(nc, args), ...);
-        if (vise::Host(host_).invoke_native(native_hash, nc) != VISE_OK) {
+        if (!invoke_memo(native_hash, nc)) {
             if constexpr (!std::is_void_v<Ret>) {
                 return Ret{};
             } else {
@@ -824,11 +859,63 @@ public:
         if (!ready()) {
             return false;
         }
-        return vise::Host(host_).invoke_native(native_hash, nc) == VISE_OK;
+        return invoke_memo(native_hash, nc);
     }
 
 private:
+    static constexpr uint32_t kMemoSlots = 16u;
+    static constexpr uint32_t kMemoMaxCells = 4u;
+
+    struct MemoEntry {
+        uint64_t hash = 0u;
+        uint32_t arg_count = 0u;
+        uint32_t return_count = 0u;
+        std::array<uint64_t, kMemoMaxCells> args{};
+        std::array<uint64_t, VISE_NATIVE_MAX_RETURNS> returns{};
+    };
+
+    bool invoke_memo(uint64_t native_hash, vise::NativeCall& nc) const noexcept {
+        // Another thread (or no frame) never reads or touches the memo.
+        if (!memo_on_.load(std::memory_order_acquire) ||
+            memo_thread_.load(std::memory_order_relaxed) != std::this_thread::get_id()) {
+            return vise::Host(host_).invoke_native(native_hash, nc) == VISE_OK;
+        }
+        auto& ctx = nc.ctx;
+        if (memo_read(native_hash) && ctx.arg_count <= kMemoMaxCells) {
+            for (uint32_t i = 0u; i < memo_used_; ++i) {
+                const MemoEntry& e = memo_[i];
+                if (e.hash == native_hash && e.arg_count == ctx.arg_count &&
+                    std::equal(e.args.begin(), e.args.begin() + e.arg_count, ctx.args)) {
+                    ctx.return_count = e.return_count;
+                    std::copy(e.returns.begin(), e.returns.end(), ctx.returns);
+                    ++memo_hits_;
+                    return true;
+                }
+            }
+            if (vise::Host(host_).invoke_native(native_hash, nc) != VISE_OK)
+                return false;
+            if (memo_used_ < kMemoSlots && ctx.return_count <= VISE_NATIVE_MAX_RETURNS) {
+                MemoEntry& e = memo_[memo_used_++];
+                e.hash = native_hash;
+                e.arg_count = ctx.arg_count;
+                e.return_count = ctx.return_count;
+                std::copy(ctx.args, ctx.args + ctx.arg_count, e.args.begin());
+                std::copy(ctx.returns, ctx.returns + VISE_NATIVE_MAX_RETURNS, e.returns.begin());
+            }
+            return true;
+        }
+        // Anything else may change the world the memo describes.
+        if (!keeps_memo(native_hash))
+            memo_used_ = 0u;
+        return vise::Host(host_).invoke_native(native_hash, nc) == VISE_OK;
+    }
+
     const vise_host_api_v1* host_ = nullptr;
+    std::atomic<bool> memo_on_{false};
+    std::atomic<std::thread::id> memo_thread_{};
+    mutable uint32_t memo_used_ = 0u;
+    mutable uint32_t memo_hits_ = 0u;
+    mutable std::array<MemoEntry, kMemoSlots> memo_{};
 };
 
 // ---------------------------------------------------------------------------

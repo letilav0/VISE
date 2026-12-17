@@ -181,5 +181,13 @@
   "Perf HUD ON": "HUD производительности ВКЛ",
   "Perf HUD OFF": "HUD производительности ВЫКЛ",
   "Locale files reloaded": "Файлы локализации перезагружены",
-  "Settings reset to defaults": "Настройки сброшены по умолчанию"
+  "Settings reset to defaults": "Настройки сброшены по умолчанию",
+  "Active Story Nodes": "Активные узлы сюжета",
+  "Skip / Pass Active Node": "Пропустить / пройти активный узел",
+  "Refresh Active Story Nodes": "Обновить активные узлы сюжета",
+  "Search All Flow Nodes": "Искать все узлы потока",
+  "No Active Story Nodes": "Нет активных узлов сюжета",
+  "Story Flow Snapshot Pending": "Снимок потока сюжета ещё не готов",
+  "Live scripts running in scripts/ out of vise-luau's configured active script limit.": "Живые скрипты в scripts/ в пределах настроенного лимита активных скриптов vise-luau.",
+  "Story node is no longer active. Refresh Active Story Nodes and try again.": "Узел сюжета больше не активен. Обновите активные узлы сюжета и повторите."
 }

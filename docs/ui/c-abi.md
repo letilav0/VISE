@@ -71,6 +71,13 @@ typedef struct vise_gameui_api_v1 {
     /* ... through picture_rgba */
 
     vise_status_t (*map_sprite_swap)(void* ctx, uint32_t stock, uint32_t sprite);
+
+    vise_status_t (*text_set)(void* ctx, uint32_t hash, const char* text);
+    vise_status_t (*text_clear)(void* ctx, uint32_t hash);
+
+    vise_status_t (*phone_screen_state)(void* ctx, vise_gameui_phone_state_v1* out_state);
+    vise_status_t (*phone_overlay_set)(void* ctx, uint32_t token, int32_t active,
+                                       const char* label);
 } vise_gameui_api_v1;
 ```
 
@@ -118,6 +125,8 @@ script data in story saves. The phone label API adds `phone_label_watch`, `phone
 After `phone_call_state`, the table contains `map_style_add`, `map_style_remove`,
 `map_sprite_add`, `map_sprite_remove`, `map_row_add` and `map_row_remove`, in that order, and
 `map_sprite_swap` follows `picture_rgba` (see [Swapping a title sprite](map.md#swapping-a-title-sprite)).
+`text_set` and `text_clear` follow `map_sprite_swap`.
+`phone_screen_state` and `phone_overlay_set` follow `text_clear`.
 Check that
 `size >= offsetof(field) + sizeof(field)` and the function pointer is non-null
 before calling any of them. The Luau plugin binds older tables and returns
@@ -133,6 +142,40 @@ already resolves and skips the slot if it does. When no slots remain,
 `text_key` returns `VISE_ERR_OUT_OF_MEMORY` for new text. If the title's check
 faults, text keys stay off until the game restarts and `text_key` returns
 `VISE_ERR_INTERNAL`.
+
+`text_set` serves text under a hash the caller chooses, for words that change
+while they are shown (a radio station's song, a timer). The first set of a hash
+asks the title whether it already resolves, so it runs on the game thread and
+answers `VISE_ERR_UNAVAILABLE` elsewhere; it then keeps one slot for the
+session. Later sets work on any thread: each slot has two buffers, so the
+words before stay intact until the set after for a title thread still reading
+them. `VISE_ERR_INVALID_ARG` answers hash `0`, a hash the title has a text
+under and VISE's own hashes, so no stock text is replaced. At most 512 hashes
+get a slot per session, then `text_set` returns `VISE_ERR_OUT_OF_MEMORY` for
+new hashes while claimed ones keep working. `text_clear` stops serving a hash
+(`VISE_ERR_NOT_FOUND` if it is not served); a later `text_set` serves it
+again from the same slot. A core restart stops serving every set text.
+
+`phone_screen_state` and `phone_overlay_set` coordinate phone home lifecycle
+and native/Luau overlay occupancy and are safe from both the game's script
+thread and the render/UI thread. Caller sets `out_state->size = sizeof(vise_gameui_phone_state_v1)`;
+an undersized struct or null pointer returns `VISE_ERR_INVALID_ARG`.
+`phone_screen_state` fills a consistent snapshot with `home_active`,
+`home_fill_active`, `native_overlay_busy`, `focused_app_id`, `focused_app_kind`
+(`VISE_GAMEUI_PHONE_FOCUS_NONE`, `_VISE_APP`, `_NATIVE_OVERLAY`, or `_STOCK_APP`),
+`focused_tile_id`, `focused_slot`, monotonic `home_fill_generation`,
+`home_clear_generation` and `home_change_generation` counters, `overlay_token`,
+and `overlay_label`. `phone_overlay_set` lets a native DLL or Luau phone app
+claim (`active != 0`, non-zero `token`, optional UTF-8 `label` of 0..63 bytes
+with no control characters) or release (`active == 0`) overlay ownership over
+the phone home screen. Claiming while the phone home is closed returns
+`VISE_ERR_UNAVAILABLE`. Releasing with a non-zero `token` that does not match
+the active overlay returns `VISE_ERR_NOT_FOUND`; `token == 0` clears any active
+overlay, and releasing while already idle returns `VISE_OK`. Any active overlay
+is automatically cleared (and `home_change_generation` incremented) on phone
+unregister/close, fresh home registration, home-grid clear/fill, and core
+restart, so a crashed or non-cooperative native overlay cannot deadlock folder
+or shell mods.
 
 `map_style_add` makes a blip style of the caller's on the game thread and returns its hash in
 `out_style`; pass the hash as a blip's style. `size` is `sizeof(vise_gameui_map_style_v1)`.

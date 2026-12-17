@@ -381,7 +381,8 @@ CoreConfigResult parse_core_config(std::string_view ini_text)
                 continue;
             }
             parsed.scripts_dir.assign(value.data(), value.size());
-        } else if (key == "max_scripts" || key == "max_source_bytes" || key == "max_storage_bytes") {
+        } else if (key == "max_scripts" || key == "max_source_bytes" || key == "max_storage_bytes" ||
+                   key == "max_memory_bytes") {
             // Luau plugin limits, validated by that plugin's own parser.
             continue;
         } else {

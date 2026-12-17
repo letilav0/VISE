@@ -692,7 +692,7 @@ bool needs_early_l2_attach(const VfsRuntime& rt) noexcept {
 
 // Polls for the game's local file device and RawStreamer from a background thread and attaches
 // Layer 1 (GetDevice) and/or Layer 2 (RegisterStreamingFile) as soon as each exists, so startup
-// common.rpf data, early RPF stream mounts, and addon/ models are intercepted before .ztyp load.
+// common.rpf data and early RPF stream mounts are intercepted as soon as possible.
 // Gives up after kAttachWatchLimit; the tick-based retry keeps trying after that.
 constexpr auto kAttachWatchPoll = std::chrono::milliseconds(1);
 constexpr auto kAttachWatchLimit = std::chrono::minutes(10);
@@ -873,7 +873,7 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
         const bool periodic_sync = ((tick % 60u) == 0u);
         if (forced_sync || periodic_sync) {
             const auto sc = rt->stream_index.state_counts();
-            if (sc.pending > 0u || sc.bound_to_raw > 0u) {
+            if (sc.pending > 0u || sc.bound_to_raw > 0u || sc.pending_map_types > 0u) {
                 const auto sync_res = rt->stream_hook.sync_pending_on_main_thread();
                 log_stream_sync_summary(*rt, sync_res);
                 rt->menu_stats_dirty.store(true, std::memory_order_release);

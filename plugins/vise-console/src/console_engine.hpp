@@ -24,6 +24,7 @@ struct Native {
 
 class Catalog {
 public:
+    Catalog();
     bool load(const std::filesystem::path& profile);
     size_t size() const { return entries_.size(); }
     bool contains(std::string_view qualified) const;
@@ -31,6 +32,7 @@ public:
     std::vector<std::string> complete(std::string_view prefix) const;
 
 private:
+    void seed_vise_builtins();
     std::map<std::string, Native> entries_;
     std::map<std::string, std::vector<std::string>> aliases_;
 };

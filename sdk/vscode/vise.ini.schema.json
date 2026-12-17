@@ -121,6 +121,13 @@
           "maximum": 1048576,
           "default": 65536,
           "description": "Maximum JSON size in bytes per script's vise.storage KV store (clamped to 4 KiB..1 MiB)."
+        },
+        "max_memory_bytes": {
+          "type": "integer",
+          "minimum": 8388608,
+          "maximum": 33554432,
+          "default": 16777216,
+          "description": "Maximum memory in bytes one script's Luau VM may use, counting Luau's object pages (clamped to 8 MiB..32 MiB)."
         }
       }
     },
@@ -149,6 +156,13 @@
           "maximum": 1048576,
           "default": 65536,
           "description": "Maximum JSON size in bytes per script's vise.storage KV store (clamped to 4 KiB..1 MiB)."
+        },
+        "max_memory_bytes": {
+          "type": "integer",
+          "minimum": 8388608,
+          "maximum": 33554432,
+          "default": 16777216,
+          "description": "Maximum memory in bytes one script's Luau VM may use, counting Luau's object pages (clamped to 8 MiB..32 MiB)."
         }
       }
     }

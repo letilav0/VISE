@@ -101,7 +101,7 @@ $RUNNER_FOLDER_PATTERNS = @('cnf*', 'app.skuza.vodka', 'cgbj*', 'sandbar*', 'sla
     'smoothlarp*', 'darlinglucia*', 'delusion*', 'project*kovak*', 'project*revive*', 'revive*', 'mandy*',
     'hitman-v7*', 'longroad*', 'kilo-nvidia*', 'cool_fox*', 'oldwolf*', 'razda4a*') +
     @($RUNNER_PATTERNS | ForEach-Object { $_.Substring(0, $_.Length - 4).TrimEnd('*') + '*' })
-$LAUNCHER_FOLDERS = @('AmericasLauncher', 'Ignition', 'XSEmu', 'VILauncher', 'ViceLauncher', 'LarpLauncher', 'Larp-Launcher')
+$LAUNCHER_FOLDERS = @('AmericasLauncher', 'Ignition', 'XSEmu', 'VILauncher', 'ViceLauncher', 'LarpLauncher', 'Larp-Launcher', 'VIctoryBogdy')
 $RUST_OUTPUT_FOLDERS = @('release', 'diag', 'dist', 'fast')
 $NOT_RUNNER_PATTERNS = @(
     '*setup*', '*install*', 'unins*', '*crash*', '*updat*', '*launcher*', '*helper*',
@@ -117,11 +117,20 @@ function Test-MatchesPattern {
     return $false
 }
 
+function Test-IsBogdyLauncherExeName {
+    param([string]$Name)
+    $leaf = [System.IO.Path]::GetFileName($Name)
+    return ($leaf -like 'victory-bogdy-launcher*.exe')
+}
+
 function Test-IsNotRunnerName {
     param([string]$Name)
+    # VIctory-Bogdy-Launcher.exe starts the downloader. The game runtime is victory-amd.exe.
+    if (Test-IsBogdyLauncherExeName $Name) { return $true }
     return Test-MatchesPattern ([System.IO.Path]::GetFileNameWithoutExtension($Name)) $NOT_RUNNER_PATTERNS
 }
 $VODKA_NON_RUNNER_EXES = @('vodka-launcher.exe', 'vodka-setup.exe')
+$BOGDY_LAUNCHER_MARKER = '.victory-launcher-bogdy-menu.txt'
 $TRAINER_PLUGIN = 'plugins/vise-menu.asi'
 
 $MANIFEST_NAME = '.vise-install-manifest.json'
@@ -129,7 +138,9 @@ $CLI_MANIFEST_NAME = '.vise-manage-manifest.json'
 $UTF8_NO_BOM   = [System.Text.UTF8Encoding]::new($false)
 
 # User config files inside plugins/ that must NEVER be overwritten on upgrade or removed on uninstall.
-# Note: user locale JSONs under plugins/locales/ are also preserved automatically (never matched by Test-ManagedPayload).
+# Official plugins/locales/*.json packs that ship in the bundle are managed payload: install and upgrade
+# replace those names, and uninstall removes them only when the bytes still match. A custom .json the user
+# created that is not in the bundle is never copied over and is not deleted.
 $PRESERVED_PLUGIN_FILES = @(
     'plugins/vise-menu-settings.json',
     'plugins/vise-mnk.ini'
@@ -334,8 +345,15 @@ function Complete-InstallJournal {
         try {
             if ($Committed) {
                 if ($entry.Backup) { [System.IO.File]::Delete($entry.Backup) }
-            } elseif ($entry.ContainsKey('MovedTo')) {
-                [System.IO.File]::Move($entry.MovedTo, $entry.Path)
+            } elseif ($entry.ContainsKey('MovedTo') -and $entry.MovedTo) {
+                $restoreDir = $entry.ContainsKey('MovedDir') -and $entry.MovedDir
+                if ($restoreDir) {
+                    if (-not [System.IO.Directory]::Exists($entry.Path)) {
+                        [System.IO.Directory]::Move($entry.MovedTo, $entry.Path)
+                    }
+                } elseif (-not [System.IO.File]::Exists($entry.Path)) {
+                    [System.IO.File]::Move($entry.MovedTo, $entry.Path)
+                }
             } elseif (-not $entry.Backup) {
                 [System.IO.File]::Delete($entry.Path)
             } elseif ([System.IO.File]::Exists($entry.Path)) {
@@ -472,20 +490,353 @@ function Test-HasVodkaLauncherOrSetup {
     return $false
 }
 
-function Get-ConfiguredVodkaRunner {
+function Get-ConfiguredVodkaExe {
     if ([string]::IsNullOrWhiteSpace($env:APPDATA)) { return }
-    $cfgPath = Join-Path $env:APPDATA 'app.skuza.vodka\launcher-config.json'
     try {
+        $cfgPath = Join-Path $env:APPDATA 'app.skuza.vodka\launcher-config.json'
         $cfg = [System.IO.File]::ReadAllText($cfgPath) | ConvertFrom-Json
         $path = $cfg.paths.larpExe
         if ($path -isnot [string] -or $path -notmatch '^(?:[a-z]:[\\/]|[\\/]{2})') { return }
-        $name = [System.IO.Path]::GetFileName($path)
-        if ($name -like 'vodka*.exe' -and -not (Test-IsNotRunnerName $name) -and
-            [System.IO.File]::Exists($path)) {
-            return $path
+        if ([System.IO.Path]::GetExtension($path) -ieq '.exe') {
+            return [System.IO.Path]::GetFullPath($path)
         }
     } catch {
         # Absent or malformed launcher settings do not prevent normal discovery.
+    }
+}
+
+function Get-ConfiguredVodkaRunner {
+    $path = Get-ConfiguredVodkaExe
+    if (-not $path) { return }
+    $name = [System.IO.Path]::GetFileName($path)
+    if ($name -like 'vodka*.exe' -and -not (Test-IsNotRunnerName $name) -and
+        [System.IO.File]::Exists($path)) {
+        return $path
+    }
+}
+
+function Write-VodkaLauncherWarnings {
+    param([string]$TargetDir, [string[]]$RunnerExes)
+    if (-not ($RunnerExes -like 'vodka*.exe')) { return }
+    $configuredExe = Get-ConfiguredVodkaExe
+    if ($configuredExe) {
+        $configuredDir = Normalize-DirPath ([System.IO.Path]::GetDirectoryName($configuredExe))
+        if ($configuredDir -and $configuredDir -ine $TargetDir) {
+            Write-Warn "VODKA Launcher is configured to launch a different folder: '$configuredDir'. VISE target: '$TargetDir'."
+            Write-Warn 'VISE may not load or create vise.log when you click Play. Update the runner path in VODKA Launcher or close it and rename %APPDATA%\app.skuza.vodka to reset its settings.'
+        }
+    }
+    foreach ($name in @('ViceHook.dll', 'ViceMenu.asi')) {
+        if ([System.IO.File]::Exists((Join-Path $TargetDir "bin\$name"))) {
+            Write-Warn "Standalone bin\$name can conflict with VISE. Move it out of the runner's bin\ folder before launching with VISE."
+        }
+    }
+}
+
+function Test-IsReparsePointPath {
+    param([string]$LiteralPath)
+    if ([string]::IsNullOrWhiteSpace($LiteralPath) -or -not (Test-Path -LiteralPath $LiteralPath)) { return $false }
+    try {
+        $item = Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+        return [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    } catch {
+        return $true
+    }
+}
+
+function Test-PathContainedIn {
+    param([string]$BaseDir, [string]$Candidate)
+    $base = Normalize-DirPath $BaseDir
+    if ([string]::IsNullOrWhiteSpace($base)) { return $false }
+    try {
+        $full = [System.IO.Path]::GetFullPath($Candidate)
+    } catch {
+        return $false
+    }
+    $prefix = $base.TrimEnd('\') + '\'
+    return ($full.TrimEnd('\') + '\').StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-SafeRealPath {
+    param([string]$BaseDir, [string]$Candidate)
+    if (-not (Test-PathContainedIn -BaseDir $BaseDir -Candidate $Candidate)) { return $false }
+    $base = Normalize-DirPath $BaseDir
+    try {
+        $full = [System.IO.Path]::GetFullPath($Candidate).TrimEnd('\')
+    } catch {
+        return $false
+    }
+    $relative = $full.Substring($base.TrimEnd('\').Length).TrimStart('\')
+    $cur = $base
+    if (Test-IsReparsePointPath $cur) { return $false }
+    if ([string]::IsNullOrWhiteSpace($relative)) { return $true }
+    foreach ($part in ($relative -split '\\')) {
+        if ([string]::IsNullOrWhiteSpace($part) -or $part -eq '.' -or $part -eq '..') { return $false }
+        $cur = Join-Path $cur $part
+        if (Test-Path -LiteralPath $cur) {
+            if (Test-IsReparsePointPath $cur) { return $false }
+        }
+    }
+    return $true
+}
+
+function Test-BogdyVersionToken {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    if ($Name -ne $Name.Trim()) { return $false }
+    if ($Name -eq '.' -or $Name -eq '..' -or $Name.StartsWith('.')) { return $false }
+    if ($Name -match '[\\/:]') { return $false }
+    foreach ($ch in $Name.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -lt 32 -or $code -eq 127) { return $false }
+    }
+    return $true
+}
+
+function Get-EnvBogdyLauncherRoot {
+    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { return '' }
+    $root = Join-Path $env:LOCALAPPDATA 'VIctoryBogdy\launcher'
+    if ([System.IO.Directory]::Exists($root) -and -not (Test-IsReparsePointPath $root)) {
+        return (Normalize-DirPath $root)
+    }
+    return ''
+}
+
+function Resolve-BogdyLauncherRoot {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir) -or -not [System.IO.Directory]::Exists($Dir)) { return '' }
+    if (Test-IsReparsePointPath $Dir) { return '' }
+    if ((Split-Path -Leaf $Dir) -ieq 'VIctoryBogdy') {
+        $nested = Join-Path $Dir 'launcher'
+        $versions = Join-Path $nested 'versions'
+        if ([System.IO.Directory]::Exists($versions) -and -not (Test-IsReparsePointPath $nested) -and -not (Test-IsReparsePointPath $versions)) {
+            return (Normalize-DirPath $nested)
+        }
+    }
+    $versionsHere = Join-Path $Dir 'versions'
+    if ([System.IO.Directory]::Exists($versionsHere) -and -not (Test-IsReparsePointPath $versionsHere)) {
+        $parentName = Split-Path -Leaf (Split-Path -Parent $Dir)
+        $leaf = Split-Path -Leaf $Dir
+        if ($parentName -ieq 'VIctoryBogdy' -or $leaf -ieq 'launcher') {
+            return (Normalize-DirPath $Dir)
+        }
+    }
+    return ''
+}
+
+function Read-BogdySelectedVersionName {
+    param([string]$LauncherRoot)
+    if ([string]::IsNullOrWhiteSpace($LauncherRoot)) { return '' }
+    $cfg = Join-Path $LauncherRoot 'config.json'
+    if (-not [System.IO.File]::Exists($cfg) -or (Test-IsReparsePointPath $cfg)) { return '' }
+    try {
+        $text = [System.IO.File]::ReadAllText($cfg)
+        if ($text.Length -gt 0 -and [int]$text[0] -eq 0xFEFF) { $text = $text.Substring(1) }
+        $data = $text | ConvertFrom-Json
+        $selected = $data.selected
+        if ($selected -isnot [string]) { return '' }
+        $name = $selected.Trim()
+        if (-not (Test-BogdyVersionToken $name)) { return '' }
+        return $name
+    } catch {
+        return ''
+    }
+}
+
+function Get-BogdyRunnerExeName {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir) -or -not [System.IO.Directory]::Exists($Dir)) { return '' }
+    if (Test-IsReparsePointPath $Dir) { return '' }
+    foreach ($exe in @(Get-RunnerExesInDir $Dir)) {
+        if ($exe -like 'victory*.exe' -and -not (Test-IsBogdyLauncherExeName $exe)) { return $exe }
+    }
+    return ''
+}
+
+function Get-BogdyLauncherLabel {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return '' }
+    $version = Split-Path -Leaf $Dir
+    if (-not (Test-BogdyVersionToken $version)) { return '' }
+    $versions = Split-Path -Parent $Dir
+    if ((Split-Path -Leaf $versions) -ine 'versions') { return '' }
+    $launcher = Split-Path -Parent $versions
+    if ((Split-Path -Leaf $launcher) -ine 'launcher') { return '' }
+    $root = Split-Path -Parent $launcher
+    if ((Split-Path -Leaf $root) -ine 'VIctoryBogdy') { return '' }
+    return "VIctory-Bogdy Launcher ($version)"
+}
+
+function Get-BogdyRuntimeDirectories {
+    param([string]$LauncherRoot)
+    $result = [System.Collections.Generic.List[string]]::new()
+    if ([string]::IsNullOrWhiteSpace($LauncherRoot)) { return @() }
+    $versions = Join-Path $LauncherRoot 'versions'
+    if (-not [System.IO.Directory]::Exists($versions) -or (Test-IsReparsePointPath $versions)) { return @() }
+    $selectedName = Read-BogdySelectedVersionName $LauncherRoot
+    $selectedDir = ''
+    if ($selectedName) {
+        $candidate = Join-Path $versions $selectedName
+        if ((Test-PathContainedIn -BaseDir $versions -Candidate $candidate) -and
+            -not (Test-IsReparsePointPath $candidate) -and
+            -not [string]::IsNullOrWhiteSpace((Get-BogdyRunnerExeName $candidate))) {
+            $selectedDir = Normalize-DirPath $candidate
+            [void]$result.Add($selectedDir)
+        }
+    }
+    foreach ($child in @(Get-ChildItem -LiteralPath $versions -Directory -ErrorAction SilentlyContinue)) {
+        if ($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
+        $norm = Normalize-DirPath $child.FullName
+        if ($selectedDir -and ($norm -ieq $selectedDir)) { continue }
+        if (-not (Test-PathContainedIn -BaseDir $versions -Candidate $norm)) { continue }
+        if (-not [string]::IsNullOrWhiteSpace((Get-BogdyRunnerExeName $norm))) {
+            [void]$result.Add($norm)
+        }
+    }
+    return @($result)
+}
+
+function Test-HasBogdyLauncherExe {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir) -or -not [System.IO.Directory]::Exists($Dir)) { return $false }
+    foreach ($file in @(Get-ChildItem -LiteralPath $Dir -Filter '*.exe' -File -ErrorAction SilentlyContinue)) {
+        if (Test-IsBogdyLauncherExeName $file.Name) { return $true }
+    }
+    return $false
+}
+
+function Resolve-BogdyRuntimeFromEnv {
+    $root = Get-EnvBogdyLauncherRoot
+    $dirs = @(Get-BogdyRuntimeDirectories -LauncherRoot $root)
+    if ($dirs.Count -eq 0) {
+        Write-Err 'Select the VIctory-Bogdy runtime folder containing victory-amd.exe. No runtime was found in %LOCALAPPDATA%\VIctoryBogdy\launcher\versions.'
+        return $null
+    }
+    $selectedName = Read-BogdySelectedVersionName $root
+    if ($selectedName) {
+        $preferred = Normalize-DirPath (Join-Path (Join-Path $root 'versions') $selectedName)
+        $hit = @($dirs | Where-Object { $_ -ieq $preferred })
+        if ($hit.Count -eq 1) { return $hit[0] }
+    }
+    if ($dirs.Count -eq 1) { return $dirs[0] }
+    Write-Err 'Multiple VIctory-Bogdy runtimes were found. Select one of these folders:'
+    foreach ($dir in $dirs) { Write-Host "      $dir" }
+    return $null
+}
+
+function Get-UniqueExternalDisabledPath {
+    param([string]$Directory, [string]$Name)
+    $candidate = Join-Path $Directory $Name
+    if (-not (Test-Path -LiteralPath $candidate)) { return $candidate }
+    $stamp = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
+    $n = 1
+    do {
+        $suffix = if ($n -eq 1) { $stamp } else { "$stamp-$n" }
+        $candidate = Join-Path $Directory ("{0}.{1}" -f $Name, $suffix)
+        $n++
+    } while ((Test-Path -LiteralPath $candidate) -and $n -lt 1000)
+    if (Test-Path -LiteralPath $candidate) {
+        throw "Could not find a free backup name for $Name in $Directory."
+    }
+    return $candidate
+}
+
+function Test-HasBundledBogdyConflict {
+    param([string]$TargetDir)
+    $mods = Join-Path $TargetDir 'mods'
+    $asi = Join-Path $mods 'BogdyMenu.asi'
+    $vh = Join-Path $mods 'ViceHook.dll'
+    if (Test-IsReparsePointPath $mods) { return $false }
+    if ((Test-IsReparsePointPath $asi) -or (Test-IsReparsePointPath $vh)) { return $false }
+    return ([System.IO.File]::Exists($asi) -and [System.IO.File]::Exists($vh))
+}
+
+function Invoke-DisableBundledBogdyPayload {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetDir,
+        [Parameter(Mandatory = $true)][System.Collections.Stack]$Journal
+    )
+    $mods = Join-Path $TargetDir 'mods'
+    if (-not [System.IO.Directory]::Exists($mods)) { return }
+    if (-not (Test-SafeRealPath -BaseDir $TargetDir -Candidate $mods)) {
+        throw "Refusing to move symlink '$mods'."
+    }
+    $destRoot = Join-Path $TargetDir 'mods_disabled_external'
+    if ((Test-Path -LiteralPath $destRoot) -and -not (Test-SafeRealPath -BaseDir $TargetDir -Candidate $destRoot)) {
+        throw "Refusing to move symlink '$destRoot'."
+    }
+    $pending = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in @('ViceHook.dll', 'BogdyMenu.asi', 'BogdyMenu', $BOGDY_LAUNCHER_MARKER)) {
+        $src = Join-Path $mods $name
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        if (-not (Test-SafeRealPath -BaseDir $TargetDir -Candidate $src)) {
+            throw "Refusing to move symlink '$src'."
+        }
+        $isDir = [System.IO.Directory]::Exists($src)
+        if ($name -eq $BOGDY_LAUNCHER_MARKER -and $isDir) { continue }
+        [void]$pending.Add([PSCustomObject]@{ Src = $src; Name = $name; IsDir = $isDir })
+    }
+    if ($pending.Count -eq 0) { return }
+    if (-not [System.IO.Directory]::Exists($destRoot)) {
+        Ensure-Directory -DirPath $destRoot
+    }
+    if (-not (Test-SafeRealPath -BaseDir $TargetDir -Candidate $destRoot)) {
+        throw "Refusing to move symlink '$destRoot'."
+    }
+    foreach ($item in $pending) {
+        $dest = Get-UniqueExternalDisabledPath -Directory $destRoot -Name $item.Name
+        if (Test-Path -LiteralPath $dest) {
+            throw "Refusing to overwrite '$dest'."
+        }
+        if (-not (Test-PathContainedIn -BaseDir $TargetDir -Candidate $dest)) {
+            throw "Refusing to move '$($item.Src)' outside '$TargetDir'."
+        }
+        if ($item.IsDir) {
+            [System.IO.Directory]::Move($item.Src, $dest)
+        } else {
+            [System.IO.File]::Move($item.Src, $dest)
+        }
+        $Journal.Push(@{ Path = $item.Src; Backup = $null; MovedTo = $dest; MovedDir = [bool]$item.IsDir })
+        Write-Ok "Moved mods\$($item.Name) to mods_disabled_external\$(Split-Path -Leaf $dest)"
+    }
+}
+
+function Resolve-BundledBogdyConflict {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetDir,
+        [bool]$Interactive = $true,
+        [bool]$DisableBundledViceHook = $false,
+        [Parameter(Mandatory = $true)][System.Collections.Stack]$Journal
+    )
+    $bogdyVersion = [bool](Get-BogdyLauncherLabel $TargetDir)
+    $hasMarker = $bogdyVersion -and [System.IO.File]::Exists((Join-Path $TargetDir "mods\$BOGDY_LAUNCHER_MARKER"))
+    $hasLauncherMod = $bogdyVersion -and $env:LOCALAPPDATA -and
+        [System.IO.Directory]::Exists((Join-Path $env:LOCALAPPDATA 'VIctoryBogdy\mods\menu-bogdy'))
+    $shouldMove = $DisableBundledViceHook
+    $hasConflict = Test-HasBundledBogdyConflict -TargetDir $TargetDir
+    if ($hasConflict -and -not $shouldMove) {
+        Write-Warn 'Bundled mods\ViceHook.dll and mods\BogdyMenu.asi steal F4 and Insert.'
+        Write-Warn "They conflict with VISE's ViceHook.dll bridge and the VFS mods\ folder. BogdyMenu assets in mods\ wake vise-vfs."
+    }
+    if (($hasConflict -or $hasMarker) -and -not $shouldMove) {
+        if ($Interactive) {
+            $answer = Read-PromptLine '  [Y/n] Move bundled Bogdy Menu files (including the launcher marker) into mods_disabled_external\? '
+            if ($null -eq $answer -or $answer.Trim() -notmatch '^n(o)?$') {
+                $shouldMove = $true
+                Write-Info 'Moving bundled BogdyMenu files into mods_disabled_external\ and installing VISE''s ViceHook.dll.'
+            } else {
+                Write-Warn 'Leaving bundled BogdyMenu files in mods\. They can still steal F4 and Insert from VISE.'
+            }
+        } else {
+            Write-Warn 'Re-run with -DisableExternalViceHook or --disable-bundled-vicehook to move bundled Bogdy Menu files and the launcher marker into mods_disabled_external\.'
+        }
+    }
+    $beforeMove = $Journal.Count
+    if ($shouldMove) {
+        Invoke-DisableBundledBogdyPayload -TargetDir $TargetDir -Journal $Journal
+    }
+    if ($bogdyVersion -and ($hasMarker -or $hasLauncherMod -or $Journal.Count -gt $beforeMove)) {
+        Write-Warn 'Toggle OFF "Bogdy Menu" in the VIctory-Bogdy Launcher Mods tab before clicking Play. If it stays enabled, the launcher will re-copy mods\BogdyMenu.asi and mods\ViceHook.dll on the next launch.'
     }
 }
 
@@ -750,6 +1101,11 @@ function Get-LauncherKind {
 
 function Get-RunnerPackages {
     param([string]$Dir)
+    $bogdyRoot = Resolve-BogdyLauncherRoot -Dir $Dir
+    if ($bogdyRoot) {
+        foreach ($runtime in @(Get-BogdyRuntimeDirectories -LauncherRoot $bogdyRoot)) { $runtime }
+        return
+    }
     $Dir
     $launcher = Get-LauncherKind $Dir
     switch ($launcher) {
@@ -832,13 +1188,34 @@ function Resolve-SubfolderRedirect {
     $here = @($matches | Where-Object DirPath -IEQ $Dir)
     if ($here.Count -gt 0) { return $here[0] }
     if ($matches.Count -gt 1) {
+        $bogdyRoot = Resolve-BogdyLauncherRoot -Dir $Dir
+        if (-not $bogdyRoot) { $bogdyRoot = Get-EnvBogdyLauncherRoot }
+        $selectedName = if ($bogdyRoot) { Read-BogdySelectedVersionName $bogdyRoot } else { '' }
+        $allBogdy = $true
+        foreach ($match in $matches) {
+            if ([string]::IsNullOrWhiteSpace((Get-BogdyLauncherLabel $match.DirPath))) { $allBogdy = $false; break }
+        }
+        if ($allBogdy -and $selectedName -and $bogdyRoot) {
+            $preferred = Normalize-DirPath (Join-Path (Join-Path $bogdyRoot 'versions') $selectedName)
+            $preferredMatch = @($matches | Where-Object { $_.DirPath -ieq $preferred })
+            if ($preferredMatch.Count -eq 1) {
+                $verb = if ($Mode -eq 'uninstall') { 'uninstalling from' } else { 'installing into' }
+                Write-Info "Detected VIctory-Bogdy Launcher ($selectedName) -> $verb $($preferredMatch[0].DirPath)"
+                return $preferredMatch[0]
+            }
+        }
         Write-Err "Multiple runner folders found in '$Dir'. Select one of these folders:"
         foreach ($match in $matches) { Write-Host "      $($match.DirPath)" }
         return $null
     }
     if ($matches.Count -eq 1) {
         $verb = if ($Mode -eq 'uninstall') { 'uninstalling from' } else { 'installing into' }
-        Write-Info "Detected runner subfolder -> $verb $($matches[0].DirPath)"
+        $label = Get-BogdyLauncherLabel $matches[0].DirPath
+        if ($label) {
+            Write-Info "Detected $label -> $verb $($matches[0].DirPath)"
+        } else {
+            Write-Info "Detected runner subfolder -> $verb $($matches[0].DirPath)"
+        }
         return $matches[0]
     }
     return [PSCustomObject]@{ DirPath = $Dir; RunnerExes = @() }
@@ -860,6 +1237,7 @@ function Find-CandidateRunnerFolders {
                 IsRunning     = $IsRunning
                 ViseInstalled = (Test-HasViseInstalled -Dir $norm)
                 Source        = $Source
+                Label         = (Get-BogdyLauncherLabel -Dir $norm)
             })
         }
     }
@@ -882,6 +1260,12 @@ function Find-CandidateRunnerFolders {
     $vodkaRunner = Get-ConfiguredVodkaRunner
     if ($vodkaRunner) {
         & $addCandidate (Split-Path -Parent $vodkaRunner) (Split-Path -Leaf $vodkaRunner) $false 'VODKA settings'
+    }
+    foreach ($runtime in @(Get-BogdyRuntimeDirectories -LauncherRoot (Get-EnvBogdyLauncherRoot))) {
+        $bogdyExe = Get-BogdyRunnerExeName $runtime
+        if ($bogdyExe) {
+            & $addCandidate $runtime $bogdyExe $false 'VIctory-Bogdy Launcher'
+        }
     }
     if ($env:XSEMU_RUNNERS_DIR -match '^(?:[a-z]:[\\/]|[\\/]{2})') {
         foreach ($package in Get-ChildItem -LiteralPath $env:XSEMU_RUNNERS_DIR -Directory -ErrorAction SilentlyContinue) {
@@ -936,7 +1320,7 @@ function Find-CandidateRunnerFolders {
 
     # 5. Fixed drives: targeted scan of common runner / Games folders.
     $namePatterns = $RUNNER_FOLDER_PATTERNS + @('*ignition*', '*americaslauncher*', '*xsemu*',
-        '*vilauncher*', '*vicelauncher*', '*runner*', '*gta*', '*vise*')
+        '*vilauncher*', '*vicelauncher*', '*runner*', '*gta*', '*vise*', '*victorybogdy*')
     try {
         $drives = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [System.IO.DriveType]::Fixed -and $_.IsReady })
         foreach ($drv in $drives) {
@@ -1020,13 +1404,18 @@ function Resolve-ExplicitTargetPath {
 
     if ([System.IO.File]::Exists($cleaned)) {
         $leafName = Split-Path -Leaf $cleaned
-        if ($Mode -eq 'install' -and (Test-IsNotRunnerName $leafName)) {
-            Write-Err "Select your runner executable or its folder. '$leafName' is excluded from runner detection."
-            return $null
+        if ($Mode -eq 'install' -and (Test-IsBogdyLauncherExeName $leafName)) {
+            Write-Info "VIctory-Bogdy Launcher '$leafName' is not the game runtime. Looking up victory-amd.exe."
+            $cleaned = Split-Path -Parent $cleaned
+        } else {
+            if ($Mode -eq 'install' -and (Test-IsNotRunnerName $leafName)) {
+                Write-Err "Select your runner executable or its folder. '$leafName' is excluded from runner detection."
+                return $null
+            }
+            $parentDir = Split-Path -Parent $cleaned
+            Write-Info "File '$leafName' detected -> using its folder: $parentDir"
+            $cleaned = $parentDir
         }
-        $parentDir = Split-Path -Parent $cleaned
-        Write-Info "File '$leafName' detected -> using its folder: $parentDir"
-        $cleaned = $parentDir
     }
 
     $targetDir = Normalize-DirPath $cleaned
@@ -1047,6 +1436,17 @@ function Resolve-ExplicitTargetPath {
     if ($runnerExes.Count -eq 0 -and $Mode -eq 'install' -and (Test-HasVodkaLauncherOrSetup -Dir $targetDir)) {
         Write-Err "Select the folder containing vodka.exe. No VODKA runner was found in '$targetDir'."
         return $null
+    }
+    if ($runnerExes.Count -eq 0 -and $Mode -eq 'install' -and (Test-HasBogdyLauncherExe -Dir $targetDir)) {
+        $runtime = Resolve-BogdyRuntimeFromEnv
+        if ([string]::IsNullOrWhiteSpace($runtime)) { return $null }
+        $runtimeExes = @(Get-RunnerExesInDir $runtime)
+        Write-Info "VIctory-Bogdy Launcher is not the game runtime. Using $runtime"
+        Write-Ok "Runner verified: $($runtimeExes -join ', ') in $runtime"
+        return [PSCustomObject]@{
+            DirPath    = $runtime
+            RunnerExes = $runtimeExes
+        }
     }
 
     if ($runnerExes.Count -gt 0) {
@@ -1092,6 +1492,7 @@ function Resolve-TargetRunnerFolder {
                 $item = $detected[$i]
                 $tags = [System.Collections.Generic.List[string]]::new()
                 $tags.Add($item.ExeName)
+                if (-not [string]::IsNullOrWhiteSpace($item.Label)) { $tags.Add($item.Label) }
                 if ($item.IsRunning) { $tags.Add('RUNNING') }
                 if ($item.ViseInstalled) { $tags.Add('VISE installed') }
                 $tagText = "[$($tags -join ' | ')]"
@@ -1178,6 +1579,7 @@ function Test-ManagedPayload {
     return (
         $Rel -in @('xinput1_4.dll', 'vise_core.dll', 'ViceHook.dll', 'ViceHook.ini', 'vise-bundle.json', 'vise.ini', 'vise.log',
                    'mods/README.txt', 'mods/stream/README.txt', 'plugins/locales/README.txt') -or
+        $Rel -match '^plugins/locales/[^/]+\.json$' -or
         $Rel -match '^plugins/(\.disabled/)?[^/]+\.asi$' -or
         $Rel -match '^plugins/Kerosene/.+$' -or
         $Rel -match '^profiles/[^/]+\.json$' -or
@@ -1203,6 +1605,13 @@ function Get-InPlaceFallbackFiles {
         'plugins/.disabled/hello.asi',
         'plugins/.disabled/vise-console.asi',
         'plugins/locales/README.txt',
+        'plugins/locales/de.json',
+        'plugins/locales/es.json',
+        'plugins/locales/fr.json',
+        'plugins/locales/pt-BR.json',
+        'plugins/locales/ru.json',
+        'plugins/locales/tr.json',
+        'plugins/locales/zh-TW.json',
         'tools/vise-manage.py',
         'tools/vise-manage.ps1',
         'tools/vise-manage.sh',
@@ -1436,9 +1845,10 @@ function Resolve-MenuChoiceValue {
 function Parse-InstallOptions {
     param([string[]]$Arguments)
     $result = @{
-        MenuChoice     = ''
-        KeroseneSource = ''
-        Error          = ''
+        MenuChoice              = ''
+        KeroseneSource          = ''
+        DisableBundledViceHook  = $false
+        Error                   = ''
     }
     $i = 0
     while ($i -lt $Arguments.Count) {
@@ -1447,6 +1857,14 @@ function Parse-InstallOptions {
         $lower = $arg.ToLowerInvariant()
         if ($lower -in @('--no-trainer', '--without-menu')) {
             $result.MenuChoice = 'none'
+            $i++
+            continue
+        }
+        if ($lower -in @(
+                '-disableexternalvicehook', '--disable-external-vicehook', '/disableexternalvicehook',
+                '-replacebundledvicehook', '--replace-bundled-vicehook', '/replacebundledvicehook',
+                '-disablebundledvicehook', '--disable-bundled-vicehook', '/disablebundledvicehook')) {
+            $result.DisableBundledViceHook = $true
             $i++
             continue
         }
@@ -1857,7 +2275,8 @@ function Invoke-InstallCore {
         [string[]]$RunnerExes = @(),
         [bool]$Interactive = $true,
         [ValidateSet('vise', 'kerosene', 'kerosene-only', 'none')][string]$MenuChoice = 'vise',
-        [string]$KeroseneSource = ''
+        [string]$KeroseneSource = '',
+        [bool]$DisableBundledViceHook = $false
     )
 
     if (-not (Test-BundleReady)) {
@@ -1888,6 +2307,7 @@ function Invoke-InstallCore {
 
     try {
         if (-not $sameFolder) { Assert-BundleChecksums }
+        Resolve-BundledBogdyConflict -TargetDir $TargetDir -Interactive $Interactive -DisableBundledViceHook $DisableBundledViceHook -Journal $journal
 
         if ($effectiveMenu -in @('kerosene', 'kerosene-only')) {
             $keroseneTempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('vise-kerosene-' + [System.IO.Path]::GetRandomFileName())
@@ -2301,6 +2721,7 @@ function Invoke-InstallCore {
         Write-Host "  Config        : vise.ini ($iniStatus)" -ForegroundColor White
         Write-Host ''
         Write-Host '  Next steps:' -ForegroundColor Cyan
+        Write-VodkaLauncherWarnings -TargetDir $TargetDir -RunnerExes $RunnerExes
         if ([System.IO.File]::Exists((Join-Path $TargetDir 'xinput1_4.dll'))) {
             Write-Host '    1. Launch your runner as usual -- VISE loads automatically.' -ForegroundColor Gray
         } else {
@@ -2409,6 +2830,17 @@ function Invoke-UninstallCore {
             foreach ($bf in @(Get-ChildItem -LiteralPath $srcSub -Filter '*.luau' -File -ErrorAction SilentlyContinue)) {
                 $rel = ($sub -replace '\\', '/') + '/' + $bf.Name
                 [void]$filesToRemove.Add($rel)
+            }
+        }
+    }
+
+    # Official menu locale packs shipped beside this installer. Custom JSON that is
+    # not in the bundle is absent from this list, so uninstall leaves it alone.
+    $localeBundle = Join-Path $BundleDir 'plugins\locales'
+    if ([System.IO.Directory]::Exists($localeBundle)) {
+        foreach ($lf in @(Get-ChildItem -LiteralPath $localeBundle -File -ErrorAction SilentlyContinue)) {
+            if ($lf.Name -like '*.json' -or $lf.Name -ieq 'README.txt') {
+                [void]$filesToRemove.Add('plugins/locales/' + $lf.Name)
             }
         }
     }
@@ -2582,6 +3014,7 @@ function Invoke-UninstallCore {
             'scripts\lib',
             'scripts\examples',
             'scripts',
+            'plugins\locales',
             'plugins',
             'profiles',
             'tools'
@@ -2670,7 +3103,7 @@ function Invoke-UninstallViseInteractive {
 function Show-CliUsage {
     Write-Host 'VISE 1-Click Installer CLI Usage:' -ForegroundColor Cyan
     Write-Host '  Install-VISE.cmd                           Launch interactive installer menu'
-    Write-Host '  Install-VISE.cmd /install   "<runner_dir>" [-Menu vise|kerosene|kerosene-only|none | --no-trainer]'
+    Write-Host '  Install-VISE.cmd /install   "<runner_dir>" [-Menu vise|kerosene|kerosene-only|none | --no-trainer] [-DisableExternalViceHook]'
     Write-Host '  Install-VISE.cmd /uninstall "<runner_dir>" Non-interactive clean uninstall'
     Write-Host '  Install-VISE.cmd /help                     Show this help text'
     Write-Host ''
@@ -2725,7 +3158,7 @@ if (-not [string]::IsNullOrWhiteSpace($arg1)) {
             if ($null -eq $sel) {
                 exit 1
             }
-            $code = Invoke-InstallCore -TargetDir $sel.DirPath -RunnerExes $sel.RunnerExes -Interactive $false -MenuChoice $menuChoice -KeroseneSource $opts.KeroseneSource
+            $code = Invoke-InstallCore -TargetDir $sel.DirPath -RunnerExes $sel.RunnerExes -Interactive $false -MenuChoice $menuChoice -KeroseneSource $opts.KeroseneSource -DisableBundledViceHook $opts.DisableBundledViceHook
             exit $code
         }
         '^(/|\-\-?)uninstall$' {

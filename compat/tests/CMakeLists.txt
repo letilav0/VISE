@@ -81,7 +81,11 @@ target_link_libraries(vise_compat_stress_tests PRIVATE
     vise::compat_vicehook_headers
 )
 if(WIN32 AND TARGET vise_compat_vicehook)
-    target_sources(vise_compat_stress_tests PRIVATE vicehook_091_tests.cpp vicehook_overlay_tests.cpp)
+    target_sources(vise_compat_stress_tests PRIVATE
+        vicehook_091_tests.cpp
+        vicehook_010_tests.cpp
+        vicehook_overlay_tests.cpp
+    )
     target_link_libraries(vise_compat_stress_tests PRIVATE vise::compat_vicehook)
     add_custom_command(TARGET vise_compat_stress_tests POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -100,7 +104,7 @@ endforeach()
 
 if(WIN32 AND TARGET vise_compat_vicehook)
     foreach(scenario IN ITEMS vicehook_fibers vicehook_keyboard_reentrant vicehook_natives_overlay vicehook_091
-                              vicehook_overlay_layer)
+                              vicehook_010 vicehook_overlay_layer)
         add_test(NAME vise.compat.stress.${scenario}
                  COMMAND vise_compat_stress_tests ${scenario})
         set_tests_properties(vise.compat.stress.${scenario} PROPERTIES TIMEOUT 15)

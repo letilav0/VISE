@@ -4,6 +4,7 @@ First-party, clean-room MIT trainer plugin for **GTA VI (1.0.2.1)** built strict
 
 ## Highlights
 
+- **Picture Previews** — Highlight supported models and items to see artwork from the local game's UI store. Toggle it under Settings. Missing pictures leave the panel hidden. Variants can share a base model, species or category icon as indicated on the card. The reader uses Kerosene's port of [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs) by Ahmet Dedeler. See [credits and licenses](PREVIEW_NOTICES.md).
 - **100% Verified 1.0.2.1 Natives** — Every feature calls verified native hashes from `src/natives.hpp` through `vise_host_api_v1::invoke_native` on the game script thread. Zero raw memory offsets and zero game-pointer dereferences.
 - **Classic GTAVMenuBase-Style Overlay** — Pure `ImDrawList` transparent, click-through D3D11 overlay (`OverlayD3D11`) that never steals input focus from the game, with 5 built-in themes (`Classic Blue`, `Vice Dusk`, `Crimson`, `Emerald`, `Midnight`), smooth selection animation, toast notifications, and an optional digital speedometer HUD.
 - **Safe Lifecycle & Crash-Guard Persistence** — Automatically suppresses the overlay in offline hosts (`has_natives() == false`), restores player/entity/world states cleanly on unload, and protects `%LOCALAPPDATA%\VISE\vise-menu.json` with a 60-second `config.applying` crash-guard marker.
@@ -51,6 +52,9 @@ Built as part of the root VISE CMake project on Windows x64 when `-DVISE_BUILD_P
 
 ```powershell
 cmake -S . -B build -DVISE_BUILD_PLUGINS=ON -DVISE_BUILD_HOSTS=ON
-cmake --build build --config Release --target vise_menu_asi vise_menu_offline_smoke
-ctest --test-dir build -C Release -R vise.offline.menu_plugin_smoke --output-on-failure
+cmake --build build --config Release --target vise_menu_asi vise_menu_offline_smoke vise_menu_picture_tests
+ctest --test-dir build -C Release -R "vise.offline.menu_(plugin_smoke|pictures_unit)" --output-on-failure
 ```
+
+The picture test checks the catalog mappings and missing-store behavior offline.
+To also test decoding and scrolling against a local game install, set `VISE_GAME_DIR` to the folder containing `data` and run `build/plugins/vise-menu/Release/vise_menu_picture_tests.exe --check-store`. This optional check reads the local UI store without launching the game.

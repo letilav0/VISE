@@ -321,6 +321,20 @@ for ordinary custom apps while home inputs are enabled. `messages()` reads
 saved message and thread hashes. Direct stock launch and reminder reads
 remain unavailable on 1.0.2.1. See the [phone API and verification notes](ui/phone.md#reading-the-phone-from-a-script-tick).
 
+`vise.gameui.phone.screen_state()` returns a `ViseGameUiPhoneState` (or `false`
+and a reason). Fields match `vise_gameui_phone_state_v1`: `home_active`,
+`home_fill_active`, `native_overlay_busy`, `focused_app_id`,
+`focused_app_kind` (`"none"` / `"vise_app"` / `"native_overlay"` / `"stock_app"`),
+`focused_tile_id`, `focused_slot`, `home_fill_generation`,
+`home_clear_generation`, `home_change_generation`, `overlay_token`, and
+`overlay_label`. Safe on the script tick and on UI/HUD callbacks.
+
+`vise.gameui.phone.overlay_set(token, active, label?)` claims (`active = true`,
+non-zero `token`, optional label of 0..63 UTF-8 bytes) or releases
+(`active = false`) overlay ownership of the phone home screen. It returns
+`true`, or `false` and a reason. The C entry is
+`phone_overlay_set(ctx, token, active, label)` on `vise_gameui_api_v1`.
+
 Check `GameUI.capabilities.phone_contacts == "native"` before registering a
 contact. The bridge advertises `phone_contacts=ready` only when the required
 symbols and hooks are available. Otherwise registration can return
@@ -530,6 +544,32 @@ that reason; words that have a key still get it, and blips placed already keep
 their words.
 Raw `vise.gameui.text_key` callers that unload without releasing also leave
 their key referenced for the session.
+
+**Changing words under a hash you choose.** `text_key` never changes the words
+behind a key. `text_set` serves UTF-8 (1..255 bytes, no control characters)
+under a caller-chosen hash, or replaces words it already serves. The first set
+of a hash claims one of 512 session slots and runs on the script thread; later
+sets work on any thread and keep the previous buffer until the set after it.
+
+Luau (`sdk/luau/vise.d.luau`):
+
+```luau
+local ok, err = vise.gameui.text_set(hash, text) -- (hash: number, text: string) -> (boolean, string?)
+local cleared, clear_err = vise.gameui.text_clear(hash) -- (hash: number) -> (boolean, string?)
+```
+
+`vise.gameui.text_set(hash, text)` returns `true` when the words are served.
+It returns `false` and a reason for hash `0`, a hash the title already has
+text under, a hash VISE owns, or once 512 hashes are claimed. The hash is
+cleared when the script unloads. `vise.gameui.text_clear(hash)` stops serving
+a hash this script set and returns `false` plus a reason when it was not.
+
+On `vise_gameui_api_v1` the C calls are `text_set(ctx, hash, text)` and
+`text_clear(ctx, hash)`. `text_set` returns `VISE_ERR_INVALID_ARG` for hash
+`0`, a hash the title already has text under, or a hash VISE owns, and
+`VISE_ERR_OUT_OF_MEMORY` once 512 hashes are claimed. `text_clear` returns
+`VISE_ERR_NOT_FOUND` when the hash was not served. A later `text_set` reuses
+the same slot. See [C ABI](ui/c-abi.md).
 
 Custom POIs (default `persist = true`) are saved as JSON under the
 `gameui_map_pois` key in `vise.storage`, at most 128. The script's total storage

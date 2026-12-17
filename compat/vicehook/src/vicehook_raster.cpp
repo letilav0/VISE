@@ -789,4 +789,49 @@ bool ViceHookRaster::paint_once(const std::vector<Command>& commands, uint32_t w
     return ok;
 }
 
+float ViceHookRaster::measure_text_width(std::string_view utf8, float size,
+                                         float viewport_w, float viewport_h) noexcept
+{
+    if (utf8.empty() || !std::isfinite(size) || size <= 0.0f || size > 1.0e6f ||
+        !std::isfinite(viewport_w) || !std::isfinite(viewport_h) ||
+        viewport_w < 1.0f || viewport_h < 1.0f) {
+        return 0.0f;
+    }
+    try {
+        const int n = MultiByteToWideChar(
+            CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+        if (n <= 0)
+            return 0.0f;
+        std::wstring wide(static_cast<std::size_t>(n), L'\0');
+        MultiByteToWideChar(
+            CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), n);
+
+        ComPtr<IDWriteFactory> dw;
+        if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(dw.ReleaseAndGetAddressOf())))) {
+            return 0.0f;
+        }
+        const float px = std::max(6.0f, size * viewport_h);
+        const FontStyle& fs = kFonts[0];
+        ComPtr<IDWriteTextFormat> fmt;
+        if (FAILED(dw->CreateTextFormat(fs.family, nullptr, fs.weight, DWRITE_FONT_STYLE_NORMAL,
+                                        fs.stretch, px, L"en-us", &fmt))) {
+            return 0.0f;
+        }
+        (void)fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        ComPtr<IDWriteTextLayout> layout;
+        if (FAILED(dw->CreateTextLayout(wide.c_str(), static_cast<UINT32>(wide.size()), fmt.Get(),
+                                        1.0e6f, px * 2.0f, &layout))) {
+            return 0.0f;
+        }
+        DWRITE_TEXT_METRICS metrics{};
+        if (FAILED(layout->GetMetrics(&metrics)))
+            return 0.0f;
+        const float width = metrics.widthIncludingTrailingWhitespace / viewport_w;
+        return std::isfinite(width) && width > 0.0f ? width : 0.0f;
+    } catch (...) {
+        return 0.0f;
+    }
+}
+
 } // namespace vise::compat

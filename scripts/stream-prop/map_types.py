@@ -12,10 +12,10 @@ add(): the stock file with the new archetype added to its list, to stand in
 for the stock file in mods/stream/.
 
 GTA VI meta resources (laid out like Red Dead Redemption 2's): the root at
-the start of the system part holds the root block number (0x20), the lists of
+the start of the system part holds the packed root pointer (0x20), the lists of
 structure infos (0x28), enum infos (0x30) and data blocks (0x38), and their
-counts (0x48, 0x4A, 0x4C). Pointers inside block data are packed: bits 0-11
-the 1-based block, from bit 20 the offset in it.
+counts (0x48, 0x4A, 0x4C). Pointers inside block data are packed: bits 0-19
+are the 1-based block, bits 20-55 are the byte offset in it.
 """
 import os
 import struct
@@ -23,10 +23,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rhash import joaat, mm3_64  # noqa: E402
+import rsc8  # noqa: E402
 
 BASE = 0x50000000
-RSC8 = 0x38435352
 GTA6_TAG = b'0DRP\x7a\0\0\0'
+BLOCK_MASK = (1 << 20) - 1
+OFFSET_MASK = (1 << 36) - 1
+POINTER_BLOCK_TYPE = 7
 
 
 def meta_hash(t: str) -> int:
@@ -46,7 +49,7 @@ class Meta:
         if data[0x10:0x18] != GTA6_TAG:
             raise SystemExit('not a GTA VI meta resource (no 0DRP tag at 0x10)')
         self.s = bytearray(data)
-        self.root_block = self.u32(0x20)
+        self.root_block = self.u64(0x20) & BLOCK_MASK
         n_structs, n_blocks = self.u16(0x48), self.u16(0x4C)
         self.structs = {}
         sp = self.u64(0x28) - BASE
@@ -79,25 +82,30 @@ class Meta:
         size, fields = self.structs[meta_hash(struct_name)]
         return fields[meta_hash(field_name)][0]
 
-    def where(self, packed: int) -> int:
+    def where(self, packed: int, size: int = 1) -> int:
         """System-part offset of a packed pointer."""
-        block, offset = packed & 0xFFF, (packed >> 20) & 0xFFFFF
+        block, offset = packed & BLOCK_MASK, (packed >> 20) & OFFSET_MASK
         if not 1 <= block <= len(self.blocks):
             raise ValueError(f'pointer {packed:#x} names block {block}')
-        name, length, at = self.blocks[block - 1]
-        if offset >= length:
+        _, length, at = self.blocks[block - 1]
+        if at < 0 or offset + size > length or at + offset + size > len(self.s):
             raise ValueError(f'pointer {packed:#x} past block {block} ({length} bytes)')
         return at + offset
 
 
 def _archetypes(m: Meta):
     """(offset of the CMapTypes archetypes array field, item pointers)."""
-    name, length, root = m.blocks[m.root_block - 1]
+    if not 1 <= m.root_block <= len(m.blocks):
+        raise ValueError(f'root pointer names block {m.root_block}')
+    name = m.blocks[m.root_block - 1][0]
     if name != meta_hash('CMapTypes'):
         raise SystemExit(f'root block is {name:08X}, not CMapTypes')
-    arr = root + m.field('CMapTypes', 'archetypes')
+    field = m.field('CMapTypes', 'archetypes')
+    arr = m.where(m.u64(0x20), field + 16) + field
     items_ptr, count = m.u64(arr), m.u16(arr + 8)
-    items = m.where(items_ptr) if count else 0
+    items = m.where(items_ptr, count * 8) if count else 0
+    if count and m.blocks[(items_ptr & BLOCK_MASK) - 1][0] != POINTER_BLOCK_TYPE:
+        raise ValueError('archetype list does not point to a Meta pointer block')
     return arr, [m.u64(items + k * 8) for k in range(count)]
 
 
@@ -140,23 +148,25 @@ def make(donor: bytes, donor_model: str, new_model: str) -> bytes:
     return bytes(m.s)
 
 
-def _grow_block(m: Meta, block: int, extra: bytes) -> int:
+def _grow_block(m: Meta, block: int, stride: int, extra: bytes) -> int:
     """Moves a block to the end of the data with `extra` after its own bytes;
     returns where `extra` starts in the block. Packed pointers into the block
     name the block and an offset in it, so they stay right."""
     name, length, at = m.blocks[block - 1]
+    if length % stride or len(extra) % stride:
+        raise ValueError(f'Meta block {block} does not contain whole {stride}-byte records')
     m.s += bytes(-len(m.s) % 16)
     new_at = len(m.s)
     m.s += m.s[at:at + length]
-    m.s += bytes(-len(m.s) % 16)
-    start = len(m.s) - new_at
+    # The Meta fixup walks the declared length in schema-sized steps. Only
+    # align the allocation, since padding inside the block creates extra records.
     m.s += extra
     new_len = len(m.s) - new_at
     m.s += bytes(-len(m.s) % 16)
     entry = m.u64(0x38) - BASE + (block - 1) * 16
     struct.pack_into('<IIQ', m.s, entry, name, new_len, BASE + new_at)
     m.blocks[block - 1] = (name, new_len, new_at)
-    return start
+    return length
 
 
 def add(donor: bytes, donor_model: str, new_model: str) -> bytes:
@@ -167,24 +177,24 @@ def add(donor: bytes, donor_model: str, new_model: str) -> bytes:
     p = _find(m, ptrs, donor_model)
     if p is None:
         raise SystemExit(f'{donor_model} ({joaat(donor_model):08X}) is not among the {len(ptrs)} archetypes')
-    item_block, list_block = p & 0xFFF, m.u64(arr) & 0xFFF
+    if len(ptrs) == 0xFFFF:
+        raise SystemExit('the archetype list has reached its 16-bit count limit')
+    item_block, list_block = p & BLOCK_MASK, m.u64(arr) & BLOCK_MASK
     if item_block == list_block:
         raise SystemExit('archetypes and their pointer list share a block')
     size = m.structs[m.blocks[item_block - 1][0]][0]
-    item = bytes(m.s[m.where(p):m.where(p) + size])
-    item_off = _grow_block(m, item_block, item)
+    item_at = m.where(p, size)
+    if (item_at - m.blocks[item_block - 1][2]) % size:
+        raise ValueError('donor archetype is not on a Meta record boundary')
+    item = bytes(m.s[item_at:item_at + size])
+    item_off = _grow_block(m, item_block, size, item)
     new_p = item_block | item_off << 20
     _rename(m, m.where(new_p), donor_model, new_model)
-    list_off = _grow_block(m, list_block, b''.join(struct.pack('<Q', q) for q in ptrs + [new_p]))
+    list_off = _grow_block(m, list_block, 8, struct.pack(f'<{len(ptrs) + 1}Q', *ptrs, new_p))
     struct.pack_into('<Q', m.s, arr, list_block | list_off << 20)
     struct.pack_into('<HH', m.s, arr + 8, len(ptrs) + 1, len(ptrs) + 1)
     return bytes(m.s)
 
 
 def resource(system: bytes, sys_flags: int, gfx_flags: int) -> bytes:
-    if len(system) % 16:
-        raise SystemExit('system part is not a multiple of 16 bytes')
-    version = 0x1F00 | (sys_flags & 0xF) << 4 | (gfx_flags & 0xF)
-    new_sys = (sys_flags & 0x8000000F) | len(system)
-    new_gfx = gfx_flags & 0xF
-    return struct.pack('<4I', RSC8, version, new_sys, new_gfx) + system
+    return rsc8.resource(system, b'', sys_flags, gfx_flags)

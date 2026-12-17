@@ -3,10 +3,11 @@
 -- on the home grid.
 --
 -- Both calls are safe to make before the phone is open:
---  * wallpaper_set keeps the picture key and rewrites home+0x50 at each open.
+--  * wallpaper_set keeps the picture key, returns success while it is queued,
+--    and rewrites home+0x50 at each open.
 --  * app_add tracks the app and draws it inside the phone's next grid fill.
--- A closed phone answers UNAVAILABLE, so this example retries; the core keeps
--- the request either way. The offline/no-bridge path logs the reason once.
+-- A closed phone answers UNAVAILABLE from app_add, so this example retries.
+-- The offline/no-bridge path logs the reason once.
 
 local WALLPAPER = "0xC58E8A5D46542B25" -- phone_home_background_01 -- vise-validate: ignore
 local APP_NAME = "vise_demo"

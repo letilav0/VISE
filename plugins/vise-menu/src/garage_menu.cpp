@@ -281,6 +281,7 @@ MenuPage Trainer::build_garage_page(const std::string& menu_id) {
         page.subtitle = name;
         page.rows.push_back(make_action("Spawn", "Spawn the vehicle with its saved customization.",
             [this, name] { enqueue([this, name] { start_garage_spawn(name); }); }));
+        page.rows.back().picture = art::vehicle(it->model_hash, true);
         page.rows.push_back(make_action("Overwrite With Current Vehicle", "Replace this entry with the vehicle you are in.",
             [this, name] { enqueue([this, name] { save_current_garage_vehicle(name, true); }); }));
         page.rows.push_back(make_text_input("Rename", "Change this vehicle's garage display name.",
@@ -312,6 +313,7 @@ MenuPage Trainer::build_garage_page(const std::string& menu_id) {
         }));
     for (const auto& vehicle : garage_.entries()) {
         page.rows.push_back(make_submenu(vehicle.name, vehicle.model_name, std::string(kGaragePrefix) + vehicle.name));
+        page.rows.back().picture = art::vehicle(vehicle.model_hash, true);
     }
     return page;
 }

@@ -15,6 +15,10 @@
 #include <imgui_impl_dx11.h>
 
 #include "../src/menu_ui.hpp"
+#include "../src/preview_dx11.hpp"
+#include "../src/vehicle_catalog.hpp"
+#include "../src/ped_catalog_data.hpp"
+#include "../src/extra_catalog_data.hpp"
 
 #include <cctype>
 #include <cstdint>
@@ -239,6 +243,57 @@ vise_menu::MenuPage build_sample_page(const std::string& menu_id, int theme_inde
     vise_menu::MenuPage page{};
     page.id = menu_id;
     page.subtitle = "Main Menu";
+    char mode[40]{};
+    if (GetEnvironmentVariableA("VISE_TEST_PICTURE", mode, sizeof(mode)) > 0) {
+        using namespace vise_menu;
+        if (std::string_view(mode) == "animal") {
+            page.subtitle = "ANIMALS";
+            page.searchable = true;
+            for (const auto& ped : ped_catalog::kPedCatalog) {
+                if (ped.category_idx != 4) continue;
+                MenuRow row{};
+                row.label = ped.display_name ? ped.display_name : ped.name;
+                row.description = std::string(ped.name) + " | Animals";
+                row.picture = art::animal(ped.model_hash64);
+                page.rows.push_back(std::move(row));
+            }
+        } else if (std::string_view(mode) == "props") {
+            page.subtitle = "WITH PICTURES (26)";
+            page.searchable = true;
+            for (auto index : extra_catalog::pictured) {
+                const auto& prop = extra_catalog::props[index];
+                MenuRow row{};
+                row.label = prop.title;
+                row.description = prop.model;
+                row.picture = art::object(prop.hash);
+                page.rows.push_back(std::move(row));
+            }
+        } else if (std::string_view(mode) == "variant") {
+            page.subtitle = "SUPER";
+            page.searchable = true;
+            for (const auto& vehicle : kVehicleVariants) {
+                if (std::string_view(vehicle.category) != "veh_cat_super") continue;
+                MenuRow row{};
+                row.label = vehicle.display;
+                row.right_text = vehicle.model;
+                row.description = "Preview of the base model.";
+                row.picture = art::vehicle(natives::model_hash64(vehicle.model), true);
+                page.rows.push_back(std::move(row));
+            }
+        } else {
+            page.subtitle = "SUPER";
+            for (const auto& vehicle : kVehicleCatalog) {
+                if (std::string_view(vehicle.category) != "veh_cat_super") continue;
+                MenuRow row{};
+                row.label = vehicle.display;
+                row.right_text = vehicle.model;
+                row.description = "Highlight a vehicle to see its picture.";
+                row.picture = art::vehicle(vehicle.expected_mm3_lo64);
+                page.rows.push_back(std::move(row));
+            }
+        }
+        return page;
+    }
 
     auto add_sub = [&](const char* label, const char* target, const char* desc) {
         vise_menu::MenuRow r{};
@@ -470,9 +525,15 @@ int main(int argc, char** argv) {
     });
     ui.set_open(true);
     // Navigate down onto "God Mode" so the preview showcases inverted ON badge + description box.
-    for (int step = 0; step < 5; ++step) {
+    const bool preview = GetEnvironmentVariableA("VISE_TEST_PICTURE", nullptr, 0) > 0;
+    vise_menu::art::PreviewD3D11 pictures;
+    bool shown = false;
+    for (int step = 0; step < (preview ? 0 : 5); ++step) {
         ui.nav_down();
     }
+    char filter[128]{};
+    const auto length = GetEnvironmentVariableA("VISE_TEST_FILTER", filter, sizeof(filter));
+    if (preview && length && length < sizeof(filter)) ui.set_filter_text(filter);
     ui.push_toast(
         std::string("VISE Menu Loaded  |  Theme: ") + kThemeNames[theme_index],
         3.0);
@@ -498,7 +559,8 @@ int main(int argc, char** argv) {
     vp.Height = static_cast<float>(kHeight);
     vp.MaxDepth = 1.0f;
 
-    for (int frame = 0; frame < 3; ++frame) {
+    for (int frame = 0; frame < 3 || (preview && !shown && frame < 150); ++frame) {
+        if (preview && !shown) Sleep(8);
         ImGui_ImplDX11_NewFrame();
         io.DisplaySize = ImVec2(static_cast<float>(kWidth), static_cast<float>(kHeight));
         io.DeltaTime = 1.0f / 60.0f;
@@ -512,7 +574,11 @@ int main(int argc, char** argv) {
             IM_COL32(18, 22, 32, 255), IM_COL32(14, 18, 28, 255));
 
         ui.render(dl, static_cast<float>(kWidth), static_cast<float>(kHeight),
-                  title_font, body_font, bold_font, hud, 1.0f / 60.0f);
+                  title_font, body_font, bold_font, hud, 1.0f / 60.0f,
+                  [&](vise_menu::art::Picture pic, float x, float y, float w, float h) {
+                      shown = pictures.draw(device, dl, pic, x, y, w, h);
+                      return shown;
+                  });
 
         ImGui::Render();
 
@@ -522,6 +588,10 @@ int main(int argc, char** argv) {
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
     }
 
+    if (preview && !shown) {
+        std::fprintf(stderr, "Expected a preview, but none was drawn.\n");
+        return 6;
+    }
     context->CopyResource(staging_tex, rt_tex);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -551,6 +621,7 @@ int main(int argc, char** argv) {
         : write_png_bgra(out_path, kWidth, kHeight, pixels, mapped.RowPitch);
     context->Unmap(staging_tex, 0);
 
+    pictures.reset();
     ImGui_ImplDX11_Shutdown();
     ImGui::DestroyContext(ctx);
     staging_tex->Release();

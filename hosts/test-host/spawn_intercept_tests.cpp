@@ -9,10 +9,34 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
+
+namespace {
+thread_local std::size_t* allocation_counter = nullptr;
+}
+
+void* operator new(std::size_t size)
+{
+    if (allocation_counter)
+        ++*allocation_counter;
+    if (void* const memory = std::malloc(size ? size : 1u))
+        return memory;
+    throw std::bad_alloc{};
+}
+
+void operator delete(void* memory) noexcept
+{
+    std::free(memory);
+}
+
+void operator delete(void* memory, std::size_t) noexcept
+{
+    std::free(memory);
+}
 
 namespace {
 
@@ -652,7 +676,7 @@ void test_c_abi_vtable()
     CHECK(api->size == sizeof(vise_spawn_intercept_api_v1));
     CHECK(api->version == VISE_SPAWN_INTERCEPT_API_VERSION);
     CHECK(api->available == 1u);
-    CHECK(api->is_enabled(api->ctx) == 1);
+    CHECK(api->is_enabled(api->ctx) == 0);
 
     const uint64_t from_m[1] = {0xDEAD0001ULL};
     const uint64_t to_m[1] = {0xBEEF0002ULL};
@@ -668,6 +692,7 @@ void test_c_abi_vtable()
 
     vise_handle_t handle{};
     CHECK(api->register_rule(api->ctx, 77u, &rule, &handle) == VISE_OK);
+    CHECK(api->is_enabled(api->ctx) == 1);
 
     vise_spawn_request_v1 req{};
     req.size = sizeof(req);
@@ -697,6 +722,85 @@ void test_c_abi_vtable()
     CHECK(st.vehicle_replaced == 1u);
 }
 
+void test_lazy_game_hook_activation()
+{
+    using namespace vise::core;
+    SpawnInterceptor ic;
+    struct InstallState {
+        SpawnInterceptor& interceptor;
+        uint32_t calls = 0u;
+    } state{ic};
+    ic.set_game_hook_installer([](void* user) noexcept {
+        auto& install = *static_cast<InstallState*>(user);
+        ++install.calls;
+        install.interceptor.set_game_hooks_active(true, true);
+    }, &state);
+
+    uint32_t events = 0u;
+    ic.set_event_sink([](void* user, std::string_view, std::string_view) noexcept {
+        ++*static_cast<uint32_t*>(user);
+    }, [](void*) noexcept { return true; }, &events);
+
+    const auto* api = ic.api();
+    vise_handle_t handle{};
+    CHECK(!ic.enabled() && !ic.should_intercept_game_spawn());
+    CHECK(ic.stats().game_ped_hook_active == 0u && ic.stats().game_vehicle_hook_active == 0u);
+    CHECK(api->register_filter(api->ctx, 1u, VISE_SPAWN_KIND_PED, 0, nullptr, nullptr,
+                               &handle) == VISE_ERR_INVALID_ARG);
+    CHECK(state.calls == 0u && !ic.enabled());
+
+    SpawnRequest request{};
+    request.kind = SpawnKind::ped;
+    request.source = SpawnSource::game_hook;
+    request.model_hash = 42u;
+    CHECK(ic.evaluate(request).bypassed);
+
+    CHECK(api->register_filter(api->ctx, 1u, VISE_SPAWN_KIND_PED, 0, &filter_block_model,
+                               &request.model_hash, &handle) == VISE_OK);
+    CHECK(state.calls == 1u && ic.should_intercept_game_spawn());
+    CHECK(ic.stats().game_ped_hook_active == 1u && ic.stats().game_vehicle_hook_active == 1u);
+    CHECK(ic.evaluate(request).action == SpawnAction::block);
+    CHECK(events == 1u);
+    CHECK(api->unregister(api->ctx, handle) == VISE_OK);
+    CHECK(!ic.should_intercept_game_spawn());
+
+    std::size_t allocations = 0u;
+    allocation_counter = &allocations;
+    const auto ped = ic.evaluate(request);
+    request.kind = SpawnKind::vehicle;
+    const auto vehicle = ic.evaluate(request);
+    allocation_counter = nullptr;
+    CHECK(allocations == 0u);
+    CHECK(ped.bypassed && ped.action == SpawnAction::allow && ped.model_hash == 42u);
+    CHECK(vehicle.bypassed && vehicle.action == SpawnAction::allow && vehicle.model_hash == 42u);
+    CHECK(events == 1u && ic.stats().ped_seen == 1u && ic.stats().vehicle_seen == 0u);
+
+    // Registering again reuses the already-installed hooks.
+    vise_spawn_rule_v1 rule{};
+    rule.size = sizeof(rule);
+    rule.kind_mask = VISE_SPAWN_KIND_VEHICLE;
+    rule.action = VISE_SPAWN_ACTION_BLOCK;
+    rule.chance = 1.0f;
+    CHECK(api->register_rule(api->ctx, 2u, &rule, &handle) == VISE_OK);
+    CHECK(state.calls == 1u && ic.evaluate(request).action == SpawnAction::block);
+    CHECK(api->clear_owner(api->ctx, 2u) == 1u && !ic.should_intercept_game_spawn());
+
+    SpawnInterceptor rules_only;
+    InstallState rule_state{rules_only};
+    rules_only.set_game_hook_installer([](void* user) noexcept {
+        ++static_cast<InstallState*>(user)->calls;
+    }, &rule_state);
+    rules_only.set_enabled(true);
+    CHECK(rule_state.calls == 0u && !rules_only.should_intercept_game_spawn());
+    rules_only.set_enabled(false);
+    CHECK(rules_only.register_rule(3u, rule, handle) == VISE_OK);
+    CHECK(rule_state.calls == 0u && !rules_only.should_intercept_game_spawn());
+    rules_only.set_enabled(true);
+    CHECK(rule_state.calls == 1u && rules_only.should_intercept_game_spawn());
+    rules_only.clear_all();
+    CHECK(!rules_only.should_intercept_game_spawn());
+}
+
 } // namespace
 
 int main()
@@ -710,11 +814,12 @@ int main()
     test_event_bus_emission();
     test_native_spawn_integration();
     test_c_abi_vtable();
+    test_lazy_game_hook_activation();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "spawn_intercept_tests: %d failure(s)\n", g_failures);
         return EXIT_FAILURE;
     }
-    std::printf("spawn_intercept_tests: all 9 suites passed\n");
+    std::printf("spawn_intercept_tests: all 10 suites passed\n");
     return EXIT_SUCCESS;
 }

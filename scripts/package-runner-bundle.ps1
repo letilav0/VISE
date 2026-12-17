@@ -373,6 +373,23 @@ if ($includeMenuBool) {
             Bytes      = $null
             IsPeX64    = $false
         })
+        # Official menu packs. Install-VISE updates these names and leaves any
+        # extra plugins/locales/*.json the user created alone.
+        $localeDir = Join-Path $RepoRoot 'plugins/vise-menu/locales'
+        $localePacks = @(Get-ChildItem -LiteralPath $localeDir -Filter '*.json' -File | Sort-Object -Property Name)
+        foreach ($requiredLocale in @('de.json', 'es.json', 'fr.json', 'pt-BR.json', 'ru.json', 'tr.json', 'zh-TW.json')) {
+            if (@($localePacks | ForEach-Object { $_.Name }) -notcontains $requiredLocale) {
+                throw "Required menu locale pack missing: '$(Join-Path $localeDir $requiredLocale)'."
+            }
+        }
+        foreach ($localePack in $localePacks) {
+            $items.Add([PSCustomObject]@{
+                RelPath    = "plugins/locales/$($localePack.Name)"
+                SourcePath = $localePack.FullName
+                Bytes      = $null
+                IsPeX64    = $false
+            })
+        }
     } else {
         Write-Warning "vise-menu.asi not found at '$menuPluginPath'; omitting from runner bundle."
     }

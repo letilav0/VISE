@@ -181,5 +181,13 @@
   "Perf HUD ON": "Leistungs-HUD AN",
   "Perf HUD OFF": "Leistungs-HUD AUS",
   "Locale files reloaded": "Sprachdateien neu geladen",
-  "Settings reset to defaults": "Einstellungen zurückgesetzt"
+  "Settings reset to defaults": "Einstellungen zurückgesetzt",
+  "Active Story Nodes": "Aktive Story-Knoten",
+  "Skip / Pass Active Node": "Aktiven Knoten überspringen / bestehen",
+  "Refresh Active Story Nodes": "Aktive Story-Knoten aktualisieren",
+  "Search All Flow Nodes": "Alle Flow-Knoten durchsuchen",
+  "No Active Story Nodes": "Keine aktiven Story-Knoten",
+  "Story Flow Snapshot Pending": "Story-Flow-Momentaufnahme ausstehend",
+  "Live scripts running in scripts/ out of vise-luau's configured active script limit.": "Laufende Skripte in scripts/ innerhalb des konfigurierten vise-luau-Skriptlimits.",
+  "Story node is no longer active. Refresh Active Story Nodes and try again.": "Der Story-Knoten ist nicht mehr aktiv. Aktive Story-Knoten aktualisieren und erneut versuchen."
 }

@@ -95,4 +95,92 @@ Example contexts that played on a street ped (whole hashes, **[heard] 2026-12-08
 - **Voice switch native `0x86D46EAE7127A875`** (RVA `0x04BF8350`, signature `e,i`, named `SET_AMBIENT_VOICE_NAME` by the name table): one early note records it doing nothing, later notes record it switching a spawned ped and the player and reading back correctly. Treat as unproven until reproduced.
 - Why lines on ped copies sometimes report `said=false`, and where the picked variation can be read after play (the request field stays `-1` in the caller's copy): unresolved.
 - A hand-written ambient-speech creation native (`_CREATE_NEW_SCRIPTED_PED_AMBIENT_SPEECH`, RVA `0x04C0C480`) shares the request layout by disassembly only; not called.
-- Lip-sync: no separate native was found; mouth movement presumably follows the speech (inferred).
+- Lip-sync: no separate script native was found; mouth movement is driven by per-line `crClipDictionary` viseme clips loaded during speech preparation (see section 11 for binary-verified loader RVAs and Issue #278 RE notes).
+
+---
+
+## 9. Native Bottom-Center Subtitles (`SubtitleData`)
+
+The game's bottom-center subtitle renderer is driven through a singleton `SubtitleData` object with a lock-free bounded MPMC command ring buffer. All RVAs and entry bytes below were independently verified against `1.0.2.1` (`game_scarlett_master.exe`, `ImageBase = 0x140000000`) **[code]**.
+
+| Symbol | RVA | Verified Entry Bytes (`1.0.2.1`) | Signature / Notes |
+| :--- | :--- | :--- | :--- |
+| `GetSubtitleData` | `0x022D3360` | `48 8B 05 61 0A 8B 08 C3` | `() -> SubtitleData*`. Loads `[base + 0x0AB83DC8]` (`mov rax, [rip + 0x088B0A61]; ret`). **[code]** |
+| `SubtitleData::AddSubtitle` | `0x027F76F0` | `41 56 56 57 55 53 48 83 EC 20 4D 89 C6 89 D5 48` | `(sd, duration_ms: u32, utf8_cstr: const char*) -> u32`. Clamps duration to `0x7FFFFFFF`, allocates a `0x18`-byte entry (`0x04F97130`), initializes it (`0x027F72B0`), and enqueues `op = 1`. Returns non-zero handle. `.pdata` `0x027F76F0..0x027F77FB`. **[code]** |
+| `SubtitleData::RemoveSubtitle` | `0x027F7D40` | `44 8B 02 45 85 C0 0F 84 9B 00 00 00 8B 81 C8 00` | `(sd, handle_ptr: uint32_t*) -> void`. Leaf function (`0x027F7D40..0x027F7DE7`). Reads `*handle_ptr`; if non-zero, enqueues `{handle, op = 2}` and zeroes `*handle_ptr = 0`. **[code]** |
+| `SubtitleData::AddSubtitleSpeaker` | `0x027F78E0` | `41 57 41 56 41 54 56 57 55 53 B8 30 18 00 00 E8` | `(sd, duration_ms: u32, utf8_cstr: const char*, speaker_hash: u32, speaker_color: u32) -> u32`. Sole two verified `E8` call sites: `0x05212442` and `0x02AAC707`. `.pdata` `0x027F78E0..0x027F7A6E`. **[code]** |
+
+Verified `SubtitleData` layout fields from disassembly of `0x027F76F0`, `0x027F78E0`, and `0x027F7D40` **[code]**:
+- `+0xB8` (`u32`): atomic monotonically incrementing handle counter (`lock xadd`, skips `0`).
+- `+0xC0` / `+0xC4` / `+0xC8` (`u32`): command ring capacity (power of 2), consumer head, and producer tail (`lock cmpxchg`).
+- `+0xD0` (`u32*`): per-slot sequence array.
+- `+0xD8` (`struct { u64 payload; u32 op; u32 pad; }*`): 16-byte command ring (`op = 1` add entry pointer, `op = 2` remove handle).
+- `+0xE0` (`u8`): speaker-name display flag checked by `AddSubtitleSpeaker` (`and al, [sd + 0xE0]`); when enabled and `speaker_hash != 0`, resolves the speaker string via `0x010FBF80(speaker_hash, 1)` and formats it via `0x027F7A70`.
+- `+0xE1` (`u8`): accessibility tone-tag flag passed to `0x027F7800` (filters `~tone~`-only lines when clear).
+
+### VISE Built-In Native API
+
+VISE exposes the verified `1.0.2.1` path as two built-in natives in `core/src/subtitle.cpp` (registered on `1.0.2.1` only after prologue verification):
+
+| Native | Hash | Signature | Behavior |
+| :--- | :--- | :--- | :--- |
+| `VISE::_SHOW_SUBTITLE` | `0x5649534553554231` (`VISESUB1`) | `(const char* text, int32_t duration_ms) -> uint32_t` | Validates non-null, non-empty, non-whitespace printable UTF-8; safely caps length at 512 bytes on a UTF-8 codepoint boundary; clamps `duration_ms` (`<= 0` -> `4000`, `> 30000` -> `30000`); invokes `GetSubtitleData` + `AddSubtitle` under SEH fault guard and tracks the returned handle. Returns handle `> 0` on success, `0` on failure. |
+| `VISE::_CLEAR_SUBTITLE` | `0x5649534553554230` (`VISESUB0`) | `(uint32_t handle) -> bool` | Invokes `GetSubtitleData` + `RemoveSubtitle` under SEH fault guard. If `handle == 0`, clears the last handle tracked by VISE (if any). Returns `true` if a removal was submitted. |
+
+---
+
+## 10. In-Engine 3D Custom Speech Pipeline (`xapu.dll` / `audDecoderOpusHardware`)
+
+Summary of GitHub Issue #278 research for routing arbitrary-length custom audio through a real `audSpeechAudioEntity` speech slot (preserving RAGE 3D spatialization, room occlusion, distance rolloff, volume sliders, and mixer ducking).
+
+### Binary-Verified Static Anchor Points (`1.0.2.1`) **[code]**
+
+- **`xapu.dll` PE IAT slots**: `XApuDequeueResult` at `0x06794148` (import hint RVA `0x067978E0`), `XApuEnqueueCommand` at `0x06794158` (import hint RVA `0x06797906`).
+- **`audSpeechAudioEntity::PrepareSpeech` vtable slots**: `0x0631EE08` -> `0x02A9B810`, `0x0631F1C8` -> `0x02A9B810`, `0x0631F0A8` -> `0x02A9C100`.
+- **`SpeechPrepareWaveData` vtable slots**: `0x0631EE18`, `0x0631F0B8`, `0x0631F1D8` -> `0x012D7CB0`.
+- **Sound / decoder vtable slots**:
+  - `audSpeechSound::Init`: `0x065F93F8` -> `0x043D24F0`
+  - `audSpeechSound::AudioPrepare`: `0x065F9420` -> `0x043D2860`
+  - `audSimpleSound::AudioPrepare`: `0x065F9090` -> `0x043CBA10`
+  - `audWavePlayer::InitDecoder`: `0x065F4F10` -> `0x0007FC70`
+  - `audDecoderOpusHardware::SubmitPacket`: `0x065F4750` (`vt+0x20` of vtable `0x065F4730`) -> `0x052DCA40`
+- **`E8` call sites for PCM slot setup / mixer handoff**:
+  - `0x043D2B2D` (`audSpeechSound::SetWave` -> `audPcmSlotSetup` `0x04FFFBA0`)
+  - `0x043D2B51` and `0x04FFF7FA` -> `PushAudioCmd` `0x04FFFA40`
+
+### Runtime RE Notes (Issue #278, not yet exercised live by VISE)
+
+- `xapu.dll` (`IShapeXmaContext` / Opus hardware decoder) command opcodes: `ACTIVATE = 1`, `DEACTIVATE = 2`, `PROCESS = 3`, `RESET = 5`.
+- `audSpeechAudioEntity` fields: `[sp_ent + 0x1D8]` cached `crClipDictionary*`, `[sp_ent + 0xA30]` canonical voice hash (`+0xA34` scene override), `[sp_ent + 0xA64]` `LeadIn_ms` (zeroing aligns audio sample 0 with viseme frame 0).
+- Extending custom audio past a carrier wave's duration inside `audWavePlayer::InitDecoder`:
+  - Update `[wp + 0xD8]` (`total_ch_samples`) and `[wp + 0xDC]`, zero `[wp + 0xE4]`, clear bit 26 (`IS_LOOPED`) at `[wp + 0x114]` while preserving bit 27 (`IS_STREAMED`).
+  - Update the mixer sample-count table at `base + 0x09AEB630 + 0x23A8 + pcm_id * 0x10` (`+0x00` sample count, clear bit 18 at `+0x0C`).
+- `audDecoderOpusHardware::SubmitPacket` maintains two packet slots at `dec + 0x10 + slot_i * 0x60` (`+0x08` `data_ptr`, `+0x2C` `end_sample`, `+0x30` `loop_start_sample`, `+0x34` `loop_end_sample`, `+0x38` `loop_start_offset`, `+0x3C` `i32 loop_start_block = 0` for block-0 wrap, `+0x59` `is_final_packet = 0`; `[dec + 0xE0]` = `u8` channel count).
+- Closing the cross-thread `InitDecoder` race before mixer dequeue involves intercepting `audPcmSlotSetup` (`0x043D2B2D`, duration in `r9d`) and `PushAudioCmd(pcm_id, 0xB14F6259, wave_ref)` (`0x043D2B51` / `0x04FFF7FA`); `audPcmSourcePool` is reported at base `0x09AF29F8` with stride at `0x09AF2A04`.
+
+---
+
+## 11. Synchronized Native Viseme Lip-Sync (`RSC8` v8001 `crClipDictionary`)
+
+Summary of GitHub Issue #278 research for driving live facial lip-sync via per-line `crClipDictionary` viseme clips loaded during speech preparation.
+
+### Binary-Verified Static Anchor Points (`1.0.2.1`) **[code]**
+
+- **`E8` call sites**:
+  - `0x012D7F1B` (`SpeechLoadClipRsc8` -> `SpeechGetClipDict` `0x002017B0`)
+  - `0x00200AF7` (`Speech_GetClip_inner` -> `SpeechGetClipDict` `0x002017B0`)
+  - `0x0020183D` (`SpeechGetClipDict` -> `CreateClipDictFromRsc8` `0x02A9B9A0`)
+- **Direct relocation pipeline entry points**:
+  - `Rsc8BlockMap` at `0x04EFC8C0`
+  - `Rsc8RelocPush` at `0x050F7620`
+  - `crClipDictionary::Init` at `0x0023C460`
+  - `Rsc8RelocPop` at `0x050F7570`
+- **String & trap anchors**:
+  - `"Viseme animation data"` in `.rdata` at `0x06785D67`
+  - `int3` (`0xCC`) trap instruction at `0x02A9BB96` inside `crClipDictionary` teardown
+
+### Runtime RE Notes (Issue #278, not yet exercised live by VISE)
+
+- Running the relocation pipeline (`Rsc8BlockMap` -> `Rsc8RelocPush` -> `crClipDictionary::Init` -> `Rsc8RelocPop`) constructs a live `crClipDictionary` (runtime vtable `0x0631FB60`) directly in memory, bypassing the 50-slot global clip cache at `0x07BD0E48`.
+- **Refcount teardown hazard**: pin `[dict + 0x10] = 0x1000` (refcount) on synthetic dictionaries, or speech teardown decrements the refcount to zero and hits the `int3` trap at `0x02A9BB96`.
+- A single-block (`<= 0xFFF0` bytes) synthetic `RSC8` v8001 (`0x41`) `crClipDictionary` driving the 90 sorted facial viseme channels from PCM formant/loudness envelopes enables synchronized lip-sync on any ped for arbitrary custom audio.

@@ -345,6 +345,12 @@ public:
     [[nodiscard]] StanceApplyResult apply(vise::NativeHandle veh,
                                           const VehicleHandlingTuning& raw_tuning,
                                           const StanceBackendOps& ops) noexcept {
+        const VehicleHandlingTuning tuning = sanitize_vehicle_handling_tuning(raw_tuning);
+        // Fast path: when no vehicle is bound and no stance offsets are active,
+        // avoid invoking backend probes (VirtualQuery / wheel-rig scans) completely.
+        if (!bound_ && !handling_tuning_has_stance(tuning)) {
+            return StanceApplyResult::NoChange;
+        }
         if (!ops.is_supported || !ops.observe_vehicle || !ops.read_f32 || !ops.write_f32 ||
             !ops.read_basis || !ops.write_basis || !ops.set_wheel_height || !ops.mark_wheel_rig_dirty) {
             return StanceApplyResult::Unsupported;
@@ -354,7 +360,6 @@ public:
             return StanceApplyResult::Unsupported;
         }
 
-        const VehicleHandlingTuning tuning = sanitize_vehicle_handling_tuning(raw_tuning);
         ObservedFourWheelVehicle obs{};
         if (!ops.observe_vehicle(ops.ctx, veh, obs) || obs.vehicle_addr == 0u ||
             obs.c32_addr == 0u || obs.wheel_count != 4u) {
@@ -595,6 +600,193 @@ struct BrakeAssistOutput {
     }
     return out;
 }
+
+// ---------------------------------------------------------------------------
+// Per-Tick Vehicle Handling & Stance Dirty Tracking (Portable Pure State)
+// ---------------------------------------------------------------------------
+// Computes effective handling values (merging Handling & Stance sliders with
+// the legacy Top Speed Multiplier) and tracks what was last applied to the
+// active vehicle so steady-state driving ticks incur zero redundant VEHICLE::
+// native calls, zero stance backend probes, and zero VirtualQuery overhead.
+struct EffectiveVehicleHandling {
+    bool  active              = false;
+    bool  drift_mode          = false;
+    float power_mult          = kStockPowerMult;
+    float top_speed_boost_pct = kStockTopSpeedBoost;
+    bool  has_brake_assist    = false;
+    bool  has_stance          = false;
+    VehicleHandlingTuning tuning{};
+};
+
+[[nodiscard]] inline EffectiveVehicleHandling compute_effective_vehicle_handling(
+    const VehicleHandlingTuning& raw_tuning, float top_speed_mult) noexcept {
+    EffectiveVehicleHandling out{};
+    out.tuning = sanitize_vehicle_handling_tuning(raw_tuning);
+    const bool handling_active = !handling_tuning_is_stock(out.tuning);
+    const bool legacy_top_speed = std::isfinite(top_speed_mult) && top_speed_mult > 1.01f;
+    out.active = handling_active || legacy_top_speed;
+    out.drift_mode = out.tuning.drift_mode;
+    if (legacy_top_speed) {
+        const float clamped_mult = std::clamp(top_speed_mult, 1.0f, kMaxPowerMult);
+        const float legacy_pct = std::clamp((top_speed_mult - 1.0f) * 100.0f, -99.0f, kMaxTopSpeedBoostPct);
+        out.power_mult = std::max(out.tuning.power_mult, clamped_mult);
+        out.top_speed_boost_pct = std::max(out.tuning.top_speed_boost_pct, legacy_pct);
+    } else {
+        out.power_mult = out.tuning.power_mult;
+        out.top_speed_boost_pct = out.tuning.top_speed_boost_pct;
+    }
+    out.has_brake_assist =
+        std::fabs(out.tuning.brake_strength - kStockBrakeStrength) >= 0.02f ||
+        std::fabs(out.tuning.brake_bias - kStockBrakeBias) >= 0.05f;
+    out.has_stance = handling_tuning_has_stance(out.tuning);
+    return out;
+}
+
+struct VehicleHandlingTickTracker {
+    static constexpr double kStanceResyncIntervalSec = 1.0;
+
+    vise::NativeHandle applied_veh{};
+    bool  base_applied          = false;
+    bool  applied_drift_mode    = false;
+    float applied_power_mult    = kStockPowerMult;
+    float applied_top_speed_pct = kStockTopSpeedBoost;
+
+    vise::NativeHandle stance_veh{};
+    bool  stance_synced            = false;
+    bool  stance_unsupported       = false;
+    int   applied_front_height_mm  = 0;
+    int   applied_rear_height_mm   = 0;
+    float applied_front_camber_deg = 0.0f;
+    float applied_rear_camber_deg  = 0.0f;
+    int   applied_front_track_mm   = 0;
+    int   applied_rear_track_mm    = 0;
+    double stance_resync_accum_sec = 0.0;
+
+    void reset() noexcept {
+        *this = {};
+    }
+
+    void clear_vehicle(vise::NativeHandle veh) noexcept {
+        if (applied_veh.lo == veh.lo && applied_veh.hi == veh.hi) {
+            applied_veh = {};
+            base_applied = false;
+        }
+        if (stance_veh.lo == veh.lo && stance_veh.hi == veh.hi) {
+            stance_veh = {};
+            stance_synced = false;
+            stance_unsupported = false;
+            stance_resync_accum_sec = 0.0;
+        }
+    }
+
+    void invalidate_on_vehicle_exit() noexcept {
+        base_applied = false;
+        stance_synced = false;
+        stance_resync_accum_sec = 0.0;
+    }
+
+    void clear_stance() noexcept {
+        stance_veh = {};
+        stance_synced = false;
+        stance_unsupported = false;
+        stance_resync_accum_sec = 0.0;
+    }
+
+    [[nodiscard]] bool needs_base_apply(vise::NativeHandle veh,
+                                        const EffectiveVehicleHandling& eff,
+                                        bool force_apply = false) const noexcept {
+        if (!veh.valid() || !eff.active) {
+            return false;
+        }
+        if (force_apply || !base_applied ||
+            applied_veh.lo != veh.lo || applied_veh.hi != veh.hi) {
+            return true;
+        }
+        return applied_drift_mode != eff.drift_mode ||
+               std::fabs(applied_power_mult - eff.power_mult) > 1e-4f ||
+               std::fabs(applied_top_speed_pct - eff.top_speed_boost_pct) > 1e-3f;
+    }
+
+    void record_base_applied(vise::NativeHandle veh, const EffectiveVehicleHandling& eff) noexcept {
+        applied_veh = veh;
+        base_applied = true;
+        applied_drift_mode = eff.drift_mode;
+        applied_power_mult = eff.power_mult;
+        applied_top_speed_pct = eff.top_speed_boost_pct;
+    }
+
+    [[nodiscard]] bool stance_values_changed(vise::NativeHandle veh,
+                                             const VehicleHandlingTuning& t) const noexcept {
+        if (!stance_synced || stance_veh.lo != veh.lo || stance_veh.hi != veh.hi) {
+            return true;
+        }
+        return applied_front_height_mm != t.front_height_mm ||
+               applied_rear_height_mm != t.rear_height_mm ||
+               std::fabs(applied_front_camber_deg - t.front_camber_deg) > 1e-3f ||
+               std::fabs(applied_rear_camber_deg - t.rear_camber_deg) > 1e-3f ||
+               applied_front_track_mm != t.front_track_mm ||
+               applied_rear_track_mm != t.rear_track_mm;
+    }
+
+    [[nodiscard]] bool should_apply_stance(vise::NativeHandle veh,
+                                           const EffectiveVehicleHandling& eff,
+                                           double dt,
+                                           bool explicit_request) noexcept {
+        if (!veh.valid() || !eff.has_stance) {
+            stance_resync_accum_sec = 0.0;
+            return false;
+        }
+        const bool veh_changed = (stance_veh.lo != veh.lo || stance_veh.hi != veh.hi);
+        if (veh_changed) {
+            stance_unsupported = false;
+            stance_synced = false;
+            stance_resync_accum_sec = 0.0;
+        }
+        if (explicit_request) {
+            stance_unsupported = false;
+            stance_resync_accum_sec = 0.0;
+            return true;
+        }
+        if (stance_values_changed(veh, eff.tuning)) {
+            if (stance_unsupported && !veh_changed) {
+                return false;
+            }
+            stance_resync_accum_sec = 0.0;
+            return true;
+        }
+        if (stance_unsupported) {
+            return false;
+        }
+        stance_resync_accum_sec += std::clamp(dt, 0.0, 0.25);
+        if (stance_resync_accum_sec >= kStanceResyncIntervalSec) {
+            stance_resync_accum_sec = 0.0;
+            return true;
+        }
+        return false;
+    }
+
+    void record_stance_result(vise::NativeHandle veh,
+                              const VehicleHandlingTuning& t,
+                              StanceApplyResult res) noexcept {
+        stance_veh = veh;
+        stance_resync_accum_sec = 0.0;
+        if (res == StanceApplyResult::Unsupported) {
+            stance_unsupported = true;
+            stance_synced = false;
+            return;
+        }
+        stance_unsupported = false;
+        if (res == StanceApplyResult::Applied || res == StanceApplyResult::NoChange) {
+            stance_synced = true;
+            applied_front_height_mm = t.front_height_mm;
+            applied_rear_height_mm = t.rear_height_mm;
+            applied_front_camber_deg = t.front_camber_deg;
+            applied_rear_camber_deg = t.rear_camber_deg;
+            applied_front_track_mm = t.front_track_mm;
+            applied_rear_track_mm = t.rear_track_mm;
+        }
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Scarlett 1.0.2.1 Runtime Backend (implemented in vehicle_handling.cpp)

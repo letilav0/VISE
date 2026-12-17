@@ -355,6 +355,8 @@ bool test_rich_pin_skips_non_pinned_and_dispatches_pinned()
     CHECK(sched.evaluate(t0 + ms(1), true, true, true, true) == ScriptTickDecision::dispatch_rich);
     pin.note_probed(t0 + ms(1), kRichThreadA, true);
     (void)sched.commit_dispatch(t0 + ms(1));
+    CHECK(pin.pinned == 0u);
+    pin.note_probed(t0 + ms(17), kRichThreadA, true);
     CHECK(pin.pinned == kRichThreadA);
     CHECK(pin.seen_valid);
     CHECK(pin.qualified_valid);
@@ -381,6 +383,52 @@ bool test_rich_pin_skips_non_pinned_and_dispatches_pinned()
     return true;
 }
 
+// The hook's lock-free fast path skips another thread's visit while
+// now < hold_deadline(); that must be exactly when observe() would turn the
+// visit away (due) or change nothing (not due).
+bool test_rich_pin_hold_deadline_matches_observe()
+{
+    auto sched = make_60hz_scheduler();
+    auto& pin = sched.rich_pin;
+    const auto interval = sched.tick_interval;
+    const auto window = RichThreadPin::fallback_window(interval);
+    CHECK(pin.hold_deadline(interval) == TimePoint::min());
+
+    const TimePoint t0 = TimePoint{} + ms(5000);
+    pin.note_probed(t0 - ms(16), kRichThreadA, true);
+    CHECK(pin.pinned == 0u);
+    CHECK(pin.hold_deadline(interval) == TimePoint::min());
+    pin.note_probed(t0, kRichThreadA, true);
+    CHECK(pin.pinned == kRichThreadA);
+    CHECK(pin.hold_deadline(interval) == t0 + window);
+
+    // The pinned thread's own not-due visits move last_seen on; the deadline
+    // follows the older of the two stamps; a clean probe renews both.
+    CHECK(pin.observe(t0 + ms(5), interval, kRichThreadA, false) == RichThreadPin::Gate::proceed);
+    CHECK(pin.hold_deadline(interval) == t0 + window);
+    pin.note_probed(t0 + ms(20), kRichThreadA, true);
+    CHECK(pin.hold_deadline(interval) == t0 + ms(20) + window);
+
+    const TimePoint deadline = pin.hold_deadline(interval);
+    const RichThreadPin::Duration offsets[] = {ms(-1), us(-1), us(0), us(1)};
+    for (const auto offset : offsets) {
+        const TimePoint at = deadline + offset;
+        auto copy = pin;
+        CHECK(copy.held(at, interval) == (at < deadline));
+        const auto gate = copy.observe(at, interval, kAmbientThread, true);
+        CHECK((gate == RichThreadPin::Gate::skip) == (at < deadline));
+        auto quiet = pin;
+        CHECK(quiet.observe(at, interval, kAmbientThread, false) == RichThreadPin::Gate::proceed);
+        CHECK(quiet.pinned == pin.pinned);
+        CHECK(quiet.hold_deadline(interval) == deadline);
+    }
+
+    pin.note_probed(t0 + ms(40), kRichThreadA, false);
+    CHECK(pin.pinned == 0u);
+    CHECK(pin.hold_deadline(interval) == TimePoint::min());
+    return true;
+}
+
 bool test_rich_pin_fallback_reacquires()
 {
     auto sched = make_60hz_scheduler();
@@ -391,6 +439,7 @@ bool test_rich_pin_fallback_reacquires()
     CHECK(window >= interval * RichThreadPin::kFallbackIntervals);
 
     const TimePoint t0 = TimePoint{} + ms(2000);
+    pin.note_probed(t0 - ms(16), kRichThreadA, true);
     pin.note_probed(t0, kRichThreadA, true);
 
     const TimePoint inside = t0 + window - ms(1);
@@ -404,11 +453,22 @@ bool test_rich_pin_fallback_reacquires()
     CHECK(!pin.qualified_valid);
 
     CHECK(sched.evaluate(expired, true, true, true, true) == ScriptTickDecision::dispatch_rich);
-    pin.note_probed(expired, kRichThreadB, true);
+    pin.note_probed(expired, kRichThreadB, true, 100u);
     (void)sched.commit_dispatch(expired);
-    CHECK(pin.pinned == kRichThreadB);
-    CHECK(pin.observe(expired + ms(1), interval, kRichThreadA, true) == RichThreadPin::Gate::skip);
-    CHECK(pin.observe(expired + ms(1), interval, kRichThreadB, true) == RichThreadPin::Gate::proceed);
+    CHECK(pin.pinned == 0u);
+    // The title can visit the same startup script twice in one frame.
+    pin.note_probed(expired + ms(2), kRichThreadB, true, 100u);
+    CHECK(pin.pinned == 0u);
+
+    constexpr uintptr_t stable = 0xD400u;
+    const TimePoint next_frame = expired + ms(17);
+    pin.note_probed(next_frame, stable, true, 101u);
+    CHECK(pin.pinned == 0u);
+    const TimePoint confirmed = next_frame + ms(17);
+    pin.note_probed(confirmed, stable, true, 102u);
+    CHECK(pin.pinned == stable);
+    CHECK(pin.observe(confirmed + ms(1), interval, kRichThreadB, true) == RichThreadPin::Gate::skip);
+    CHECK(pin.observe(confirmed + ms(1), interval, stable, true) == RichThreadPin::Gate::proceed);
     return true;
 }
 
@@ -422,17 +482,21 @@ bool test_rich_pin_clears_when_no_longer_rich_or_context_fails()
 
     // Reused address, or the script lost ped/obj/veh: the due probe of that
     // one pointer clears the pin before any other thread is considered.
+    pin.note_probed(t0 - ms(16), kRichThreadA, true);
     pin.note_probed(t0, kRichThreadA, true);
     CHECK(pin.observe(t0 + ms(16), interval, kRichThreadA, true) == RichThreadPin::Gate::proceed);
     pin.note_probed(t0 + ms(16), kRichThreadA, false);
     CHECK(pin.pinned == 0u);
     CHECK(pin.observe(t0 + ms(16), interval, kRichThreadB, true) == RichThreadPin::Gate::proceed);
     pin.note_probed(t0 + ms(16), kRichThreadB, true);
+    pin.note_probed(t0 + ms(32), kRichThreadB, true);
     CHECK(pin.pinned == kRichThreadB);
 
     // script_context misses must not refresh qualification. Not-due visits keep
     // the thread "seen" but the pin still dies at the fallback window.
     const TimePoint q = t0 + ms(100);
+    CHECK(pin.observe(q - ms(16), interval, kRichThreadA, true) == RichThreadPin::Gate::proceed);
+    pin.note_probed(q - ms(16), kRichThreadA, true);
     pin.note_probed(q, kRichThreadA, true);
     CHECK(pin.pinned == kRichThreadA);
     const TimePoint almost = q + window - ms(1);
@@ -452,7 +516,8 @@ bool test_rich_pin_clears_when_no_longer_rich_or_context_fails()
 
     // A not-due visit at the deadline drops the pin on its own.
     pin.note_probed(expired + ms(5), kRichThreadA, true);
-    CHECK(pin.observe(expired + ms(5) + window, interval, kRichThreadA, false) ==
+    pin.note_probed(expired + ms(21), kRichThreadA, true);
+    CHECK(pin.observe(expired + ms(21) + window, interval, kRichThreadA, false) ==
           RichThreadPin::Gate::proceed);
     CHECK(pin.pinned == 0u);
     return true;
@@ -463,6 +528,7 @@ bool test_rich_pin_reset_clears()
     auto sched = make_60hz_scheduler();
     const auto interval = sched.tick_interval;
     const TimePoint t0 = TimePoint{} + ms(4000);
+    sched.rich_pin.note_probed(t0 - ms(16), kRichThreadA, true);
     sched.rich_pin.note_probed(t0, kRichThreadA, true);
     CHECK(sched.rich_pin.pinned == kRichThreadA);
 
@@ -475,6 +541,7 @@ bool test_rich_pin_reset_clears()
 
     sched.rich_pin.note_probed(t0 + ms(2), kRichThreadB, true);
     sched.rich_pin.reset();
+    sched.rich_pin.note_probed(t0 + ms(18), kRichThreadB, true);
     CHECK(sched.rich_pin.pinned == 0u);
     CHECK(!sched.rich_pin.qualified_valid);
     return true;
@@ -502,6 +569,7 @@ bool test_rich_pin_fallback_window_bounds()
     // Live pin behavior with non-positive tick_interval still respects the 50ms floor window.
     RichThreadPin pin{};
     const TimePoint t0 = TimePoint{} + ms(5000);
+    pin.note_probed(t0 - ms(16), kRichThreadA, true);
     pin.note_probed(t0, kRichThreadA, true);
     CHECK(pin.held(t0 + ms(49), ms(-20)));
     CHECK(pin.observe(t0 + ms(49), ms(-20), kAmbientThread, true) == RichThreadPin::Gate::skip);
@@ -523,6 +591,7 @@ bool test_rich_pin_edge_cases()
     CHECK(!pin.seen_valid);
     CHECK(!pin.qualified_valid);
 
+    pin.note_probed(t0 - ms(16), kRichThreadA, true);
     pin.note_probed(t0, kRichThreadA, true);
     pin.note_probed(t0 + ms(1), 0u, true);
     CHECK(pin.pinned == kRichThreadA);
@@ -542,14 +611,23 @@ bool test_rich_pin_edge_cases()
     CHECK(pin.held(t0 + ms(10), interval));
     CHECK(pin.observe(t0 + ms(10), interval, kAmbientThread, true) == RichThreadPin::Gate::skip);
 
-    // Direct handoff to another rich thread updates all stamps atomically.
+    // A failed probe or context check breaks that thread's streak of clean visits.
+    // Once confirmed, a handoff updates both pin timestamps.
     pin.note_probed(t0 + ms(30), kRichThreadB, true);
+    pin.note_probed(t0 + ms(46), kRichThreadB, false);
+    pin.note_probed(t0 + ms(62), kRichThreadB, true);
+    CHECK(pin.pinned == kRichThreadA);
+    pin.note_context_blocked(t0 + ms(78), interval, kRichThreadB);
+    pin.note_probed(t0 + ms(94), kRichThreadB, true);
+    CHECK(pin.pinned == kRichThreadA);
+    pin.note_probed(t0 + ms(110), kRichThreadB, true);
     CHECK(pin.pinned == kRichThreadB);
-    CHECK(pin.last_seen == t0 + ms(30));
-    CHECK(pin.last_qualified == t0 + ms(30));
+    CHECK(pin.last_seen == t0 + ms(110));
+    CHECK(pin.last_qualified == t0 + ms(110));
 
     // Near-max TimePoint must not overflow in aged() / held() / observe().
     const TimePoint near_max = TimePoint::max() - ms(10);
+    pin.note_probed(near_max - ms(16), kRichThreadA, true);
     pin.note_probed(near_max, kRichThreadA, true);
     CHECK(pin.held(TimePoint::max(), interval));
     CHECK(pin.observe(TimePoint::max(), interval, kAmbientThread, true) ==
@@ -619,6 +697,7 @@ bool test_scheduler_veh_only_and_partial_task_matrix()
     // and clears its pin on the due probe.
     const TimePoint t5 = t4 + ms(40);
     CHECK(sched.evaluate(t5, true, true, true, true) == ScriptTickDecision::dispatch_rich);
+    sched.rich_pin.note_probed(t5 - ms(16), kRichThreadA, true);
     sched.rich_pin.note_probed(t5, kRichThreadA, true);
     (void)sched.commit_dispatch(t5);
     CHECK(sched.rich_pin.pinned == kRichThreadA);
@@ -891,7 +970,7 @@ void VISE_CALL perf_test_tick_b(void* user, double) noexcept
     ++st->calls;
     volatile uint32_t acc = 0;
     for (uint32_t i = 0; i < 4000u; ++i)
-        acc += i;
+        acc = acc + i;
     (void)acc;
 }
 
@@ -1058,7 +1137,8 @@ bool hook_visit(ScriptTickScheduler& sched, TimePoint now, uintptr_t thread, boo
     if (sched.every_frame && frame.has_value() && sched.ticked_in_frame(*frame))
         return false;
     const auto decision = sched.evaluate(now, true, rich, rich, rich, frame_visit);
-    sched.rich_pin.note_probed(now, thread, decision == ScriptTickDecision::dispatch_rich && rich);
+    sched.rich_pin.note_probed(now, thread, decision == ScriptTickDecision::dispatch_rich && rich,
+                              frame);
     if (!is_dispatch_decision(decision))
         return false;
     (void)sched.commit_dispatch(now);
@@ -1185,6 +1265,7 @@ int main()
         {"rich_pin_skips_non_pinned_and_dispatches_pinned",
          test_rich_pin_skips_non_pinned_and_dispatches_pinned},
         {"rich_pin_fallback_reacquires", test_rich_pin_fallback_reacquires},
+        {"rich_pin_hold_deadline_matches_observe", test_rich_pin_hold_deadline_matches_observe},
         {"rich_pin_clears_when_no_longer_rich_or_context_fails",
          test_rich_pin_clears_when_no_longer_rich_or_context_fails},
         {"rich_pin_reset_clears", test_rich_pin_reset_clears},

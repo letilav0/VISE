@@ -13,7 +13,7 @@
 
 <br/>
 
-[English](README.md) | **Türkçe**
+[English](README.md) | [Русский](README.ru.md) | **Türkçe**
 
 <br/>
 
@@ -33,7 +33,7 @@
 
 **VISE** (*VI Script Extender*), çevrimdışı tek oyunculu GTA VI (`1.0.2.1`) için açık kaynaklı bir mod yükleyici, betik çatısı (**anında yeniden yüklenebilen Luau** + **C++ `.asi`/`.so`** + **ViceHook ve ScriptHook-VI mod uyumluluğu**) ve yerleşik trainer menüsüdür (`vise-menu.asi`).
 
-**VODKA**, **LarpCity**, **CNF-Larp**, **DILIH**, **Jaxe**, **Sousa**, **LARPSLOP**, **ReVIctory**, **Vesper**, **VIctory** ve **Linux (`xmem`)** üzerinde kutudan çıktığı gibi çalışır; **VODKA Launcher** ve **AmericasLauncher** sürümleri de dahildir. Oyunun exe dosyasına yama yapmaz, ek bağımlılık gerektirmez; sürükleyip bırakmanız yeterlidir. Mod sürümleri, sorun giderme ve betik tartışmaları için resmî [**VISE Fluxer Topluluğu**](https://fluxer.gg/qVj9nZUv)'na katılın.
+**VODKA**, **LarpCity**, **CNF-Larp**, **DILIH**, **Jaxe**, **Sousa**, **LARPSLOP**, **ReVIctory**, **Vesper**, **VIctory** ve **Linux (`PengVIn` / `xmem`)** üzerinde kutudan çıktığı gibi çalışır; **VODKA Launcher** ve **AmericasLauncher** sürümleri de dahildir. Oyunun exe dosyasına yama yapmaz, ek bağımlılık gerektirmez; sürükleyip bırakmanız yeterlidir. Mod sürümleri, sorun giderme ve betik tartışmaları için resmî [**VISE Fluxer Topluluğu**](https://fluxer.gg/qVj9nZUv)'na katılın.
 
 ---
 
@@ -138,12 +138,12 @@ VISE'ın kendi genel SDK'sı ile yazılmış yerleşik trainer (`plugins/vise-me
 
 ## Teknik Genel Bakış
 
-**VISE**, MIT lisanslıdır ve oyunun çalıştırılabilir dosyasına yama **yapmaz**; hiçbir uyumluluk katmanı veya oyun dosyası da paketlemez. Yukarıdaki her şey, sürümlendirilmiş bir C11/C++20 ABI'sine (`1.1`) ve korumalı alanlı Luau (`0.748`) betik motoruna sahip minimal bir çekirdek çalışma zamanı (`vise_core.dll` / `libvise_core.so`) üzerine kuruludur:
+**VISE**, MIT lisanslıdır ve oyunun çalıştırılabilir dosyasına yama **yapmaz**; oyun dosyası da paketlemez. Çekirdek (`vise_core.dll` / `libvise_core.so`), eklemeli **C ABI 1.7**, korumalı alanlı Luau (`0.748`) ve temiz oda **ViceHook `0.10.1` (77 dışa aktarım, `getHookVersion` `0x000A01`) ile ScriptHook-VI** köprüsünü içerir:
 
 - **Platformlar Arası Hata Yalıtımlı Yerel Windows + Linux Çekirdeği (`vise_core.dll` / `libvise_core.so`)** — Windows x64'te `vise_core.dll`'yi başlatan hazır `xinput1_4.dll` vekili (Wine/Proton altında DX12 menü bindirmesi desteği dahil), ayrıca yerel Linux x86_64 `LD_PRELOAD` çekirdeği (`adapters/linux_preload/`, `libvise_core.so`) ve Linux runner'ları (`xmem` / Linux Vesper) için yerel `libvise-luau.so`. Windows SEH (yığın taşması koruma kurtarmalı) ve Linux POSIX (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`) hata korumaları, çöken eklentileri modül+RVA çökme telemetrisiyle yalıtır ve oyunu düşürmez; temel kanca ilkelleri (`NearHook`, `CallHook`, `JumpHook`) ve yerel `vise_gameui_api_v1` GameUI köprüsü de buna eşlik eder.
-- **Sürümlendirilmiş C ABI (`1.1`) ve C++20 SDK (`sdk/`)** — Boyut etiketli yapılar (`vise_host_api_v1`, `vise_plugin_info_v1`, 32 yuvalı `vise_native_ctx_v1`, `is_menu_open()` içeren `vise_menu_ext_v1` ABI 1.1 ve `vise_gameui_api_v1`), Windows ve Linux trambolinlerinde 128 baytlık AVX2 güvenli native dönüş tamponları, kayıpsız 16 baytlık varlık tutamaçları ve 2 yuvalı `Vec3`'ler, derleme zamanı 6.829 native sabiti (`<vise_natives.hpp>`), yüksek seviyeli `<vise_game.hpp>` sarmalayıcıları ve 3 eksiksiz C++20 örnek mod ([`examples/cpp-native-mod/`](examples/cpp-native-mod/), [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/) ve [`examples/cpp-v032-messenger/`](examples/cpp-v032-messenger/)).
+- **Sürümlendirilmiş C ABI (`1.7`) ve C++20 SDK (`sdk/`)** — Boyut etiketli yapılar (`vise_host_api_v1`, `vise_plugin_info_v1`, 32 yuvalı `vise_native_ctx_v1`, `is_menu_open()` içeren `vise_menu_ext_v1` ABI 1.1 ve `vise_gameui_api_v1`), Windows ve Linux trambolinlerinde 128 baytlık AVX2 güvenli native dönüş tamponları, kayıpsız 16 baytlık varlık tutamaçları ve 2 yuvalı `Vec3`'ler, derleme zamanı 6.829 native sabiti (`<vise_natives.hpp>`), yüksek seviyeli `<vise_game.hpp>` sarmalayıcıları ve 3 eksiksiz C++20 örnek mod ([`examples/cpp-native-mod/`](examples/cpp-native-mod/), [`examples/cpp-telemetry-hud/`](examples/cpp-telemetry-hud/) ve [`examples/cpp-v032-messenger/`](examples/cpp-v032-messenger/)).
 - **%100 (6.829 / 6.829) İkili Düzeyde Denetlenmiş `1.0.2.1` Native Veritabanı ve Portalı** — 58 ad alanında tam [`ragetools/vi-natives`](https://github.com/ragetools/vi-natives) eşitlemesi ([`profiles/natives.1.0.2.1.json`](profiles/natives.1.0.2.1.json)), [`docs/re-deep/`](docs/re-deep/) içinde 13 derin tersine mühendislik alt sistem başvurusu, 1.051 ABI farkı ([`docs/ragetools-diff-report.md`](docs/ragetools-diff-report.md)), 3 turda ikili düzeyde kanıtlanmış **648** adsız native keşfi ([1. Tur](docs/re-deep/discovered-unnamed-natives.md), [2. Tur](docs/re-deep/discovered-unnamed-natives-pass2.md), [3. Tur](docs/re-deep/discovered-unnamed-natives-pass3.md)), ECS bileşen haritası ([`docs/architecture/gta6-scarlett-ecs-reference.md`](docs/architecture/gta6-scarlett-ecs-reference.md)) ve canlı [Geliştirici Portalı](https://letilav0.github.io/VISE/).
-- **Korumalı Alanlı, Anında Yeniden Yüklenen Luau Çalışma Zamanı (`plugins/luau/`, `scripts/`, `sdk/vscode/`)** — `vise-luau.asi` (Windows'ta yalnızca `KERNEL32.dll` kullanan statik çalışma zamanı) ve `libvise-luau.so` (Linux); korumalı alanlı `require()` (`scripts/lib/`), `vise.gameui`, `vise.menu`, `vise.events`, `vise.storage`, `vise.input`, `vise.audio` (`.wav` + `.opus`), `vise.ui.*` (özel `.ttf`/`.otf` yazı tipleri ve görseller), `vise.on_unload`, `vise.native.*` (`VISE::_CREATE_VEHICLE`, `VISE::_CREATE_PED`, `VISE::_LOAD_OUTFIT_COLLECTION`, `VISE::_SHOW_OBJECTIVE`, `VISE::_SET_TIMECYCLE_VAR`, `VISE::_ADD_TEXT_MESSAGE` dahil), `WAIT(ms)`, 256 KiB varsayılan kaynak sınırı, bir [**Luau Betik Yazma Yemek Kitabı**](docs/luau-cookbook.md), bir statik profilleyici ([`scripts/vise-luau-prof.py`](scripts/vise-luau-prof.py)) ve bir VS Code Modcu Kiti ([`sdk/vscode/`](sdk/vscode/) + 6.829 native'in tamamını içeren [`sdk/luau/vise.d.luau`](sdk/luau/vise.d.luau)) ile birlikte gelir.
+- **Korumalı Alanlı, Anında Yeniden Yüklenen Luau Çalışma Zamanı (`plugins/luau/`, `scripts/`, `sdk/vscode/`)** — `vise-luau.asi` (Windows'ta yalnızca `KERNEL32.dll` kullanan statik çalışma zamanı) ve `libvise-luau.so` (Linux); korumalı alanlı `require()` (`scripts/lib/`), `vise.gameui`, `vise.menu`, `vise.events`, `vise.storage`, `vise.input`, `vise.audio` (`.wav` + `.opus`), `vise.ui.*` (özel `.ttf`/`.otf` yazı tipleri ve görseller), `vise.on_unload`, `vise.native.*` (`VISE::_CREATE_VEHICLE`, `VISE::_CREATE_PED`, `VISE::_LOAD_OUTFIT_COLLECTION`, `VISE::_SHOW_OBJECTIVE`, `VISE::_SHOW_SUBTITLE`, `VISE::_WARDROBE_ADD_ITEM`, `VISE::_FLOW_PASS_NODE`, `VISE::_SET_TIMECYCLE_VAR`, `VISE::_ADD_TEXT_MESSAGE` dahil) ve `vise.gameui.phone.screen_state` / `overlay_set` (`text_set` / `text_clear` C ABI), `WAIT(ms)`, 256 KiB varsayılan kaynak sınırı, bir [**Luau Betik Yazma Yemek Kitabı**](docs/luau-cookbook.md), bir statik profilleyici ([`scripts/vise-luau-prof.py`](scripts/vise-luau-prof.py)) ve bir VS Code Modcu Kiti ([`sdk/vscode/`](sdk/vscode/) + 6.829 native'in tamamını içeren [`sdk/luau/vise.d.luau`](sdk/luau/vise.d.luau)) ile birlikte gelir.
 - **CLI Yöneticisi, Başlatıcı Sözleşmesi ve Mod İskeleti Oluşturucu (`scripts/vise-manage.py`, `vise-bundle.json`)** — `install` (`--force-config` ile otomatik `vise.ini` yedeği), `doctor` (`[vise]` + `[luau]` doğrulaması), `mods`, `toggle`, `mnk`, `diff`, `plugins`, `scripts`, `new-mod` (`--with-vscode`), `test` (bir modun testlerini sahte bir oyuna karşı çevrimdışı çalıştırır, [docs/mod-testing.md](docs/mod-testing.md)), çevrimdışı `lookup` (yakın eşleşme önerileriyle) ve başlatıcılar için `--json` çıktılı sıkı Luau `validate` komutlarına sahip, sıfır bağımlılıklı Python 3 CLI'ı ([`docs/launcher-integration.md`](docs/launcher-integration.md)).
 
 ---
@@ -152,7 +152,7 @@ VISE'ın kendi genel SDK'sı ile yazılmış yerleşik trainer (`plugins/vise-me
 
 | Bileşen | Durum | Doğrulama |
 | :--- | :--- | :--- |
-| Genel C11 ABI (`1.1`) ve C++20 SDK (`sdk/`) | **Canlı ve Doğrulanmış** | C11 x64 `_Static_assert` düzen korumaları, `<vise_natives.hpp>` (6.829 sabit), `<vise_game.hpp>` (`Protagonist`, `Player`, `Ped`, `Entity`, `Vehicle`, `Fire`, `Audio`, `Object`, `Graphics`, `Camera`, `Map`, `Streaming`, `Weapon`, `Inventory`, `Water`, `Clock`, `World`, `Task`, `Pathfind`, `Zones`, `Freecam`), `vise_menu_ext_v1` örneği (`sdk/examples/custom_menu_plugin.cpp`), VS Code Modcu Kiti (`sdk/vscode/` + 6.829 native'li `sdk/luau/vise.d.luau`) |
+| Genel C11 ABI (`1.7`) ve C++20 SDK (`sdk/`) | **Canlı ve Doğrulanmış** | C11 x64 `_Static_assert` düzen korumaları, `<vise_natives.hpp>` (6.829 sabit), `<vise_game.hpp>` (`Protagonist`, `Player`, `Ped`, `Entity`, `Vehicle`, `Fire`, `Audio`, `Object`, `Graphics`, `Camera`, `Map`, `Streaming`, `Weapon`, `Inventory`, `Water`, `Clock`, `World`, `Task`, `Pathfind`, `Zones`, `Freecam`), `vise_menu_ext_v1` örneği (`sdk/examples/custom_menu_plugin.cpp`), VS Code Modcu Kiti (`sdk/vscode/` + 6.829 native'li `sdk/luau/vise.d.luau`) |
 | Saf Windows Çekirdeği (`core/` + `adapters/xinput1_4/`) | **Canlı ve Doğrulanmış** | Betik iş parçacığı satır içi sapması (`0x03DE2550`), 128B AVX2 dönüş tamponu, `.pdata` native doğrulaması, eşlenmiş PE tarayıcısı, `vise.ini`, Win32 fiber'ları, modül+RVA+AV çökme telemetrili Windows SEH eklenti hata yalıtımı, 7 sıra numaralı `xinput1_4.dll` vekili |
 | Yerel Linux Çekirdeği ve Luau (`adapters/linux_preload/`, `plugins/luau/`) | **CI ile Doğrulanmış (`ubuntu-latest`)** | `libvise_core.so` ve `libvise-luau.so` ELF64 `-Werror` derlemeleri ve dışa aktarılan sembol kontrolleri, `/proc/self/maps` PE64 tarayıcısı, `ms_abi` + 128B AVX2 köprüsü, W^X `mmap` sapması, sıfır X11 `evdev` girdi arka ucu, `dladdr` telemetrili Linux POSIX (`SIGSEGV`/`SIGBUS`/`SIGILL`/`SIGFPE`) hata yalıtımı, `vise.adapter.linux_portability` |
 | `1.0.2.1` Native Denetimi, 13 Derin Tersine Mühendislik Belgesi ve ECS Haritası (`profiles/`, `docs/`) | **%100,0 Denetlendi** | 58 ad alanında **6.829 / 6.829** native denetimi + **13** derin tersine mühendislik alt sistem başvurusu + **1.051** ABI farkı (`ragetools-diff-report.md`, `ragetools-pr-patches.json`) + 3 turda **648** ikili düzeyde kanıtlanmış adsız native keşfi (`349` 1. Tur + `110` 2. Tur + `189` 3. Tur) + **494** sabit alanlı (159 kimlik) ve **357** çok biçimli (68 genel kimlik) ECS erişimcisi |
@@ -181,15 +181,16 @@ flowchart LR
         OfflineHost["Offline Hosts (smoke / demo / sdk-host / dx12-fixture)"] --> OfflineCore["vise::offline_core"]
     end
 
-    CoreDLL -- "C ABI 1.1" --> ViseMenu["vise-menu.asi (D3D11 Click-Through Overlay + XInput)"]
-    CoreDLL -- "C ABI 1.1" --> NativeMods["plugins/*.asi (C11 / C++20)"]
-    CoreSO -- "C ABI 1.1" --> LinuxMods["plugins/*.so (C11 / C++20)"]
-    CoreDLL -- "C ABI 1.1" --> LuauASI["vise-luau.asi (KERNEL32-only)"]
-    CoreSO -- "C ABI 1.1" --> LuauSO["libvise-luau.so"]
-    OfflineCore -- "C ABI 1.1" --> NativeMods
-    OfflineCore -- "C ABI 1.1" --> LuauASI
-    OfflineCore -- "C ABI 1.1" --> LuauSO
-    LuauASI --> Scripts["scripts/*.luau (Hot-Reload + events + storage + input + native + ui)"]
+    CoreDLL -- "C ABI 1.7" --> Compat["ViceHook.dll (0.10.1 / 77 exports) + ScriptHook-VI"]
+    CoreDLL -- "C ABI 1.7" --> ViseMenu["vise-menu.asi (DX12 Overlay + XInput)"]
+    CoreDLL -- "C ABI 1.7" --> NativeMods["plugins/*.asi (C11 / C++20)"]
+    CoreSO -- "C ABI 1.7" --> LinuxMods["plugins/*.so (C11 / C++20)"]
+    CoreDLL -- "C ABI 1.7" --> LuauASI["vise-luau.asi (KERNEL32-only)"]
+    CoreSO -- "C ABI 1.7" --> LuauSO["libvise-luau.so"]
+    OfflineCore -- "C ABI 1.7" --> NativeMods
+    OfflineCore -- "C ABI 1.7" --> LuauASI
+    OfflineCore -- "C ABI 1.7" --> LuauSO
+    LuauASI --> Scripts["scripts/*.luau (Hot-Reload + GameUI + altyazı + gardırop + story flow)"]
     LuauSO --> Scripts
 ```
 

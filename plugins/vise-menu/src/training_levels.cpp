@@ -39,13 +39,23 @@ constexpr std::array<const char*, kSkillCount> kLockLabels = {{
 }};
 
 #ifdef _WIN32
+ArenaQueryCache& live_arena_query_cache() noexcept {
+    static ArenaQueryCache cache;
+    return cache;
+}
+
 bool win32_read_bytes(void* /*ctx*/, std::uintptr_t addr, void* out, std::size_t n) noexcept {
     if (addr < 0x10000u || out == nullptr || n == 0u) {
         return false;
     }
     SIZE_T got = 0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(addr), out, n, &got) != 0 &&
-           got == n;
+    const bool ok = ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(addr), out, n, &got) != 0 &&
+                    got == n;
+    if (!ok) {
+        // A failed read inside the arena means the cached region cover is stale.
+        live_arena_query_cache().note_read_fault(addr, n);
+    }
+    return ok;
 }
 
 bool win32_replace_bytes(void* /*ctx*/, std::uintptr_t addr, const void* before, const void* after, std::size_t n) noexcept {
@@ -55,8 +65,11 @@ bool win32_replace_bytes(void* /*ctx*/, std::uintptr_t addr, const void* before,
     unsigned char current[sizeof(SkillValue)]{};
     SIZE_T got = 0;
     auto* dest = reinterpret_cast<void*>(addr);
-    return ReadProcessMemory(GetCurrentProcess(), dest, current, n, &got) != 0 && got == n &&
-           std::memcmp(before, current, n) == 0 &&
+    if (ReadProcessMemory(GetCurrentProcess(), dest, current, n, &got) == 0 || got != n) {
+        live_arena_query_cache().note_read_fault(addr, n);
+        return false;
+    }
+    return std::memcmp(before, current, n) == 0 &&
            WriteProcessMemory(GetCurrentProcess(), dest, after, n, &got) != 0 && got == n;
 }
 
@@ -64,31 +77,40 @@ ArenaBounds win32_query_arena(void* /*ctx*/) noexcept {
     const std::uintptr_t image = scarlett::game_image_base();
     std::uintptr_t base = 0u;
     std::size_t size = 0u;
-    if (image == 0u ||
-        !win32_read_bytes(nullptr, image + kArenaBaseRva, &base, sizeof(base)) ||
-        !win32_read_bytes(nullptr, image + kArenaSizeRva, &size, sizeof(size))) {
+    ArenaBounds candidate{};
+    if (image != 0u &&
+        win32_read_bytes(nullptr, image + kArenaBaseRva, &base, sizeof(base)) &&
+        win32_read_bytes(nullptr, image + kArenaSizeRva, &size, sizeof(size))) {
+        candidate = ArenaBounds{base, size, image + kMapTypeRva};
+    }
+    // Region boundaries are cached for kRecheckMs. Each call probes at most
+    // kQueryBudgetBytes of new address space, so a 30 ms / 500 ms poll does
+    // not VirtualQuery the whole arena again.
+    try {
+        return live_arena_query_cache().poll(
+            candidate, GetTickCount64(), [](std::uintptr_t cursor) noexcept {
+                ArenaRegionProbe probe{};
+                MEMORY_BASIC_INFORMATION region{};
+                if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) == 0 ||
+                    region.State != MEM_COMMIT ||
+                    (region.Type != MEM_PRIVATE && region.Type != MEM_MAPPED) ||
+                    (region.Protect != PAGE_READWRITE && region.Protect != PAGE_WRITECOPY)) {
+                    return probe;
+                }
+                const auto begin = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
+                const auto next = begin + static_cast<std::uintptr_t>(region.RegionSize);
+                if (next <= cursor || begin > cursor) {
+                    return probe;
+                }
+                probe.acceptable = true;
+                probe.begin = begin;
+                probe.end = next;
+                return probe;
+            });
+    } catch (...) {
+        live_arena_query_cache().invalidate();
         return {};
     }
-    const ArenaBounds bounds{base, size, image + kMapTypeRva};
-    if (!bounds.valid()) {
-        return {};
-    }
-    const std::uintptr_t end = base + size;
-    for (std::uintptr_t cursor = base; cursor < end;) {
-        MEMORY_BASIC_INFORMATION region{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) == 0 ||
-            region.State != MEM_COMMIT ||
-            (region.Type != MEM_PRIVATE && region.Type != MEM_MAPPED) ||
-            (region.Protect != PAGE_READWRITE && region.Protect != PAGE_WRITECOPY)) {
-            return {};
-        }
-        const std::uintptr_t next = reinterpret_cast<std::uintptr_t>(region.BaseAddress) + region.RegionSize;
-        if (next <= cursor) {
-            return {};
-        }
-        cursor = next;
-    }
-    return bounds;
 }
 
 ArenaOps make_live_arena_ops() noexcept {

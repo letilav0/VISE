@@ -112,7 +112,18 @@ constexpr uint32_t  kPedBodyType0Key            = 0xF6A70676u;
 
 
 std::atomic<uintptr_t> g_cached_base{0};
+std::atomic<uint64_t> g_cached_base_verified_ms{0};
+std::atomic<uint64_t> g_last_base_miss_ms{0};
+std::atomic<bool> g_cached_base_from_host{false};
 std::atomic<int32_t> g_cached_tls_slot{-1};
+// Plate RVA exec gate, keyed by image base. 1 = the four read targets are executable,
+// -1 = checked and not. Success sticks for that base so driving does not re-query.
+std::atomic<uintptr_t> g_plate_read_exec_base{0};
+std::atomic<int> g_plate_read_exec_state{0};
+std::atomic<uint64_t> g_plate_read_exec_checked_ms{0};
+
+constexpr uint64_t kImageBaseReverifyIntervalMs = 5000u;
+constexpr uint64_t kImageBaseMissBackoffMs      = 2000u;
 
 constexpr uintptr_t kMaxUserAddress = 0x00007FFFFFFEFFFFull;
 constexpr DWORD kReadProtectMask =
@@ -246,8 +257,58 @@ bool safe_read(uintptr_t addr, T& out) noexcept {
 }
 
 template <typename T>
+bool safe_read_cached(uintptr_t addr, T& out, ReadableRegionCache& cache) noexcept {
+    return safe_read_bytes_cached(addr, &out, sizeof(T), cache);
+}
+
+template <typename T>
 bool safe_write(uintptr_t addr, const T& value) noexcept {
     return safe_write_bytes(addr, &value, sizeof(T));
+}
+
+bool check_pe_matches_scarlett_in_region(uintptr_t base, size_t region_size) noexcept {
+    if (region_size < sizeof(IMAGE_DOS_HEADER)) {
+        return false;
+    }
+    IMAGE_DOS_HEADER dos{};
+#if defined(_MSC_VER)
+    __try {
+        const auto* probe = reinterpret_cast<const unsigned char*>(base);
+        if (probe[0] != 'M' || probe[1] != 'Z') {
+            return false;
+        }
+        std::memcpy(&dos, reinterpret_cast<const void*>(base), sizeof(dos));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+#else
+    const auto* probe = reinterpret_cast<const unsigned char*>(base);
+    if (probe[0] != 'M' || probe[1] != 'Z') {
+        return false;
+    }
+    std::memcpy(&dos, reinterpret_cast<const void*>(base), sizeof(dos));
+#endif
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 || dos.e_lfanew > 0x1000) {
+        return false;
+    }
+    const size_t nt_off = static_cast<size_t>(dos.e_lfanew);
+    if (nt_off + sizeof(IMAGE_NT_HEADERS64) > region_size) {
+        return false;
+    }
+    IMAGE_NT_HEADERS64 nt{};
+#if defined(_MSC_VER)
+    __try {
+        std::memcpy(&nt, reinterpret_cast<const void*>(base + nt_off), sizeof(nt));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+#else
+    std::memcpy(&nt, reinterpret_cast<const void*>(base + nt_off), sizeof(nt));
+#endif
+    return nt.Signature == IMAGE_NT_SIGNATURE &&
+           nt.OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
+           nt.OptionalHeader.SizeOfImage == kScarlettImageSize &&
+           nt.FileHeader.TimeDateStamp == kScarlettTimestamp;
 }
 
 bool check_pe_matches_scarlett(uintptr_t base) noexcept {
@@ -753,10 +814,68 @@ bool seh_read_vehicle_mod_part(uintptr_t base,
 #endif
 }
 
+// One slot per pointer class. A single-slot ReadableRegionCache would miss on the
+// next address and call VirtualQuery again every HUD refresh.
+struct PlateReadRegions {
+    uintptr_t image_base = 0;
+    ReadableRegionCache vehicle{};
+    ReadableRegionCache visual{};
+    ReadableRegionCache plate{};
+    ReadableRegionCache text{};
+
+    void use_base(uintptr_t base) noexcept {
+        if (image_base == base) {
+            return;
+        }
+        image_base = base;
+        vehicle = {};
+        visual = {};
+        plate = {};
+        text = {};
+    }
+
+    void clear() noexcept {
+        vehicle = {};
+        visual = {};
+        plate = {};
+        text = {};
+    }
+};
+
+thread_local PlateReadRegions g_plate_regions{};
+
+bool plate_read_exec_ready(uintptr_t base) noexcept {
+    if (base == 0u) {
+        return false;
+    }
+    const uint64_t now = GetTickCount64();
+    if (g_plate_read_exec_base.load(std::memory_order_acquire) == base) {
+        const int state = g_plate_read_exec_state.load(std::memory_order_acquire);
+        if (state > 0) {
+            return true;
+        }
+        if (state < 0) {
+            const uint64_t checked = g_plate_read_exec_checked_ms.load(std::memory_order_acquire);
+            if (checked != 0u && (now - checked) < kImageBaseReverifyIntervalMs) {
+                return false;
+            }
+        }
+    }
+    const bool ok = is_exec_rva(kRvaVehicleResolve) &&
+                    is_exec_rva(kRvaVehicleVisualC16) &&
+                    is_exec_rva(kRvaGetPlateData) &&
+                    is_exec_rva(kRvaGetPlateText);
+    g_plate_read_exec_base.store(base, std::memory_order_release);
+    g_plate_read_exec_state.store(ok ? 1 : -1, std::memory_order_release);
+    g_plate_read_exec_checked_ms.store(now, std::memory_order_release);
+    return ok;
+}
+
 bool seh_read_vehicle_plate_text(uintptr_t base,
                                  vise::NativeHandle vehicle,
                                  char out_buf[9]) noexcept {
     std::memset(out_buf, 0, 9u);
+    g_plate_regions.use_base(base);
     alignas(16) vise::NativeHandle veh_copy = vehicle;
 #if defined(_MSC_VER)
     __try {
@@ -772,20 +891,23 @@ bool seh_read_vehicle_plate_text(uintptr_t base,
 
         const uintptr_t veh_ptr = resolve_veh(&veh_copy);
         uint32_t ecs_handle = 0u;
-        if (veh_ptr == 0u || !safe_read(veh_ptr + 0x9Cu, ecs_handle) || ecs_handle == 0u) {
+        if (veh_ptr == 0u || !safe_read_cached(veh_ptr + 0x9Cu, ecs_handle, g_plate_regions.vehicle) ||
+            ecs_handle == 0u) {
             return false;
         }
         const uintptr_t c16 = get_c16(ecs_handle);
         uintptr_t tagged_owner = 0u;
-        if (c16 == 0u || !safe_read(c16 + 0x08u, tagged_owner) || tagged_owner == 0u) {
+        if (c16 == 0u || !safe_read_cached(c16 + 0x08u, tagged_owner, g_plate_regions.visual) ||
+            tagged_owner == 0u) {
             return false;
         }
         const uintptr_t plate_data = get_plate_data(reinterpret_cast<void*>(tagged_owner));
-        if (plate_data == 0u || !is_readable_region(plate_data, 0x90u)) {
+        if (plate_data == 0u || !is_readable_region_cached(plate_data, 0x90u, g_plate_regions.plate)) {
             return false;
         }
         const char* decoded = get_plate_text(reinterpret_cast<void*>(plate_data));
-        if (decoded == nullptr || !is_readable_region(reinterpret_cast<uintptr_t>(decoded), 8u)) {
+        if (decoded == nullptr ||
+            !is_readable_region_cached(reinterpret_cast<uintptr_t>(decoded), 8u, g_plate_regions.text)) {
             return false;
         }
         for (size_t i = 0u; i < kMaxPlateTextLen; ++i) {
@@ -799,6 +921,7 @@ bool seh_read_vehicle_plate_text(uintptr_t base,
         return true;
 #if defined(_MSC_VER)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_plate_regions.clear();
         std::memset(out_buf, 0, 9u);
         return false;
     }
@@ -1146,10 +1269,44 @@ bool finite_vec3(vise::Vec3 v) noexcept {
 
 } // namespace
 
+void set_host_target_image(uintptr_t base, uint64_t image_size, uint32_t coff_timestamp) noexcept {
+    if (base != 0u &&
+        image_size == static_cast<uint64_t>(kScarlettImageSize) &&
+        coff_timestamp == static_cast<uint32_t>(kScarlettTimestamp)) {
+        g_cached_base.store(base, std::memory_order_release);
+        g_cached_base_verified_ms.store(GetTickCount64(), std::memory_order_release);
+        g_last_base_miss_ms.store(0u, std::memory_order_release);
+        g_cached_base_from_host.store(true, std::memory_order_release);
+    }
+}
+
+void clear_host_target_image() noexcept {
+    if (g_cached_base_from_host.exchange(false, std::memory_order_acq_rel)) {
+        g_cached_base.store(0u, std::memory_order_release);
+        g_cached_base_verified_ms.store(0u, std::memory_order_release);
+    }
+    g_last_base_miss_ms.store(0u, std::memory_order_release);
+}
+
 uintptr_t game_image_base() noexcept {
+    const uint64_t now_ms = GetTickCount64();
     const uintptr_t cached = g_cached_base.load(std::memory_order_acquire);
-    if (cached != 0u && check_pe_matches_scarlett(cached)) {
-        return cached;
+    if (cached != 0u) {
+        const uint64_t verified_ms = g_cached_base_verified_ms.load(std::memory_order_acquire);
+        if (verified_ms != 0u && (now_ms - verified_ms) < kImageBaseReverifyIntervalMs) {
+            return cached;
+        }
+        if (g_cached_base_from_host.load(std::memory_order_acquire) || check_pe_matches_scarlett(cached)) {
+            g_cached_base_verified_ms.store(now_ms, std::memory_order_release);
+            return cached;
+        }
+        g_cached_base.store(0u, std::memory_order_release);
+        g_cached_base_verified_ms.store(0u, std::memory_order_release);
+    }
+
+    const uint64_t last_miss = g_last_base_miss_ms.load(std::memory_order_acquire);
+    if (last_miss != 0u && (now_ms - last_miss) < kImageBaseMissBackoffMs) {
+        return 0u;
     }
 
     uintptr_t cursor = 0x10000u;
@@ -1158,11 +1315,14 @@ uintptr_t game_image_base() noexcept {
         const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
         const uintptr_t next = base + mbi.RegionSize;
         if (mbi.State == MEM_COMMIT &&
-            mbi.AllocationBase == mbi.BaseAddress &&
             (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0u &&
-            mbi.RegionSize >= sizeof(IMAGE_DOS_HEADER)) {
-            if (check_pe_matches_scarlett(base)) {
+            (mbi.Protect & kReadProtectMask) != 0u &&
+            mbi.RegionSize >= 4096u) {
+            if (check_pe_matches_scarlett_in_region(base, mbi.RegionSize)) {
                 g_cached_base.store(base, std::memory_order_release);
+                g_cached_base_verified_ms.store(now_ms, std::memory_order_release);
+                g_last_base_miss_ms.store(0u, std::memory_order_release);
+                g_cached_base_from_host.store(false, std::memory_order_release);
                 return base;
             }
         }
@@ -1172,6 +1332,7 @@ uintptr_t game_image_base() noexcept {
         cursor = next;
     }
 
+    g_last_base_miss_ms.store(now_ms, std::memory_order_release);
     return 0u;
 }
 
@@ -2449,11 +2610,7 @@ bool plate_writer_ready() noexcept {
 bool read_vehicle_plate_text(vise::NativeHandle vehicle, std::string& out_text) noexcept {
     out_text.clear();
     const uintptr_t base = game_image_base();
-    if (base == 0u || !vehicle.valid() ||
-        !is_exec_rva(kRvaVehicleResolve) ||
-        !is_exec_rva(kRvaVehicleVisualC16) ||
-        !is_exec_rva(kRvaGetPlateData) ||
-        !is_exec_rva(kRvaGetPlateText)) {
+    if (base == 0u || !vehicle.valid() || !plate_read_exec_ready(base)) {
         return false;
     }
     char raw_buf[9]{};
@@ -3690,6 +3847,34 @@ bool submit_vehicle_create_task(const natives::Invoker& inv,
     }
     const uintptr_t task = static_cast<uintptr_t>(call.return_u64());
     if (!pin_async_entity_task(base, task, slot, out_task, out_reason)) {
+        return false;
+    }
+    out_task.max_frames = 0;
+    return true;
+}
+
+bool submit_weapon_object_task(const natives::Invoker& inv, uint32_t key,
+                               vise::Vec3 pos, float heading_rad,
+                               AsyncEntityTask& out_task) noexcept {
+    out_task = {};
+    if (!inv.ready() || key == 0u || !finite_vec3(pos) || !std::isfinite(heading_rad) ||
+        !async_task_spawner_ready()) {
+        return false;
+    }
+    const uintptr_t base = game_image_base();
+    int32_t slot = -1;
+    uintptr_t program = 0u;
+    uint32_t ranges = 0u;
+    // The standalone weapon callback (0x04AB7510 / 0x04AB8120) writes the
+    // same entity result as the object spawner through 0x01F7B090.
+    const auto token = find_script_task_token_diag(base, kObjectTaskTypeHash, slot, program, ranges);
+    if (token == 0u) {
+        return false;
+    }
+
+    auto call = make_weapon_object_task_call(key, pos, heading_rad, token);
+    if (!inv.call_raw(vise::natives::WEAPON::_CREATE_WEAPON_OBJECT_ASYNC, call) ||
+        !pin_async_entity_task(base, static_cast<uintptr_t>(call.return_u64()), slot, out_task, nullptr)) {
         return false;
     }
     out_task.max_frames = 0;

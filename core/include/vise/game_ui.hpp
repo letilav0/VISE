@@ -119,6 +119,34 @@ typedef struct vise_gameui_phone_grid_v1 {
     vise_gameui_phone_tile_v1 tiles[64];
 } vise_gameui_phone_grid_v1;
 
+/* Active phone screen focus / owner kind reported by phone_screen_state(). */
+typedef enum vise_gameui_phone_focus_kind {
+    VISE_GAMEUI_PHONE_FOCUS_NONE = 0,
+    VISE_GAMEUI_PHONE_FOCUS_VISE_APP = 1,
+    VISE_GAMEUI_PHONE_FOCUS_NATIVE_OVERLAY = 2,
+    VISE_GAMEUI_PHONE_FOCUS_STOCK_APP = 3
+} vise_gameui_phone_focus_kind_t;
+
+/* Thread-safe snapshot of phone home lifecycle, grid rebuild generations,
+ * home focus state, and native/Luau overlay occupancy. Safe on script and
+ * render/UI threads. Caller sets size = sizeof(vise_gameui_phone_state_v1). */
+typedef struct vise_gameui_phone_state_v1 {
+    uint32_t size;                   /* caller sets sizeof(vise_gameui_phone_state_v1) */
+    uint32_t home_active;            /* 1 while the phone home object is registered/alive */
+    uint32_t home_fill_active;       /* 1 while the title's home-grid fill window is open */
+    uint32_t native_overlay_busy;    /* 1 while an overlay holds the phone home screen */
+    uint32_t focused_app_id;         /* active VISE app id, stock tile id, overlay token, or 0 */
+    uint32_t focused_app_kind;       /* vise_gameui_phone_focus_kind_t */
+    uint32_t focused_tile_id;        /* raw focused tile id on the home grid, or 0 */
+    int32_t focused_slot;            /* zero-based focused home slot, or -1 when none */
+    uint64_t home_fill_generation;   /* monotonic count of completed home-grid fills */
+    uint64_t home_clear_generation;  /* monotonic count of home-grid clears */
+    uint64_t home_change_generation; /* monotonic count of lifecycle, focus, and overlay transitions */
+    uint32_t overlay_token;          /* active token passed to phone_overlay_set(), or 0 */
+    uint32_t reserved;
+    char overlay_label[64];          /* optional UTF-8 label of the active overlay, NUL-terminated */
+} vise_gameui_phone_state_v1;
+
 /* map_style_add flags: which optional fields the style sets. */
 #define VISE_GAMEUI_MAP_STYLE_SPRITE_COLOR 0x1u
 #define VISE_GAMEUI_MAP_STYLE_FRAME_COLOR 0x2u
@@ -340,7 +368,9 @@ typedef struct vise_gameui_api_v1 {
      * free slots, VISE automatically pages them with a "Next Page (2/N)" tile).
      * When the home is closed, it returns VISE_ERR_UNAVAILABLE with the queued
      * id in out_id. wallpaper_set keeps the key and re-applies it at each phone
-     * open. */
+     * open. A call before the home object exists still returns VISE_OK once the
+     * key is stored. A loaded picture larger than 2048 px on either side is
+     * VISE_ERR_INVALID_ARG. */
     vise_status_t (VISE_CALL* phone_app_add)(
         void* ctx,
         const char* name,
@@ -704,6 +734,43 @@ typedef struct vise_gameui_api_v1 {
      * NOT_FOUND: sprite is not held, or (sprite 0) stock has no swap.
      * OUT_OF_MEMORY: 32 swaps are in use. */
     vise_status_t (VISE_CALL* map_sprite_swap)(void* ctx, uint32_t stock, uint32_t sprite);
+
+    /* Check size before use. text_set() serves UTF-8 text (1..255 bytes, no
+     * control characters) under a hash the caller chooses, or replaces the
+     * words it serves. The first set of a hash claims a slot for the session
+     * on the script thread (UNAVAILABLE elsewhere); later sets work on any
+     * thread and keep the words before intact until the set after, for title
+     * threads still reading them. At most 512 hashes per session
+     * (OUT_OF_MEMORY past that). INVALID_ARG: hash 0, a hash the title has a
+     * text under, or one of VISE's own. text_clear() stops serving a hash;
+     * a later text_set() serves it again in the same slot. */
+    vise_status_t (VISE_CALL* text_set)(void* ctx, uint32_t hash, const char* text);
+    vise_status_t (VISE_CALL* text_clear)(void* ctx, uint32_t hash);
+
+    /* Phone home lifecycle snapshot and overlay occupancy coordination.
+     * Check table size before use. Both calls are safe from both the game's
+     * script thread and the render/UI thread.
+     *
+     * phone_screen_state() fills a consistent snapshot of whether the home
+     * screen is registered (home_active), monotonic grid clear/fill/transition
+     * counters, current focus kind/id, and whether a native/Luau overlay is
+     * drawing over the phone home screen. Caller must set
+     * out_state->size = sizeof(vise_gameui_phone_state_v1).
+     *
+     * phone_overlay_set() lets a native DLL or Luau phone app claim (active != 0)
+     * or release (active == 0) overlay ownership of the phone home screen with a
+     * non-zero caller token and optional UTF-8 label (0..63 bytes, no control
+     * chars). Claiming while the phone home is closed returns
+     * VISE_ERR_UNAVAILABLE. Releasing with a non-zero token that does not match
+     * the active overlay returns VISE_ERR_NOT_FOUND; token 0 releases any active
+     * overlay, and releasing while already idle returns VISE_OK. Active overlay
+     * state is automatically cleared (and home_change_generation incremented) on
+     * phone unregister/close, new home registration, home-grid clear/fill, and
+     * core restart. */
+    vise_status_t (VISE_CALL* phone_screen_state)(
+        void* ctx, vise_gameui_phone_state_v1* out_state);
+    vise_status_t (VISE_CALL* phone_overlay_set)(
+        void* ctx, uint32_t token, int32_t active, const char* label);
 } vise_gameui_api_v1;
 
 #ifdef __cplusplus

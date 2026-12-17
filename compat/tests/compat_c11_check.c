@@ -1,11 +1,14 @@
 #include <shvi/shvi.h>
 #include <vicehook/main.h>
+#include <vise/compat/vicehook_v010.h>
 
 #include <stddef.h>
 
 _Static_assert(sizeof(VhPad) == 12, "0.9.1 controller layout");
 _Static_assert(offsetof(VhPad, thumbRX) == 8, "0.9.1 right stick offset");
 _Static_assert(sizeof(DWORD) == 4, "0.9.1 DWORD width");
+_Static_assert(sizeof(VhFlow) == 16, "0.10.1 VhFlow layout");
+_Static_assert(offsetof(VhFlow, activeNodes) == 12, "0.10.1 VhFlow activeNodes offset");
 
 /* Compile-time C11 verification of clean-room compat headers. */
 int vise_compat_c11_header_check(void)

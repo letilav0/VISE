@@ -54,6 +54,7 @@ install(FILES
     include/vise_natives.hpp
     include/vise_game.hpp
     include/vise_story.hpp
+    include/vise_builtins.hpp
     "${PROJECT_SOURCE_DIR}/plugins/luau/include/vise_luau.h"
     DESTINATION include
 )

@@ -210,6 +210,7 @@ public:
     using EventEmitFn = void (*)(void* user, std::string_view name,
                                  std::string_view payload_json) noexcept;
     using HasSubscribersFn = bool (*)(void* user) noexcept;
+    using InstallGameHooksFn = void (*)(void* user) noexcept;
     using FaultCallbackFn = void (*)(void* user, uint64_t owner_id, vise_handle_t handle,
                                      const char* reason, const FaultReport& report) noexcept;
 
@@ -249,8 +250,14 @@ public:
 
     void set_enabled(bool enabled) noexcept;
     bool enabled() const noexcept;
+    bool should_intercept_game_spawn() const noexcept;
 
+    // Called once, under mutex_, when an enabled registration first needs game hooks.
+    // The installer can publish hook status through the atomic setters below.
+    void set_game_hook_installer(InstallGameHooksFn install, void* user) noexcept;
     void set_game_hooks_active(bool ped_hook_active, bool vehicle_hook_active) noexcept;
+    void set_ped_game_hook_active(bool active) noexcept;
+    void set_vehicle_game_hook_active(bool active) noexcept;
 
     // Configure timeout quarantine thresholds (0 disables timeout quarantine).
     void set_timeout_policy(uint32_t soft_timeout_us,
@@ -312,6 +319,8 @@ private:
     };
 
     uint64_t next_random_u64() noexcept;
+    void activate_registration_locked() noexcept;
+    void install_game_hooks_locked() noexcept;
     void quarantine_slot(vise_handle_t handle, const char* reason,
                          const FaultReport& report) noexcept;
     void emit_spawn_event(const SpawnRequest& request,
@@ -340,7 +349,11 @@ private:
     std::array<FilterSlot, max_filters> slots_{};
     uint64_t next_sequence_ = 1u;
 
-    std::atomic<bool> enabled_{true};
+    bool enable_overridden_ = false;
+    InstallGameHooksFn install_game_hooks_ = nullptr;
+    void* install_game_hooks_user_ = nullptr;
+    std::atomic<bool> enabled_{false};
+    std::atomic<uint32_t> active_filters_{0u};
     std::atomic<bool> game_ped_hook_active_{false};
     std::atomic<bool> game_vehicle_hook_active_{false};
     std::atomic<uint32_t> soft_timeout_us_{default_filter_timeout_us};

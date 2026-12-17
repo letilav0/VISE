@@ -9,12 +9,15 @@ import struct
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "stream-prop"))
 
 import drawable_write  # noqa: E402
 import map_types  # noqa: E402
+import rsc8  # noqa: E402
 from mesh import Mesh, obj_materials, read_obj  # noqa: E402
 from rhash import joaat, mm3_64  # noqa: E402
 
@@ -321,6 +324,8 @@ def synthetic_map_types(names):
     structs_at = put(bytes(structs))
     blocks = b"".join(struct.pack("<IIQ", map_types.meta_hash(n), ln, base + at) for n, ln, at in (
         ("CBaseArchetypeDef", len(items), items_at), ("ptrs", len(ptrs), ptrs_at), ("CMapTypes", 80, root_at)))
+    blocks = bytearray(blocks)
+    struct.pack_into("<I", blocks, 16, 7)  # Meta primitive packed-pointer block
     blocks_at = put(blocks)
     struct.pack_into("<I", out, 0x20, 3)
     struct.pack_into("<QQQ", out, 0x28, base + structs_at, base, base + blocks_at)
@@ -358,6 +363,14 @@ class MapTypesTests(unittest.TestCase):
         for p in old:  # the stock archetypes read the same through their pointers
             self.assertEqual(m.s[m.where(p):m.where(p) + 184], before.s[before.where(p):before.where(p) + 184])
         at = m.where(ptrs[3])
+        self.assertEqual(m.blocks[0][1], 4 * 184)
+        self.assertEqual(at, m.blocks[0][2] + 3 * 184)
+        self.assertEqual(m.blocks[0][2] % 16, 0)
+        self.assertEqual(m.blocks[1][1], (3 + 4) * 8)
+        self.assertEqual(m.where(m.u64(arr)), m.blocks[1][2] + 3 * 8)
+        for offset in range(0, m.blocks[1][1], 8):
+            packed = m.u64(m.blocks[1][2] + offset)
+            self.assertIn(m.where(packed), range(m.blocks[0][2], m.blocks[0][2] + m.blocks[0][1], 184))
         self.assertEqual(m.u32(at + 120), joaat("my_prop"))
         self.assertEqual(m.u64(at + 8), mm3_64("my_prop"))
         self.assertEqual(m.u64(at + 160), mm3_64("vise-addon:my_prop"))
@@ -366,6 +379,38 @@ class MapTypesTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             map_types.add(out, "prop_b", "my_prop")
 
+    def test_archetype_growth_keeps_typed_fixups_outside_pointer_block(self):
+        names = [f"prop_{i}" for i in range(295)]
+        donor = map_types.Meta(synthetic_map_types(names))
+        # Like the stock donor, the selected archetype has an extension array
+        # pointing into the same primitive pointer block as the archetype list.
+        _, ptrs = map_types._archetypes(donor)
+        struct.pack_into("<QHH", donor.s, donor.where(ptrs[22]) + 144, 2 | (10 * 8) << 20, 2, 2)
+
+        m = map_types.Meta(map_types.add(donor.s, names[22], "my_prop"))
+        arr, added = map_types._archetypes(m)
+        _, size, start = m.blocks[0]
+        _, _, pointers = m.blocks[1]
+        for at in range(start, start + size, 184):
+            # The engine fixes this field once for every record in the block.
+            self.assertLessEqual(at + 144 + 16, pointers)
+            extension_list = m.u64(at + 144)
+            if extension_list:
+                self.assertEqual(m.where(extension_list), pointers + 10 * 8)
+        self.assertEqual(added[:295], ptrs)
+        self.assertEqual(m.where(added[-1]), start + 295 * 184)
+        self.assertEqual(m.where(m.u64(arr)), pointers + 295 * 8)
+
+    def test_packed_pointer_checks_full_block_and_offset_fields(self):
+        m = map_types.Meta(synthetic_map_types(["prop_a"]))
+        self.assertEqual(m.where((0xAB << 56) | 1), m.blocks[0][2])
+        with self.assertRaisesRegex(ValueError, "block 4097"):
+            m.where(0x1001)
+        with self.assertRaisesRegex(ValueError, "past block 1"):
+            m.where(1 | (1 << 40))
+        with self.assertRaisesRegex(ValueError, "past block 2"):
+            m.where(2, 16)
+
     def test_unknown_donor_refused(self):
         with self.assertRaises(SystemExit):
             map_types.make(synthetic_map_types(["prop_a"]), "prop_x", "my_prop")
@@ -373,6 +418,46 @@ class MapTypesTests(unittest.TestCase):
     def test_resource_header(self):
         r = map_types.resource(bytes(32), 0x000B0000, 0x3)
         self.assertEqual(struct.unpack_from("<4I", r), (0x38435352, 0x1F03, 32, 0x3))
+
+    def test_large_stock_resource_uses_padded_system_size(self):
+        donor = synthetic_map_types(["prop_a", "prop_b"]).ljust(0xB0000, b"\0")
+        system = map_types.add(donor, "prop_a", "my_prop")
+        wrapped = map_types.resource(system, 0xB0000, 3)
+        self.assertEqual(struct.unpack_from("<4I", wrapped), (rsc8.MAGIC, 0x1F03, 0xC0000, 3))
+        self.assertEqual(wrapped[16:16 + len(system)], system)
+        self.assertEqual(wrapped[16 + len(system):], bytes(0xC0000 - len(system)))
+        m = map_types.Meta(wrapped[16:])
+        self.assertEqual(m.u32(m.where(map_types._archetypes(m)[1][-1]) + 120), joaat("my_prop"))
+
+
+class ResourceTests(unittest.TestCase):
+    def test_sections_are_padded_independently_and_metadata_bits_survive(self):
+        for size, padded in ((0, 0), (17, 32), (0xFFF0, 0xFFF0), (0x10000, 0x10000),
+                             (0x10001, 0x20000), (0x20000, 0x20000), (2231088, 0x230000)):
+            for large_system in (False, True):
+                with self.subTest(size=size, system=large_system):
+                    large, small = b"L" * size, b"S" * 17
+                    system, graphics = (large, small) if large_system else (small, large)
+                    sys_size, gfx_size = (padded, 32) if large_system else (32, padded)
+                    r = rsc8.resource(system, graphics, 0x8000000B, 1)
+                    self.assertEqual(struct.unpack_from("<4I", r),
+                                     (rsc8.MAGIC, 0x1FB1, 0x8000000B | sys_size, gfx_size | 1))
+                    self.assertEqual(r[16:16 + sys_size], system.ljust(sys_size, b"\0"))
+                    self.assertEqual(r[16 + sys_size:], graphics.ljust(gfx_size, b"\0"))
+
+    def test_drawable_graphics_relocation_survives_section_padding(self):
+        sys_ = bytearray(256)
+        graphics = b"A" * 0x10010 + b"B" * 16
+        gfx_base = drawable_write.zdr.GFX
+        struct.pack_into("<QQ", sys_, 0, gfx_base, gfx_base + 0x10010)
+        with patch.object(drawable_write.zdr, "Drawable", return_value=SimpleNamespace(lods=[None] * 4)):
+            r = drawable_write.transplant(sys_ + graphics, 0x10B, len(graphics) | 1,
+                                          [SimpleNamespace(pos=[(0, 0, 0)])], 0, [])
+        self.assertEqual(struct.unpack_from("<4I", r), (rsc8.MAGIC, 0x1FB1, 0x10B, 0x20001))
+        self.assertEqual(struct.unpack_from("<QQ", r, 16), (gfx_base, gfx_base + 0x10100))
+        self.assertEqual(r[16 + 256:16 + 256 + 0x10010], b"A" * 0x10010)
+        self.assertEqual(r[16 + 256 + 0x10100:16 + 256 + 0x10110], b"B" * 16)
+        self.assertEqual(r[16 + 256 + 0x10110:], bytes(0x20000 - 0x10110))
 
 
 if __name__ == "__main__":

@@ -722,7 +722,7 @@ vise_status_t cash_native(void* user, NativeCallContext& ctx) noexcept
     if (!native || !native->game.local_inventory || !native->game.item_definition ||
         !native->game.for_each || !native->game.quantity_sum)
         return VISE_ERR_UNAVAILABLE;
-    if (ctx.arg_count != cash_native_args)
+    if (ctx.arg_count != cash_native_args || ctx.arg_u64(0) > UINT32_MAX)
         return VISE_ERR_INVALID_ARG;
     const auto pathset = static_cast<uint32_t>(ctx.arg_u64(0));
     const int64_t delta = ctx.arg_i64(1);
@@ -798,7 +798,7 @@ vise_status_t bank_balance_native(void* user, NativeCallContext& ctx) noexcept
         return VISE_ERR_UNAVAILABLE;
 
     TotalsCall totals{&native->game};
-    totals.read_wallet = static_cast<uint32_t>(ctx.arg_u64(0)) != 0u;
+    totals.read_wallet = ctx.arg_u64(0) != 0u;
     int64_t balance = -1;
     if (!invoke_guarded(totals_thunk, &totals).faulted && totals.ok) {
         balance = totals.bank;

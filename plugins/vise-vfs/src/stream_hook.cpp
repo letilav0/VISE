@@ -70,6 +70,11 @@ constexpr uintptr_t kRvaMakeStrIndex                = 0x04D9EDB0u;
 constexpr uintptr_t kRvaIsLoaded                    = 0x04E51F40u;
 constexpr uintptr_t kRvaSetObjectHandle             = 0x05561790u;
 constexpr uintptr_t kRvaSetResourceFlag             = 0x055AEC40u;
+constexpr uintptr_t kRvaMapTypesStore               = 0x07C21AC8u;
+constexpr uintptr_t kRvaMapTypesVtable              = 0x061D0ED0u;
+constexpr uintptr_t kRvaStreamingManagerPtr         = 0x0764B240u;
+constexpr uintptr_t kRvaGetModuleSlot               = 0x04DA24A0u;
+constexpr uintptr_t kRvaRequestPermanentMapTypes    = 0x01A24810u;
 
 // RawStreamer / fiCollection shared virtual table byte offsets.
 constexpr std::size_t kVtableOffGetEntryIndex   = 0x2A8u;
@@ -81,6 +86,7 @@ constexpr std::size_t kRawStreamerProbeSlots    = 100u; // 0x320 bytes (covers t
 
 // strStreamingModule field & vtable byte offsets.
 constexpr std::size_t kModOffBaseIndex          = 0x08u;
+constexpr std::size_t kModOffPoolId             = 0x0Cu;
 constexpr std::size_t kModVtableOffFindSlot     = 0x10u;
 constexpr std::size_t kModVtableOffUsesHash64   = 0xC8u;
 constexpr uint32_t kLookupKindHash32            = 3u;
@@ -114,6 +120,19 @@ using MakeStrIndexFn          = uint32_t* (*)(uint32_t base_index, uint32_t* out
 using IsLoadedFn              = uint8_t  (*)(uint32_t str_index);
 using SetObjectHandleFn       = void     (*)(uint32_t* str_index, uint32_t handle);
 using SetResourceFlagFn       = void     (*)(uint32_t str_index, uint8_t is_resource);
+
+struct MapTypesRequestLookup {
+    uintptr_t table = 0u;
+    uint32_t capacity = 0u;
+    uint32_t slot = 0u;
+    uint8_t inserted = 0xFFu;
+};
+static_assert(offsetof(MapTypesRequestLookup, inserted) == 0x10u);
+using GetModuleSlotFn = uint8_t* (*)(void* mod, uint32_t local_index);
+using RequestPermanentMapTypesFn = void (*)(MapTypesRequestLookup*,
+                                             const uint32_t* store_index,
+                                             const uint32_t* stream_index,
+                                             const uint16_t* request_flags);
 
 namespace hook_memory = vise::core::hook_memory;
 constexpr std::size_t kStreamJumpSize = 5u;
@@ -569,6 +588,56 @@ bool seh_register_addon(RegisterStreamingFileFn fn_original_register,
 #endif
 }
 
+MapTypesRequestResult seh_request_map_types(uintptr_t base, GetStreamingModuleFn get_module,
+                                           uint32_t str_index) noexcept {
+#if defined(_MSC_VER)
+    __try {
+#endif
+        uintptr_t manager = 0u;
+        if (!safe_read_ptr(base + kRvaStreamingManagerPtr, manager) || manager == 0u) {
+            return MapTypesRequestResult::NotReady;
+        }
+        void* const mod = get_module(kMapTypesFileTypeId);
+        if (mod == nullptr) {
+            return MapTypesRequestResult::NotReady;
+        }
+        const auto mod_addr = reinterpret_cast<uintptr_t>(mod);
+        uintptr_t vtable = 0u;
+        uint32_t base_index = 0u;
+        uint32_t pool_id = 0u;
+        if (mod_addr != base + kRvaMapTypesStore ||
+            !safe_read_ptr(mod_addr, vtable) || vtable != base + kRvaMapTypesVtable ||
+            !safe_read_u32(mod_addr + kModOffBaseIndex, base_index) ||
+            !safe_read_u32(mod_addr + kModOffPoolId, pool_id) || str_index < base_index) {
+            return MapTypesRequestResult::Failed;
+        }
+        const uint32_t local_index = str_index - base_index;
+        if (local_index >= kInvalidLocalSlot) {
+            return MapTypesRequestResult::Failed;
+        }
+        const auto get_slot = addr_to_fn<GetModuleSlotFn>(base + kRvaGetModuleSlot);
+        const uint32_t store_index = (pool_id & 0x3Fu) << 22u | local_index;
+        uint8_t* const slot = get_slot(mod, store_index);
+        if (slot == nullptr) {
+            return MapTypesRequestResult::Failed;
+        }
+
+        // Stock data-file loader at +0x05807E81 marks the MapTypesStore slot and
+        // acquires a permanent request keyed by its local index. The engine
+        // deduplicates this reference in the same table used by stock mounts.
+        slot[0xCu] |= 1u;
+        constexpr uint16_t request_flags = 2u;
+        MapTypesRequestLookup lookup{};
+        const auto request = addr_to_fn<RequestPermanentMapTypesFn>(base + kRvaRequestPermanentMapTypes);
+        request(&lookup, &store_index, &str_index, &request_flags);
+        return lookup.inserted <= 1u ? MapTypesRequestResult::Requested : MapTypesRequestResult::Failed;
+#if defined(_MSC_VER)
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return MapTypesRequestResult::Failed;
+    }
+#endif
+}
+
 bool seh_replace_object_handle(SetObjectHandleFn fn_set_handle,
                                SetResourceFlagFn fn_set_resource,
                                uint32_t str_index,
@@ -972,7 +1041,7 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
                 uint32_t new_str_index = kInvalidStrIndex;
                 if (seh_register_addon(original,
                                        static_cast<uint32_t>(entry.raw_entry_idx),
-                                       &new_str_index)) {
+                                       &new_str_index) && valid_stream_index(new_str_index)) {
                     index->mark_entry_state_if_generation(
                         gen, i, StreamEntryState::RegisteredAddon, new_str_index);
                     index->record_addon_registered();
@@ -993,7 +1062,7 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
                     emit_stream_log(active_log_fn, active_log_user,
                                     StreamEventKind::SyncError,
                                     entry.local_utf8_path.c_str(),
-                                    "exception during add-on RegisterStreamingFile");
+                                    "RegisterStreamingFile failed or returned an invalid streaming index");
                 }
             } else if (plan.action == StreamSyncAction::ReplaceLate) {
                 if (seh_replace_object_handle(g_stream_hook.fn_set_object_handle,
@@ -1049,6 +1118,13 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
             for (std::size_t i = 0u; i < snapshot.size(); ++i) {
                 reconcile(gen, i, snapshot[i]);
             }
+            request_registered_map_types(*index, summary,
+                [&](uint32_t str_index) {
+                    return seh_request_map_types(g_stream_hook.game_base, g_stream_hook.fn_get_module, str_index);
+                },
+                [&](StreamEventKind kind, const char* path, const char* detail) {
+                    emit_stream_log(active_log_fn, active_log_user, kind, path, detail);
+                });
         }
     } catch (...) {
     }

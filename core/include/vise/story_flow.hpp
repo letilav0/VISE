@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <vector>
 
 namespace vise::core {
 
@@ -20,18 +21,31 @@ public:
     void tick(uintptr_t thread) noexcept;
     // Sample on normal VISE ticks as well, even with no flow request pending.
     void sample_mission_flag() noexcept;
+    // Synchronously toggle StopFlow (run=false) or StartFlow (run=true) on the
+    // active 1.0.2.1 story VM thread and confirm IsRunning matches `run`.
+    bool set_running_sync(uintptr_t thread, bool run) noexcept;
 
 private:
+    enum class Op : uint8_t { none, jump, pass };
     struct Tick;
+    struct ToggleCall;
     static void resolve(void* user);
     static void run_on_story_thread(void* user);
+    static void toggle_on_story_thread(void* user);
     static vise_status_t VISE_CALL run_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL active_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL status_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL save_writes_native(void* user, NativeCallContext& ctx) noexcept;
+    static vise_status_t VISE_CALL is_running_native(void* user, NativeCallContext& ctx) noexcept;
+    static vise_status_t VISE_CALL active_count_native(void* user, NativeCallContext& ctx) noexcept;
+    static vise_status_t VISE_CALL active_node_native(void* user, NativeCallContext& ctx) noexcept;
+    static vise_status_t VISE_CALL refresh_native(void* user, NativeCallContext& ctx) noexcept;
+    static vise_status_t VISE_CALL pass_node_native(void* user, NativeCallContext& ctx) noexcept;
 
     bool read_mission_flag(bool& active) noexcept;
     bool update_mission_flag(Clock::time_point now, bool& active) noexcept;
+    void update_pending() noexcept;
+    void schedule_auto_refresh(Clock::time_point now) noexcept;
     void finish(story::FlowStatus result) noexcept;
     void expire_request(Clock::time_point now) noexcept;
 
@@ -47,12 +61,22 @@ private:
     bool vm_faulted_ = false;
     std::mutex mutex_;
     std::atomic<bool> pending_{false};
+    Op op_ = Op::none;
     uint32_t node_ = 0;
+    int32_t pass_code_ = 0;
     story::FlowStatus status_ = story::FlowStatus::idle;
     Clock::time_point deadline_{};
     Clock::time_point next_poll_{};
     Clock::time_point cooldown_until_{};
     uintptr_t controller_ = 0;
+
+    bool refresh_requested_ = false;
+    bool snapshot_valid_ = false;
+    bool flow_running_ = false;
+    Clock::time_point refresh_deadline_{};
+    Clock::time_point snapshot_next_auto_refresh_{};
+    uintptr_t cached_controller_ = 0;
+    std::vector<uint32_t> active_nodes_{};
 };
 
 } // namespace vise::core

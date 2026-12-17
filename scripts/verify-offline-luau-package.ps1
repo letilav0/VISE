@@ -62,6 +62,7 @@ $expected = @(
     'include/compat/vise_compat.hpp'
     'include/vise.h'
     'include/vise.hpp'
+    'include/vise_builtins.hpp'
     'include/vise_game.hpp'
     'include/vise_luau.h'
     'include/vise_natives.hpp'

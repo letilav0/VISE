@@ -324,6 +324,7 @@ VISE_BUILTIN_NATIVES: dict[str, str] = {
     "VISE::_GET_TIMECYCLE_VAR": "u32->f32",
     "VISE::_CREATE_PED": "u64,v3,f32->i32",
     "VISE::_CREATE_OBJECT": "u64,v3,b->i32",
+    "VISE::_GIVE_ITEM_TO_PED": "h,u32,i32->i32",
     "VISE::_SHOW_OBJECTIVE": "buf,i32->u32",
     "VISE::_CLEAR_OBJECTIVE": "u32->b",
     "VISE::_START_GPS_ROUTE": "i32,u32,u32,v3,h->i32",
@@ -334,11 +335,27 @@ VISE_BUILTIN_NATIVES: dict[str, str] = {
     "VISE::_IS_MISSION_ACTIVE": "->b",
     "VISE::_FLOW_STATUS": "->u32,i32",
     "VISE::_STORY_SAVE_WRITE_COUNT": "->u64",
+    "VISE::_FLOW_IS_RUNNING": "->b",
+    "VISE::_FLOW_ACTIVE_COUNT": "->u32",
+    "VISE::_FLOW_ACTIVE_NODE": "u32->u32",
+    "VISE::_FLOW_REFRESH": "->b",
+    "VISE::_FLOW_PASS_NODE": "u32,i32->b",
+    "VISE::_SHOW_SUBTITLE": "buf,i32->u32",
+    "VISE::_CLEAR_SUBTITLE": "u32->b",
+    "VISE::_WARDROBE_ITEM_COUNT": "h->u32",
+    "VISE::_WARDROBE_GET_ITEM": "h,u32->u32",
+    "VISE::_WARDROBE_HAS_ITEM": "h,u32->b",
+    "VISE::_WARDROBE_ADD_ITEM": "h,u32,u32->b",
 }
 
 # Alternate signatures accepted in addition to the canonical entry in VISE_BUILTIN_NATIVES.
 VISE_BUILTIN_ALT_SIGNATURES: dict[str, tuple[str, ...]] = {
     "VISE::_CREATE_OBJECT": ("u64,v3->i32",),
+    "VISE::_GIVE_ITEM_TO_PED": ("h,u32,i32,i32->i32",),
+    "VISE::_WARDROBE_ITEM_COUNT": ("i32->u32", "u32->u32"),
+    "VISE::_WARDROBE_GET_ITEM": ("i32,u32->u32", "u32,u32->u32"),
+    "VISE::_WARDROBE_HAS_ITEM": ("i32,u32->b", "u32,u32->b"),
+    "VISE::_WARDROBE_ADD_ITEM": ("i32,u32,u32->b", "u32,u32,u32->b"),
 }
 
 # `buf` arguments a native writes into: these take a buffer, never a `str` in its place.
@@ -364,6 +381,7 @@ VISE_BUILTIN_NATIVE_HASHES: dict[str, str] = {
     "0X5649534554435647": "VISE::_GET_TIMECYCLE_VAR",
     "0X5649534550454431": "VISE::_CREATE_PED",
     "0X5649534543524F31": "VISE::_CREATE_OBJECT",
+    "0X5649534547495631": "VISE::_GIVE_ITEM_TO_PED",
     "0X564953454F424A31": "VISE::_SHOW_OBJECTIVE",
     "0X564953454F424A30": "VISE::_CLEAR_OBJECTIVE",
     "0X5649534547505331": "VISE::_START_GPS_ROUTE",
@@ -374,6 +392,17 @@ VISE_BUILTIN_NATIVE_HASHES: dict[str, str] = {
     "0X5649534553544F02": "VISE::_IS_MISSION_ACTIVE",
     "0X5649534553544F03": "VISE::_FLOW_STATUS",
     "0X5649534553544F04": "VISE::_STORY_SAVE_WRITE_COUNT",
+    "0X5649534553544F05": "VISE::_FLOW_IS_RUNNING",
+    "0X5649534553544F06": "VISE::_FLOW_ACTIVE_COUNT",
+    "0X5649534553544F07": "VISE::_FLOW_ACTIVE_NODE",
+    "0X5649534553544F08": "VISE::_FLOW_REFRESH",
+    "0X5649534553544F09": "VISE::_FLOW_PASS_NODE",
+    "0X5649534553554231": "VISE::_SHOW_SUBTITLE",
+    "0X5649534553554230": "VISE::_CLEAR_SUBTITLE",
+    "0X5649534557524443": "VISE::_WARDROBE_ITEM_COUNT",
+    "0X5649534557524447": "VISE::_WARDROBE_GET_ITEM",
+    "0X5649534557524448": "VISE::_WARDROBE_HAS_ITEM",
+    "0X5649534557524441": "VISE::_WARDROBE_ADD_ITEM",
 }
 
 # Same-slot spellings, folded to one form when comparing signatures.
@@ -2842,6 +2871,8 @@ GAMEUI_TOP_FUNCS: frozenset[str] = frozenset(
         "phone_contact_poll",
         "text_key",
         "text_key_release",
+        "text_set",
+        "text_clear",
         "save_get",
         "save_set",
     }
@@ -2869,6 +2900,8 @@ GAMEUI_SUBTABLES: dict[str, frozenset[str]] = {
             "call_update",
             "call_end",
             "call_state",
+            "screen_state",
+            "overlay_set",
             "selected_app",
             "home_apps",
             "unlocked_apps",

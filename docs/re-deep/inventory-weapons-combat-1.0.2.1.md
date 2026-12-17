@@ -322,3 +322,86 @@ for (int dmgType = 0; dmgType <= 18; ++dmgType) {
 | `+0x15E4` | `int32_t` | — | `PED::SET_PED_COMBAT_ABILITY` (`0x03CD79C0`) | Combat ability level |
 | `+0x15E8` | `int32_t` | — | `PED::SET_PED_COMBAT_RANGE` (`0x03CD7D40`) | Combat engagement range |
 | `+0x1628` | `float[85]` | `0..84` (`0x54`) | `PED::SET_COMBAT_FLOAT` (`0x03CD6A00`) | Combat tuning floats |
+
+---
+
+## 5. Wardrobe Clothing Inventory (`Ext4`), Shop Catalog, MetaPed Cull Masks & Photo Manager
+
+This section consolidates binary-verified `1.0.2.1` findings and companion RE notes (Issue #279) covering the wardrobe clothing array, save-persistent clothing grant pipeline, `HUD_SHOP_MENU` / `YscArray<u32>` catalog helpers, `CPedMetaPedDrawData` cull masks, and `CPhotoManager`'s 32-slot `.bss` gallery layout. Every RVA marked **Binary-Verified** was checked directly against `game_scarlett_master.exe` x64 disassembly; items marked **RE Note** record structural observations from runtime/static analysis not yet re-proved end-to-end in this file.
+
+### 5.1 `CInventory::Ext4` (`*(inv + 0x90)`) Wardrobe Clothing Container (Binary-Verified)
+
+`CInventory + 0x70..+0xD7` holds 13 root `CInventoryItem*` container pointers (indices `0..12`, bounds-checked via `cmp edi, 0xC; jg` in `INVENTORY::_INVENTORY_FIND_GUID_AT_SLOT` @ `0x03EABA50`). Root slot `4` (`0x70 + 4 * 8 = 0x90`) — **`ext4 = *(CInventoryItem**)(inv + 0x90)`** — is the protagonist's wardrobe clothing container.
+
+Disassembly of `0x00C163DF..0x00C16471`, `0x03EA8300..0x03EA837C`, `0x03EA845C..0x03EA8489`, `0x02ED7029..0x02ED7067`, and `0x02EE68A7..0x02EE68DF` proves the exact pointer-array layout (note: `Ext4` stores an array of `CInventoryItem*` pointers with stride `8`, not inline fixed-size records):
+
+| Struct / Base | Offset | Type | Field & Disassembly Proof |
+|---|---|---|---|
+| `CInventory` | `+0x90` | `CInventoryItem*` | `Ext4` wardrobe root container (`roots[4]` of `+0x70..+0xD7`, `0x03EABA7B`) |
+| `Ext4` (`CInventoryItem`) | `+0x08` | `CInventoryItem**` | Contiguous pointer array of child clothing items, **stride `8` bytes** (`shl ecx, 3` / `add rdx, 8` at `0x03EA8465..0x03EA847F`) |
+| `Ext4` (`CInventoryItem`) | `+0x10` | `uint16_t` | Child item count (`movzx ecx, word ptr [rax + 0x10]` at `0x03EA845C`, `0x00C163DF`) |
+| `Ext4` (`CInventoryItem`) | `+0x20` | `uint8_t[16]` | 16-byte GUID of the `Ext4` root container (`0x03EABA85..0x03EABA89`) |
+| Child `CInventoryItem` | `+0x20` | `uint8_t[16]` | Item's own 16-byte GUID (`vmovups xmm0, xmmword ptr [r14 + 0x20]` at `0x02ED7061`) |
+| Child `CInventoryItem` | `+0x30` | `CInventoryItem*` | Parent container pointer (`parent + 0x20` = `parent_guid[16]`, `0x02EE68A7..0x02EE68BF`) |
+| Child `CInventoryItem` | `+0x38` | `const CItemInfo*` | Item metadata pointer; **`item_hash = *(uint32_t*)(p_info + 0x08)`** (`0x02ED7029..0x02ED703F`, `0x02EE68AB..0x02EE68DF`; fallback `*(u32*)0x0671A1D0 == 0` when null) |
+| Child `CInventoryItem` | `+0x40` | `uint32_t` | `slot_hash` (`0x03EA8321`, `0x00C1646D`; fallback sentinel `0xA1212100` = `SLOTID_NONE`) |
+| Child `CInventoryItem` | `+0x44` | `uint32_t` (low byte) | Equipped flags (`0x03EABB33`, `0x017549BB` — do not copy when mirroring across inventories) |
+
+Clothing item instances are typed with `0x01ACA70E` (checked via `item->vtable[0](item, 0x01ACA70E)` in `0x02F202D7`) and allocated from the `0x50`-byte `fwPool` at `0x07ED5620` (initialized at `0x05D18F40`).
+
+### 5.2 Verified `CreateInvItem`, `EnqueueAddItem` & `MirrorAdd` RVAs, Prologues & Rate Limit (Binary-Verified)
+
+| Function | RVA | Status | Verified Prologue (16 Bytes) | Verified ABI & Disassembly Notes |
+|---|---|---|---|---|
+| `GetLocalPlayerInventory` | `0x02EDE700` | Binary-Verified | `48 8B 05 31 87 C7 07 48 85 C0 74 0B 8B 88 9C 00` | `CInventory* ()` — reads `g_LocalPlayerPed` (`0x0AB56E38`), `ped+0x9C`, tail-jumps to `0x004DD470` |
+| `GetInventoryFromEcsId` | `0x004DD470` | Binary-Verified | `48 83 EC 28 E8 17 00 00 00 48 85 C0 74 09 48 8B` | `CInventory* (uint32_t ecs_id)` — returns `*(CInventory**)(CPedECS_C26 + 0x18)` |
+| `GetPedFromHandle` | `0x0526E340` | Binary-Verified | `56 48 83 EC 20 E8 86 8F 1C FB 48 85 C0 74 1E 48` | `CPed* (const uint64_t handle[2])` — resolves 16-byte entity handle via `0x004372D0` + RTTI `0x94821659` |
+| `CInventoryManager::GetById` | `0x00B44D50` | Binary-Verified | `56 57 53 48 83 EC 20 48 8D B1 00 78 00 00 48 89` | `CInventory* (void* mgr, uint32_t inv_id)` — manager singleton at `0x0A922BD8` |
+| `CreateInvItem` | `0x00D302C0` | Binary-Verified | `48 83 EC 38 89 D0 48 89 CA 48 8B 49 10 44 89 4C` | `void* (void* dst_inv, u32 item_hash, const void* parent_guid_16b, u32 slot_hash)` — forwards `(dst_inv+0x10, dst_inv, &dst_inv+0x0C, item_hash, parent_guid, slot_hash)` to `0x00C16380`. **`parent_guid` MUST be a valid non-null 16-byte pointer** (`0x00C163B4` dereferences `[r8]` unconditionally; fallback `0x0ABB6900` is 16 zero bytes). Disassembly of `0x00C16380` searches `parent->children` when `parent_guid != 0` or walks `for_each` (`0x02EB7360`) / `0x02EB7410` when zero. |
+| `EnqueueAddItem` | `0x02ED7000` | Binary-Verified | `41 57 41 56 56 57 55 53 48 83 EC 58 49 8B 00 44` | `void (void* dst_inv, u32* out_err, void* item, bool notify, u32 reason)` — submits via `0x00D30530 -> 0x02EC06B0 -> 0x02EC0770` (allocating a `0x188`-byte tx from `fwPool` `0x07ED15E8`, `PoolHash 0x8ACFDFCA`) into `CInventoryTransactionQueue` (`0x00DAAC10`). Writes tx ID to `*out_err` or `*0x0AB3CD80` (`no_transaction_id`) on pool exhaustion. Also invoked by `INVENTORY::_INVENTORY_EQUIP_ITEM_WITH_GUID` (`0x03EABAB0` @ `0x03EABB55`). Note: script-GC `INVENTORY::_INVENTORY_ADD_ITEM_BY_GUID` (`0x03EAE9C0`) routes through a separate `AddItemTx` path (`0x0583D700 -> 0x01B111B0 -> 0x010C5E10`, pool `0x07ED15A8` stride `0x0AF0`). |
+| `MirrorAdd` | `0x02EE6830` | Binary-Verified | `41 56 56 57 53 48 83 EC 38 48 89 D3 48 89 CA 48` | `void (u32* out_err, void* src_inv, void* src_item, u32 reason)` — calls `0x02ED7000` on `src_inv`, resolves mirrored inventory (`src_inv->vt[1]()` -> `0x013F4AB0` -> `0x001036C0` -> `0x00B44D50`), calls `0x00D302C0(dst_inv, item_hash, parent_guid, 0xA1212100)`, then `0x02ED7000` on `dst_inv`. |
+
+**Fixed Pool Exhaustion & Rate-Limit Rule:**
+- `0x02EC0770` allocates transactions from fixed-size `fwPool` `0x07ED15E8` (returning `NULL` when `free_head == 0x1FFFE`) alongside the fixed `CInventoryClothingItem` pool (`0x07ED5620`, `0x01ACA70E`). Flooding grants in a single tick overflows the 64-entry queue/pool budget and silently drops or stalls subsequent inventory operations.
+- **VISE enforces a hard cap of `6` grants per tick (`wardrobe_max_grants_per_tick = 6`)**, skips duplicate grants via an `Ext4` ownership scan (`has_item`), and defaults `slot_hash == 0` to `0xA1212100` (`SLOTID_NONE`).
+
+### 5.3 VISE Built-In Wardrobe Natives (`core/include/vise/clothing_inventory.hpp`)
+
+All four natives are offered on `1.0.2.1` only after byte-for-byte prologue verification of `local_inventory`, `CreateInvItem`, `EnqueueAddItem`, and `MirrorAdd`, and run under SEH fault guards (`invoke_guarded`) with automatic disable-on-fault latching. Each accepts either a single-cell `ped` (`0` = local player, inventory ID in `0xC0/0xD0/0xB0/0xA3` prefix domain, or handle) or a 16-byte `Ped` handle as `(ped_lo, ped_hi)`:
+
+| Built-In Native | Hash | Signature | Behavior |
+|---|---|---|---|
+| `VISE::_WARDROBE_ITEM_COUNT` | `0x5649534557524443` (`"VISEWRDC"`) | `(ped) -> u32` | Returns `*(u16*)(ext4 + 0x10)` (capped at `4096`); `0` if invalid/null |
+| `VISE::_WARDROBE_GET_ITEM` | `0x5649534557524447` (`"VISEWRDG"`) | `(ped, index) -> u32` | Returns `*(u32*)(*(arr[index] + 0x38) + 0x08)`; `0` if out of bounds or null |
+| `VISE::_WARDROBE_HAS_ITEM` | `0x5649534557524448` (`"VISEWRDH"`) | `(ped, item_hash) -> bool` | Linear scan of `Ext4` for `item_hash` (`false` if `item_hash == 0`) |
+| `VISE::_WARDROBE_ADD_ITEM` | `0x5649534557524441` (`"VISEWRDA"`) | `(ped, item_hash, slot_hash) -> bool` | Rejects `item_hash == 0`; maps `slot_hash == 0` -> `0xA1212100`; short-circuits to `true` if already owned without consuming a rate slot; caps at `6` grants/tick (logging on throttle); calls `CreateInvItem` + `EnqueueAddItem` under SEH guards |
+
+### 5.4 `HUD_SHOP_MENU` & `YscArray<u32>` Shop Catalog Helpers
+
+| Function / Item | RVA / Hash | Status | Details |
+|---|---|---|---|
+| `YscArrayAlloc` | `0x00AEB590` | Binary-Verified (prologue `56 57 48 83 EC 20 85 D2 89`) | Allocates script `YscArray<u32>` buffer |
+| `YscArrayCopy` | `0x010752F0` | Binary-Verified (prologue `53 48 83 EC 30 48 85 D2`) | Copies `YscArray<u32>` contents |
+| `YscArrayPushU32` | `0x00E5EEE0` | Binary-Verified (prologue `8B 41 08 44 8D 40 01 44`) | Appends a `uint32_t` element (`[rcx+0x08]` length) |
+| `YscArraySetElem` | `0x053C7F30` | Binary-Verified (prologue `F6 41 14 01 75 24 4C 8B`) | Sets an element in a script array |
+| `YscArrayCommit` | `0x014A2360` | Binary-Verified (prologue `48 89 11 48 8B 05 0E BE`) | Commits array pointer with GC write-barrier update |
+| `HUD_SHOP_MENU` catalog/purchase path | `0x4CE02008`; natives `0x04A84980`, `0x03E8B110`, `0x03E8B970`; `CText` RTTI `0x559D2541`, `0xD03E9C7E` | RE Note | Active `HUD_SHOP_MENU` catalog/purchase native paths (see also `sweep-veh-obj-systems-1.0.2.1.md`) |
+
+### 5.5 `CPedMetaPedDrawData` 256-Bit Cull Masks & `0DRP` Pack Pinning
+
+| Function / Layout | RVA / Offset | Status | Details |
+|---|---|---|---|
+| `CPedMetaPedDrawData::Build` | `0x027BFB60` | Binary-Verified (prologue `41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 28`) | Rebuilds MetaPed draw state (`[rcx+0x3A3] = 3`) |
+| `CPedMetaPedDrawData::BuildCullMasks` | `0x027B0490` | Binary-Verified (prologue `55 41 57 41 56 41 55 41 54 56 57 53 48 81 EC 38`) | Evaluates cross-layer region cull bitmasks |
+| `CPedMetaPedDrawData::BuildSkinMatrices` | `0x0534D620` | Binary-Verified (prologue `41 57 41 56 41 54 56 57`) | Builds skinning matrices for active MetaPed layers |
+| `HasKitItem` / `Is0drpMounted` / `Pin0drp` | `0x01A67880` / `0x03E4C5C0` / `0x03E4C840` | Binary-Verified (prologues `48 83 EC 28 E8 27 E7 5F`, `56 48 83 EC 20 89 CE 48`, `41 57 41 56 41 55 41 54`) | `0DRP` pack mount/pinning helpers for `pack_hash != 0` items (`RequestMetaPedAsset` `type_byte = 0x04`) |
+| Live cross-layer cull masks | `draw_data = *(*(CPed + 0x28) + 0x150)` -> `cross_arr = *(draw_data + 0x78)`, `cross_cnt = *(u16*)(draw_data + 0x80)`, stride `0xA8` | RE Note | Per entry: `+0x00` `layer_hash` (`0x1`/`0x2`), `+0x0C` `lod_cnt`, `+0x10` `lod_ptr` (stride `0x24`), `+0x04` 256-bit `[u8; 32]` 1-based `_REGION` bitmask |
+
+### 5.6 `CPhotoManager` Fixed 32-Slot `.bss` Layout & `RequestDeleteLocalPhoto`
+
+| Symbol / Area | RVA | Status | Details |
+|---|---|---|---|
+| `CPhotoManager::RequestDeleteLocalPhoto` | `0x028C0DB0` | Binary-Verified (prologue `56 57 53 48 83 EC 40 89 CF 48 8D 5C 24 30 45 31`) | `bool (uint32_t photo_id)` — resolves both primary (`r8b=0`) and companion (`r8b=1`) descriptors via `0x028BE600` and queues async delete via `0x02895D00`, returning `true` iff both return handle `!= -1` |
+| `SAVE_HIGH_QUALITY_PHOTO` | `0x028C0AB0` | Binary-Verified (prologue `56 48 83 EC 40 8B 05 71`) | Enforces the 32-slot local photo cap (`cmp eax, 0x1F; ja`) |
+| `GET_MAX_NUMBER_OF_LOCAL_PHOTOS` | `0x03C0B9E0` | Binary-Verified (prologue `56 57 48 83 EC 28 83 79`) | Script native returning `0x20` (`32`) |
+| Static 32-entry `.bss` tables | `0x078CCE70..0x078CF180` | RE Note | Fixed 32-slot arrays (`g_PhotoDirectory` `0x078CCE70` stride `0x08`, `g_PhotoDirectoryCount` `0x078CDB80`, gallery tables `0x078CDA80`, `0x078CDDC0`, `0x078CE560`). **Warning:** patching `0x20` upward overflows static `.bss`; use a rolling-headroom pattern that archives `GA411_*`/`GA412_*` files (embedded JPEG starts around offset `~396`) and frees oldest slots via `RequestDeleteLocalPhoto` (`0x028C0DB0`). |

@@ -181,5 +181,13 @@
   "Perf HUD ON": "HUD de Rendimiento ACTIVADO",
   "Perf HUD OFF": "HUD de Rendimiento DESACTIVADO",
   "Locale files reloaded": "Archivos de idioma recargados",
-  "Settings reset to defaults": "Configuración restablecida"
+  "Settings reset to defaults": "Configuración restablecida",
+  "Active Story Nodes": "Nodos de historia activos",
+  "Skip / Pass Active Node": "Saltar / superar nodo activo",
+  "Refresh Active Story Nodes": "Actualizar nodos de historia activos",
+  "Search All Flow Nodes": "Buscar todos los nodos de flujo",
+  "No Active Story Nodes": "No hay nodos de historia activos",
+  "Story Flow Snapshot Pending": "Instantánea del flujo de historia pendiente",
+  "Live scripts running in scripts/ out of vise-luau's configured active script limit.": "Scripts en vivo en scripts/ dentro del límite configurado de scripts activos de vise-luau.",
+  "Story node is no longer active. Refresh Active Story Nodes and try again.": "El nodo de historia ya no está activo. Actualiza los nodos de historia activos e inténtalo de nuevo."
 }

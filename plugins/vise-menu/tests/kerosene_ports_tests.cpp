@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <new>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -287,6 +288,178 @@ void test_training_arena_scanner() {
     CHECK((mask_ambig & 2u) != 0u); // Lucia still cleanly bound
 }
 
+void test_training_query_budget_and_scan_cap() {
+    using namespace vise_menu::training;
+
+    constexpr std::uintptr_t kBase = 0x200000000ull;
+    constexpr std::size_t kRegion = 512u * 1024u;
+    constexpr int kRegionCount = 8; // 4 MiB, four budget-sized steps
+    constexpr std::size_t kSize = kRegion * static_cast<std::size_t>(kRegionCount);
+    const ArenaBounds full{kBase, kSize, 0x1111u};
+
+    ArenaQueryCache cache;
+    std::size_t probes = 0u;
+    auto run = [&](std::uint64_t now, const ArenaBounds& candidate, std::uintptr_t region_base) {
+        probes = 0u;
+        ArenaQueryCache::Stats stats{};
+        const ArenaBounds got = cache.poll(
+            candidate, now,
+            [&](std::uintptr_t cursor) {
+                ++probes;
+                ArenaRegionProbe probe{};
+                if (cursor < region_base || cursor >= region_base + kSize) {
+                    return probe;
+                }
+                const std::size_t off = static_cast<std::size_t>(cursor - region_base);
+                const std::size_t index = off / kRegion;
+                probe.acceptable = true;
+                probe.begin = region_base + index * kRegion;
+                probe.end = probe.begin + kRegion;
+                return probe;
+            },
+            &stats);
+        CHECK(stats.probes == probes);
+        CHECK(stats.bytes_probed <= kArenaScanBudgetBytes);
+        CHECK(probes <= kArenaScanBudgetBytes / kRegion);
+        return got;
+    };
+
+    // 1 MiB per poll, nothing published until the 4 MiB cover is finished.
+    CHECK(!run(0u, full, kBase).valid());
+    CHECK(probes == 2u);
+    CHECK(cache.cached_region_count() == 2u);
+    CHECK(cache.cached_prefix_end() == kBase + kArenaScanBudgetBytes);
+    CHECK(!cache.published());
+    CHECK(!run(30u, full, kBase).valid());
+    CHECK(probes == 2u);
+    CHECK(!run(60u, full, kBase).valid());
+    CHECK(probes == 2u);
+    CHECK(run(90u, full, kBase) == full);
+    CHECK(probes == 2u);
+    CHECK(cache.published());
+    CHECK(cache.cached_region_count() == static_cast<std::size_t>(kRegionCount));
+
+    // Skill watch / lock polls (30 ms, then 500 ms) must not probe again inside the TTL.
+    for (int i = 1; i <= 30; ++i) {
+        CHECK(run(90u + static_cast<std::uint64_t>(i) * 30u, full, kBase) == full);
+        CHECK(probes == 0u);
+    }
+    CHECK(run(90u + 999u, full, kBase) == full);
+    CHECK(probes == 0u);
+
+    // TTL expiry rechecks at most one budget, and still serves the last cover.
+    CHECK(run(90u + 1000u, full, kBase) == full);
+    CHECK(probes == 2u);
+    CHECK(cache.cached_prefix_end() == kBase + kArenaScanBudgetBytes);
+    CHECK(run(90u + 1030u, full, kBase) == full);
+    CHECK(probes == 2u);
+    CHECK(run(90u + 1060u, full, kBase) == full);
+    CHECK(probes == 2u);
+    CHECK(run(90u + 1090u, full, kBase) == full);
+    CHECK(probes == 2u);
+    CHECK(run(90u + 1120u, full, kBase) == full);
+    CHECK(probes == 0u);
+
+    // A different arena drops the cover and starts a budgeted walk.
+    constexpr std::uintptr_t kMoved = kBase + 0x10000000ull;
+    const ArenaBounds moved{kMoved, kSize, full.map_type};
+    CHECK(!run(5000u, moved, kMoved).valid());
+    CHECK(probes == 2u);
+    CHECK(!cache.published());
+    CHECK(cache.cached_prefix_end() == kMoved + kArenaScanBudgetBytes);
+
+    // Finish it, then a read fault inside the arena throws the cache away.
+    CHECK(!run(5030u, moved, kMoved).valid());
+    CHECK(!run(5060u, moved, kMoved).valid());
+    CHECK(run(5090u, moved, kMoved) == moved);
+    CHECK(run(5100u, moved, kMoved) == moved);
+    CHECK(probes == 0u);
+    cache.note_read_fault(kMoved + 32u, 4u);
+    CHECK(!cache.published());
+    CHECK(!run(5101u, moved, kMoved).valid());
+    CHECK(probes == 2u);
+
+    // A fault outside the arena leaves a fresh cover alone.
+    CHECK(!run(5200u, moved, kMoved).valid());
+    CHECK(!run(5230u, moved, kMoved).valid());
+    CHECK(run(5260u, moved, kMoved) == moved);
+    cache.note_read_fault(kMoved + kSize, 4u);
+    cache.note_read_fault(0x1000u, 4u);
+    CHECK(run(5261u, moved, kMoved) == moved);
+    CHECK(probes == 0u);
+
+    // One query that already describes more than the budget is kept, and the
+    // following region waits for the next poll.
+    ArenaQueryCache wide;
+    constexpr std::size_t kWide = kArenaScanBudgetBytes + (kArenaScanBudgetBytes / 2u);
+    constexpr std::size_t kTail = kArenaScanBudgetBytes / 2u;
+    const ArenaBounds wide_bounds{kBase, kWide + kTail, 0x2222u};
+    probes = 0u;
+    ArenaQueryCache::Stats wide_stats{};
+    const ArenaBounds wide_first = wide.poll(
+        wide_bounds, 1u,
+        [&](std::uintptr_t cursor) {
+            ++probes;
+            ArenaRegionProbe probe{};
+            probe.acceptable = true;
+            probe.begin = cursor;
+            probe.end = cursor < kBase + kWide ? (kBase + kWide) : (kBase + kWide + kTail);
+            return probe;
+        },
+        &wide_stats);
+    CHECK(!wide_first.valid());
+    CHECK(probes == 1u);
+    CHECK(wide_stats.bytes_probed == kWide);
+    CHECK(wide.cached_prefix_end() == kBase + kWide);
+    const ArenaBounds wide_done = wide.poll(
+        wide_bounds, 2u,
+        [&](std::uintptr_t cursor) {
+            ++probes;
+            ArenaRegionProbe probe{};
+            probe.acceptable = true;
+            probe.begin = cursor;
+            probe.end = kBase + kWide + kTail;
+            return probe;
+        },
+        &wide_stats);
+    CHECK(wide_done == wide_bounds);
+    CHECK(probes == 2u);
+    CHECK(wide_stats.probes == 1u);
+    CHECK(wide_stats.bytes_probed == kTail);
+
+    // A hole, or a probe that throws, drops whatever was cached.
+    ArenaQueryCache broken;
+    const ArenaBounds hole_bounds{kBase, kArenaScanBudgetBytes, 0x3333u};
+    const ArenaBounds hole = broken.poll(hole_bounds, 1u, [](std::uintptr_t cursor) {
+        ArenaRegionProbe probe{};
+        probe.acceptable = true;
+        probe.begin = cursor + 1u;
+        probe.end = cursor + 4096u;
+        return probe;
+    });
+    CHECK(!hole.valid());
+    CHECK(!broken.published());
+    CHECK(broken.cached_region_count() == 0u);
+    const ArenaBounds threw = broken.poll(hole_bounds, 2u, [](std::uintptr_t) -> ArenaRegionProbe {
+        throw std::bad_alloc();
+    });
+    CHECK(!threw.valid());
+    CHECK(!broken.published());
+
+    // Byte scan stays inside the same 1 MiB budget on an arena larger than one poll.
+    FakeArena arena(kArenaScanBudgetBytes * 2u);
+    ArenaScanner scanner;
+    const ArenaOps ops = arena.ops();
+    CHECK(scanner.poll(1.0, 0x3u, true, ops) == 0u);
+    CHECK(scanner.total_scanned_bytes() == kArenaScanBudgetBytes);
+    scanner.reset_scanned_bytes();
+    CHECK(scanner.poll(1.1, 0x3u, true, ops) == 0u);
+    CHECK(scanner.total_scanned_bytes() == kArenaScanBudgetBytes);
+    scanner.reset_scanned_bytes();
+    CHECK(scanner.poll(1.2, 0x3u, true, ops) == 0u);
+    CHECK(scanner.total_scanned_bytes() == 0u);
+}
+
 // ---------------------------------------------------------------------------
 // Sandbox Toys unit tests (physics impulses, tornado, black hole, dash, clamps)
 // ---------------------------------------------------------------------------
@@ -400,6 +573,7 @@ int main(int argc, char** argv) {
     if (suite == "all" || suite == "training") {
         test_training_bounds_and_math();
         test_training_arena_scanner();
+        test_training_query_budget_and_scan_cap();
     }
     if (suite == "all" || suite == "sandbox") {
         test_sandbox_physics_and_clamps();

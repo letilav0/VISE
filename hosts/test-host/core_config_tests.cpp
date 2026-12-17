@@ -466,7 +466,8 @@ bool test_accept_luau_section_and_limits()
         "[luau]\n"
         "max_scripts = 8\n"
         "max_source_bytes = 65536\n"
-        "max_storage_bytes = 262144\n");
+        "max_storage_bytes = 262144\n"
+        "max_memory_bytes = 16777216\n");
     CHECK(result.ok);
     CHECK(result.error.empty());
     CHECK(result.config.tick_hz == 60u);

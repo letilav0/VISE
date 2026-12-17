@@ -8,6 +8,7 @@ add_library(vise_offline_core STATIC
     src/game_files.cpp
     src/kit_atlas.cpp
     src/log_history.cpp
+    src/log_writer.cpp
     src/map_shapes.cpp
     src/swf_raster.cpp
     src/game_ui.cpp
@@ -15,6 +16,7 @@ add_library(vise_offline_core STATIC
     src/game_watchdog.cpp
     src/gps_route.cpp
     src/cash.cpp
+    src/clothing_inventory.cpp
     src/save_blob.cpp
     src/story_flow.cpp
     src/hud_hint.cpp
@@ -42,6 +44,7 @@ add_library(vise_offline_core STATIC
     src/process_scanner.cpp
     src/profile.cpp
     src/spawn_intercept.cpp
+    src/subtitle.cpp
     src/text_labels.cpp
     src/text_messages.cpp
     src/thread_suspend.cpp

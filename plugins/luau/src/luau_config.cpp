@@ -236,6 +236,8 @@ LuauLimits clamp_luau_limits(LuauLimits limits) noexcept
         std::clamp(limits.max_source_bytes, min_max_source_bytes, upper_max_source_bytes);
     limits.max_storage_bytes =
         std::clamp(limits.max_storage_bytes, min_max_storage_bytes, upper_max_storage_bytes);
+    limits.max_memory_bytes =
+        std::clamp(limits.max_memory_bytes, min_max_memory_bytes, upper_max_memory_bytes);
     return limits;
 }
 
@@ -298,6 +300,10 @@ LuauLimits parse_luau_limits_from_ini(std::string_view ini_text) noexcept
                 std::size_t parsed = limits.max_storage_bytes;
                 if (parse_unsigned_clamped(val, min_max_storage_bytes, upper_max_storage_bytes, parsed))
                     limits.max_storage_bytes = parsed;
+            } else if (key == "max_memory_bytes") {
+                std::size_t parsed = limits.max_memory_bytes;
+                if (parse_unsigned_clamped(val, min_max_memory_bytes, upper_max_memory_bytes, parsed))
+                    limits.max_memory_bytes = parsed;
             }
         }
     } catch (...) {

@@ -12,6 +12,33 @@ elseif(MINGW)
     target_link_options(vise_mod_test PRIVATE -municode)
 else()
     target_compile_options(vise_mod_test PRIVATE -Wall -Wextra -Wpedantic)
+
+    add_test(
+        NAME vise.offline.luau_lib.gameplay_helpers
+        COMMAND "$<TARGET_FILE:vise_mod_test>"
+            "${PROJECT_SOURCE_DIR}/tests/luau-lib/gameplay_helpers"
+            --lib "${PROJECT_SOURCE_DIR}/scripts/lib"
+            --natives "${PROJECT_SOURCE_DIR}/profiles/natives.1.0.2.1.json"
+    )
+    set_tests_properties(vise.offline.luau_lib.gameplay_helpers PROPERTIES TIMEOUT 60)
+
+    add_test(
+        NAME vise.offline.luau_lib.game_ui_phone
+        COMMAND "$<TARGET_FILE:vise_mod_test>"
+            "${PROJECT_SOURCE_DIR}/tests/luau-lib/game_ui_phone"
+            --lib "${PROJECT_SOURCE_DIR}/scripts/lib"
+            --natives "${PROJECT_SOURCE_DIR}/profiles/natives.1.0.2.1.json"
+    )
+    set_tests_properties(vise.offline.luau_lib.game_ui_phone PROPERTIES TIMEOUT 60)
+
+    add_test(
+        NAME vise.offline.luau_lib.ui_kit
+        COMMAND "$<TARGET_FILE:vise_mod_test>"
+            "${PROJECT_SOURCE_DIR}/tests/luau-lib/ui_kit"
+            --lib "${PROJECT_SOURCE_DIR}/scripts/lib"
+            --natives "${PROJECT_SOURCE_DIR}/profiles/natives.1.0.2.1.json"
+    )
+    set_tests_properties(vise.offline.luau_lib.ui_kit PROPERTIES TIMEOUT 60)
 endif()
 # The runner loads the Luau plugin from its own folder, so put a copy there in the build tree too.
 if(TARGET vise_luau_plugin)

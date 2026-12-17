@@ -2,7 +2,7 @@
 
 The public interface is `sdk/include/vise.h`. `vise.hpp` is a header-only C++20 wrapper over the same types. Nothing in the wrapper crosses a DLL boundary as a C++ object: no STL containers, no exceptions, no vtables of our own.
 
-Current version: **1.7** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 7`). ABI 1.7 is strictly append-only and remains backward compatible with compiled ABI 1.0–1.6 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
+Current version: **1.8** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 8`). ABI 1.8 is strictly append-only and remains backward compatible with compiled ABI 1.0–1.7 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
 
 ## Game UI bridge
 
@@ -86,6 +86,13 @@ ABI 1.6 appends game function hooks directly after `return_to_pause_entry` on `v
 ABI 1.7 appends host log reading directly after `unregister_hook` on `vise_host_api_v1` (`"log_read"` capability):
 
 - `read_log(ctx, after_sequence, fn, user, out_last_sequence)` — delivers every stored line the host wrote to `vise.log` (from the core and from every plugin) whose sequence is greater than `after_sequence`, oldest first, to `fn(user, sequence, level, message)`. `message` is borrowed for the call and has no `[LEVEL]` prefix or line break. A message with line breaks is stored one line per entry. The host keeps the newest `VISE_LOG_HISTORY_LINES` (512) lines, each cut to `VISE_LOG_HISTORY_LINE_BYTES` (2048) bytes on a UTF-8 boundary, starting before the first plugin loads. Pass `0` to read all of them; `*out_last_sequence` receives the last sequence delivered (or `after_sequence` when nothing is newer), so pass it back next time. A gap between `after_sequence` and the first sequence delivered means older lines left the history unread. Safe from any thread, including `vise_plugin_init`; `fn` runs synchronously on the calling thread outside host locks, and lines it logs arrive on a later call. Returns `VISE_ERR_INVALID_ARG` for a null `fn` and `VISE_ERR_UNAVAILABLE` after the plugin stopped or when the host keeps no history. `vise-console` uses it to show `vise.log` in the console.
+
+ABI 1.8 appends sized, weighted text directly after `measure_text` on `vise_draw_api_v1` (the HUD draw table; check `draw->size >= offsetof(vise_draw_api_v1, measure_text_px) + sizeof(void *)` before calling):
+
+- `draw_text_px(ctx, x, y, text, size_px, weight, r, g, b, a, align)` draws in the overlay's default typeface (Segoe UI) at `size_px` pixels and `VISE_TEXT_WEIGHT_REGULAR`, `_SEMIBOLD` or `_BOLD` (any other value draws regular). Glyphs come from fonts rasterised at, or within an eighth of, the size asked for and at the backbuffer's pixel density, and the origin snaps to whole backbuffer pixels, so small HUD text stays sharp. A weight is rasterised the first time it is asked for and shows from the next frame; until then, and for characters outside Latin-1, Latin Extended-A and General Punctuation, the text is drawn in the regular default font. A `size_px` that is not finite and positive draws nothing.
+- `measure_text_px(ctx, text, size_px, weight, out_width, out_height)` measures the same way (`0` for an invalid size).
+
+`draw_text` and `measure_text` also draw the default font from the nearest rasterised size now, so `font_scale` text is sharp too.
 
 Arguments and return values cross `invoke_native` and `invoke_interface` through the fixed-capacity, allocation-free `vise_native_ctx_v1` struct (`size`, `arg_count` up to `VISE_NATIVE_MAX_ARGS = 16`, `return_count` up to `VISE_NATIVE_MAX_RETURNS = 4`, `flags = 0`, `args[16]`, `returns[4]`). Each 64-bit slot matches an 8-byte RAGE script stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). Plugins must check `query_capability("natives")` before calling native APIs and may call `invoke_native` / `invoke_interface` only on the active script thread (`VISE_ERR_UNAVAILABLE` during init, overlay UI dispatch, and shutdown). See [docs/natives-abi-1.1.md](natives-abi-1.1.md) for slot encoding rules and error codes.
 

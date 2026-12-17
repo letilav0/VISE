@@ -41,6 +41,14 @@ typedef void (VISE_CALL *vise_compat_vicehook_set_native_exists_fn)(
 typedef int (VISE_CALL *vise_compat_vicehook_get_stats_fn)(
     vise_vh_compat_stats_v1* out_stats);
 
+/* Host calls this after a game-script native returns. `ret` is the first result cell. */
+typedef void (VISE_CALL *vise_vh_native_post_fn)(
+    void* post_ctx,
+    uint64_t native_id,
+    const uint64_t* args,
+    uint32_t argc,
+    uint64_t ret);
+
 typedef struct vise_vh_compat_services_v1 {
     uint32_t size;
     uint32_t live_game;
@@ -69,6 +77,20 @@ typedef struct vise_vh_compat_services_v1 {
     int (VISE_CALL *layer_update)(void* ctx, const uint8_t* rgba,
                                   uint32_t width, uint32_t height, uint32_t stride_bytes);
     int (VISE_CALL *layer_draw)(void* ctx, float x, float y, float w, float h);
+    /* Optional v0.10.1 service hooks. Callers with older struct sizes omit them;
+     * when null, the bridge falls back to vise_core.dll exports where available. */
+    int (VISE_CALL *get_gameui_api)(void* ctx, void* out_api, uint32_t api_size);
+    int (VISE_CALL *set_flow_running)(void* ctx, int run);
+    /* Legacy registration. Nonzero means the host accepted the id. It does not
+     * by itself deliver post-calls. A null function is a refusal. */
+    int (VISE_CALL *native_watch)(void* ctx, uint64_t id, int add);
+    /* Optional. Present when `size` covers this field. The bridge passes `post`;
+     * the host calls it after a game-script native returns:
+     *   post(post_ctx, native_id, args, argc, ret)
+     * `ret` is the first result cell. Returns nonzero only when those calls will
+     * actually be delivered. A null function is a refusal, same as a short struct. */
+    int (VISE_CALL *native_watch_tap)(void* ctx, uint64_t id, int add,
+                                      vise_vh_native_post_fn post, void* post_ctx);
 } vise_vh_compat_services_v1;
 
 typedef void (VISE_CALL *vise_vh_on_load_fn)(void);

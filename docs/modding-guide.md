@@ -1,6 +1,6 @@
 # Building Mods for VISE
 
-This guide covers writing, validating, and testing both **Luau scripts** (`.luau`) with the VS Code Modder Kit (`sdk/vscode/` + `sdk/luau/vise.d.luau`) and **native plugins** (`.asi` on Windows x64 or `.so` on Linux x64 in C++20 or C11) against VISE's public `C ABI 1.6`, invoking any of the **6,829** binary-audited `1.0.2.1` natives via `<vise_game.hpp>`, `<vise_natives.hpp>`, or `vise.native.*`, avoiding critical **GTA VI `1.0.2.1` Modder Gotchas**, building HUD/menu overlays, configuring `vise.ini`, and diagnosing plugin load or runtime faults.
+This guide covers writing, validating, and testing both **Luau scripts** (`.luau`) with the VS Code Modder Kit (`sdk/vscode/` + `sdk/luau/vise.d.luau`) and **native plugins** (`.asi` on Windows x64 or `.so` on Linux x64 in C++20 or C11) against VISE's public `C ABI 1.7`, invoking any of the **6,829** binary-audited `1.0.2.1` natives via `<vise_game.hpp>`, `<vise_natives.hpp>`, or `vise.native.*`, avoiding critical **GTA VI `1.0.2.1` Modder Gotchas**, building HUD/menu overlays, configuring `vise.ini`, and diagnosing plugin load or runtime faults.
 
 For deeper specifications, see the [Getting Started Guide](getting-started.md), [C ABI Specification](abi.md), [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md), [ViceHook & ScriptHook-VI Compatibility Layer](compat-layer.md), [GTA VI `1.0.2.1` ECS & Engine Reference](architecture/gta6-scarlett-ecs-reference.md), [Installer & Diagnostics CLI (`vise-manage`)](installer-cli.md), [Linux Compatibility Runner Guide (`LD_PRELOAD`)](linux-runner-guide.md), and [Luau Plugin Guide](../plugins/luau/README.md).
 
@@ -33,8 +33,8 @@ Scaffold a ready-to-build **C++20**, **strict C11**, or **hot-reloadable Luau** 
 
 | Template (`-Language` / `--lang`) | Generated Files | Highlights |
 | :--- | :--- | :--- |
-| `cpp` | `CMakeLists.txt`, `src/plugin.cpp`, `README.md` | C++20 ABI 1.6 plugin using `find_package(VISE 0.1 CONFIG)` or `VISE_ROOT/sdk/include`, compile-time `PLAYER`/`ENTITY`/`CLOCK` natives, offline-safe guard, `/W4 /WX` clean |
-| `c` | `CMakeLists.txt`, `src/plugin.c`, `README.md` | Strict C11 ABI 1.6 plugin using `VISE_PLUGIN_ENTRY`/`VISE_PLUGIN_SHUTDOWN`, `register_tick`, `log`, and `resolve_native_name` |
+| `cpp` | `CMakeLists.txt`, `src/plugin.cpp`, `README.md` | C++20 ABI 1.7 plugin using `find_package(VISE 0.1 CONFIG)` or `VISE_ROOT/sdk/include`, compile-time `PLAYER`/`ENTITY`/`CLOCK` natives, offline-safe guard, `/W4 /WX` clean |
+| `c` | `CMakeLists.txt`, `src/plugin.c`, `README.md` | Strict C11 ABI 1.7 plugin using `VISE_PLUGIN_ENTRY`/`VISE_PLUGIN_SHUTDOWN`, `register_tick`, `log`, and `resolve_native_name` |
 | `luau` | `<slug>.luau`, `.luaurc`, `.vscode/settings.json`, `README.md` | Offline-safe starter with `vise.native.available()`, `vise.on_tick`, `vise.input` edge detection, `vise.ui.on_hud` + `vise.ui.on_menu`, and `luau-lsp` pointing to `sdk/luau/vise.d.luau` |
 
 Both scaffolders validate the mod name, auto-detect the VISE SDK root (overridable via `-ViseRoot` / `--vise-root`), and refuse to overwrite a non-empty target directory unless `-Force` / `--force` is passed.
@@ -200,7 +200,7 @@ The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `c
 | Script source size (`VISE_LUAU_MAX_SOURCE_BYTES`) | `256 KiB` (`262,144` bytes) |
 | Tick handlers per script | `8` (`vise.on_tick` allowed during init only) |
 | Unload handlers per script | `8` (`vise.on_unload` allowed at any time) |
-| Interpreter memory quota | `8 MiB` per script VM (counts Luau's object pages, not only live data) |
+| Interpreter memory budget | `16 MiB` per script VM (counts Luau's object pages, not only live data); `max_memory_bytes` in `vise.ini`, clamped to `8 MiB .. 32 MiB` |
 | Execution budget | `120,000` VM safepoints per tick handler resume, timer, or event callback. A callback that runs out is stopped and the log says so, then names where it was, one frame per line (`  at mymod.luau:42 function rebuild_list`), so long loops can be split with `vise.wait(0)` or `vise.timer.after`. |
 | `WAIT(ms)` / `vise.wait(ms)` range | `0` to `60,000` ms (finite number) |
 | Log budget | `16` buffered messages during init, `16` per tick, `256` bytes max per line. Lines past the budget are dropped, and the next tick logs a warning saying how many. |
@@ -211,7 +211,7 @@ The Luau interpreter starts with **no OS/IO libraries** (`os`, `io`, `debug`, `c
 
 ## 2. Building a Native `.asi` / `.so` Mod (C++20 & C11)
 
-Native plugins communicate with VISE strictly through the versioned C ABI (`sdk/include/vise.h`, currently **ABI 1.6**, strictly append-only and backward compatible with ABI 1.0–1.5 plugins). No C++ runtime objects, STL types, or exceptions cross the module boundary.
+Native plugins communicate with VISE strictly through the versioned C ABI (`sdk/include/vise.h`, currently **ABI 1.7**, strictly append-only and backward compatible with ABI 1.0–1.6 plugins). No C++ runtime objects, STL types, or exceptions cross the module boundary.
 
 ### Complete Standalone C++20 Examples (`examples/`)
 
@@ -244,7 +244,7 @@ Link one of the header-only CMake targets (no runtime `.lib` required):
 - `vise::luau_host_api` — Optional Luau cooperating-host header (`<vise_luau.h>`)
 
 > [!NOTE]
-> The CMake package version follows the `0.1` release line (`find_package(VISE 0.1 CONFIG REQUIRED)`), while the binary plugin contract is `C ABI 1.6` (`VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR == 6`). Compiled ABI `1.0–1.5` plugins remain compatible on `1.6` hosts.
+> The CMake package version follows the `0.1` release line (`find_package(VISE 0.1 CONFIG REQUIRED)`), while the binary plugin contract is `C ABI 1.7` (`VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR == 7`). Compiled ABI `1.0–1.6` plugins remain compatible on `1.7` hosts.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)

@@ -18,7 +18,7 @@ You do **not** have to rewrite working mods on day one. VISE runs existing **Vic
 2. Drop your unmodified ViceHook `.asi` into `plugins/`.
 3. `vise_core.dll` preloads and binds `ViceHook.dll` to VISE Core ABI 1.6 before scanning `plugins/`, so Windows resolves your `.asi`'s `ViceHook.dll` imports directly to VISE's bridge.
 
-The bridge exposes the ViceHook 0.9.1 C ABI, including `ViceHookOnLoad` support for VISE-managed plugins. Run game natives from a registered script fiber. For 1.0.2.1 mission replay and the limits of story graph command support, see the [ViceHook export and command tables](compat-layer.md#1-vicehook-vicehookdll--vicehooklib).
+The bridge exposes the ViceHook 0.10.1 C ABI (77 exports, `getHookVersion` = `0x000A01`), including `ViceHookOnLoad` support for VISE-managed plugins. Run game natives from a registered script fiber. For 1.0.2.1 mission replay and the limits of story graph command support, see the [ViceHook export and command tables](compat-layer.md#1-vicehook-vicehookdll--vicehooklib).
 4. Reference source template: [`examples/compat-vicehook-sample/`](../examples/compat-vicehook-sample/README.md) (`sdk/compat/vicehook/`).
 
 ### Incremental C++ Migration Helper
@@ -28,7 +28,7 @@ If you are ready to drop the `ViceHook.dll` import but want familiar helpers (`E
 
 ## 2. Side-by-Side API Cheat Sheet
 
-| Capability | ViceHook (`<vicehook/main.h>`) | ScriptHook-VI (`<shvi/shvi.hpp>`) | VISE C++20 ABI 1.6 (`<vise.hpp>`, `<vise_game.hpp>`) | VISE Luau (`scripts/*.luau`) |
+| Capability | ViceHook (`<vicehook/main.h>`) | ScriptHook-VI (`<shvi/shvi.hpp>`) | VISE C++20 ABI 1.7 (`<vise.hpp>`, `<vise_game.hpp>`) | VISE Luau (`scripts/*.luau`) |
 | :--- | :--- | :--- | :--- | :--- |
 | **Entry / Unload** | `DllMain(ATTACH / DETACH)` | `shvi_plugin_load(api)` / `shvi_plugin_unload()` | `vise_plugin_init(host, info)` / `vise_plugin_shutdown(host)` | Top-level chunk (auto-cleaned on reload) |
 | **Cooperative Fibers** | `scriptRegister(mod, fn)` + `WAIT(ms)` | `api->script_register(mod, fn, u)` + `shvi::wait(ms)` | `host.register_script(fn, u)` + `host.script_wait(ms)` | `vise.timer.after(ms, fn)` / `vise.timer.every(ms, fn)` |

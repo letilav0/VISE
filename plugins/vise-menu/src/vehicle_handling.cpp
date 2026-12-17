@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -37,6 +38,58 @@ constexpr DWORD kReadMask =
 constexpr DWORD kWriteMask =
     PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
+constexpr DWORD kExecMask =
+    PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
+struct RegionCacheEntry {
+    uintptr_t base = 0u;
+    uintptr_t end = 0u;
+    DWORD protect = 0u;
+};
+
+struct LocalRegionCache {
+    static constexpr size_t kSlots = 8u;
+    std::array<RegionCacheEntry, kSlots> entries{};
+    size_t count = 0u;
+    size_t next_evict = 0u;
+
+    void clear() noexcept {
+        count = 0u;
+        next_evict = 0u;
+    }
+
+    bool check(uintptr_t addr, size_t bytes, DWORD required_mask) noexcept {
+        if (addr < 0x10000u || bytes == 0u ||
+            addr > std::numeric_limits<uintptr_t>::max() - bytes ||
+            (addr + bytes) > (kMaxUserAddr + 1u)) {
+            return false;
+        }
+        const uintptr_t end = addr + bytes;
+        for (size_t i = 0u; i < count; ++i) {
+            const auto& e = entries[i];
+            if (addr >= e.base && end <= e.end) {
+                return (e.protect & required_mask) != 0u;
+            }
+        }
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi))) {
+            return false;
+        }
+        if (mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u) {
+            return false;
+        }
+        const uintptr_t region_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const uintptr_t region_end = region_base + mbi.RegionSize;
+        if (end > region_end) {
+            return false;
+        }
+        const size_t slot = (count < kSlots) ? count++ : (next_evict++ % kSlots);
+        entries[slot] = RegionCacheEntry{region_base, region_end, mbi.Protect};
+        return (mbi.Protect & required_mask) != 0u;
+    }
+};
+
 bool addr_in_region(uintptr_t addr, size_t bytes, DWORD required_mask) noexcept {
     if (addr < 0x10000u || bytes == 0u ||
         addr > std::numeric_limits<uintptr_t>::max() - bytes ||
@@ -54,6 +107,25 @@ bool addr_in_region(uintptr_t addr, size_t bytes, DWORD required_mask) noexcept 
     }
     const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
     return (addr + bytes) <= region_end;
+}
+
+template <typename T>
+bool seh_read_cached(uintptr_t addr, T& out, LocalRegionCache& cache) noexcept {
+    if (!cache.check(addr, sizeof(T), kReadMask)) {
+        return false;
+    }
+#if defined(_MSC_VER)
+    __try {
+        std::memcpy(&out, reinterpret_cast<const void*>(addr), sizeof(T));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        cache.clear();
+        return false;
+    }
+#else
+    std::memcpy(&out, reinterpret_cast<const void*>(addr), sizeof(T));
+    return true;
+#endif
 }
 
 template <typename T>
@@ -92,18 +164,21 @@ bool seh_write(uintptr_t addr, const T& val) noexcept {
 #endif
 }
 
-bool match_entry_bytes(uintptr_t base, uintptr_t rva, const uint8_t* expected, size_t len) noexcept {
-    if (!is_exec_rva(rva) || len > 32u) {
+bool match_entry_bytes(uintptr_t base, uintptr_t rva, const uint8_t* expected, size_t len,
+                       LocalRegionCache& cache) noexcept {
+    if (len == 0u || len > 32u || rva >= 0x0B06D000u) {
+        return false;
+    }
+    if (!cache.check(base + rva, len, kExecMask) ||
+        !cache.check(base + rva, len, kReadMask)) {
         return false;
     }
     uint8_t actual[32]{};
-    if (!addr_in_region(base + rva, len, kReadMask)) {
-        return false;
-    }
 #if defined(_MSC_VER)
     __try {
         std::memcpy(actual, reinterpret_cast<const void*>(base + rva), len);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        cache.clear();
         return false;
     }
 #else
@@ -112,7 +187,17 @@ bool match_entry_bytes(uintptr_t base, uintptr_t rva, const uint8_t* expected, s
     return std::memcmp(actual, expected, len) == 0;
 }
 
+std::atomic<uintptr_t> g_verified_prologue_base{0u};
+std::atomic<int> g_verified_prologue_state{0}; // 0 = unchecked, 1 = verified ok, -1 = failed
+
 bool verify_1021_stance_prologues(uintptr_t base) noexcept {
+    if (g_verified_prologue_base.load(std::memory_order_acquire) == base) {
+        const int st = g_verified_prologue_state.load(std::memory_order_acquire);
+        if (st != 0) {
+            return st > 0;
+        }
+    }
+
     static constexpr uint8_t kSigResolve[]  = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x76, 0x22, 0x70, 0xFF, 0x48, 0x85};
     static constexpr uint8_t kSigC32[]      = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00};
     static constexpr uint8_t kSigWheel[]    = {0x41, 0x89, 0xD0, 0x41, 0x8D, 0x40, 0xE2, 0x83, 0xF8, 0x15, 0x77, 0x21};
@@ -121,17 +206,24 @@ bool verify_1021_stance_prologues(uintptr_t base) noexcept {
     static constexpr uint8_t kSigRigA[]     = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48};
     static constexpr uint8_t kSigRigB[]     = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53};
 
-    return match_entry_bytes(base, kRvaVehResolve,     kSigResolve, sizeof(kSigResolve)) &&
-           match_entry_bytes(base, kRvaVehC32Get,      kSigC32,     sizeof(kSigC32)) &&
-           match_entry_bytes(base, kRvaVehWheelGet,    kSigWheel,   sizeof(kSigWheel)) &&
-           match_entry_bytes(base, kRvaWheelHeightSet, kSigHeight,  sizeof(kSigHeight)) &&
-           match_entry_bytes(base, kRvaWheelVisualH,   kSigVisualH, sizeof(kSigVisualH)) &&
-           match_entry_bytes(base, kRvaRigUpdaterA,    kSigRigA,    sizeof(kSigRigA)) &&
-           match_entry_bytes(base, kRvaRigUpdaterB,    kSigRigB,    sizeof(kSigRigB));
+    LocalRegionCache cache{};
+    const bool ok =
+        match_entry_bytes(base, kRvaVehResolve,     kSigResolve, sizeof(kSigResolve), cache) &&
+        match_entry_bytes(base, kRvaVehC32Get,      kSigC32,     sizeof(kSigC32),     cache) &&
+        match_entry_bytes(base, kRvaVehWheelGet,    kSigWheel,   sizeof(kSigWheel),   cache) &&
+        match_entry_bytes(base, kRvaWheelHeightSet, kSigHeight,  sizeof(kSigHeight),  cache) &&
+        match_entry_bytes(base, kRvaWheelVisualH,   kSigVisualH, sizeof(kSigVisualH), cache) &&
+        match_entry_bytes(base, kRvaRigUpdaterA,    kSigRigA,    sizeof(kSigRigA),    cache) &&
+        match_entry_bytes(base, kRvaRigUpdaterB,    kSigRigB,    sizeof(kSigRigB),    cache);
+
+    g_verified_prologue_state.store(ok ? 1 : -1, std::memory_order_relaxed);
+    g_verified_prologue_base.store(base, std::memory_order_release);
+    return ok;
 }
 
 bool seh_resolve_four_wheels(uintptr_t base,
                              vise::NativeHandle veh,
+                             LocalRegionCache& cache,
                              uintptr_t& out_veh_ptr,
                              uintptr_t& out_c32_ptr,
                              uint64_t& out_model_hash,
@@ -163,9 +255,9 @@ bool seh_resolve_four_wheels(uintptr_t base,
         uintptr_t model_info = 0u;
         uint64_t model_hash = 0u;
         uint32_t ecs_handle = 0u;
-        if (!seh_read(veh_ptr + 0x20u, model_info) || model_info == 0u ||
-            !seh_read(model_info + 0x60u, model_hash) || model_hash == 0u ||
-            !seh_read(veh_ptr + 0x9Cu, ecs_handle) || ecs_handle == 0u) {
+        if (!seh_read_cached(veh_ptr + 0x20u, model_info, cache) || model_info == 0u ||
+            !seh_read_cached(model_info + 0x60u, model_hash, cache) || model_hash == 0u ||
+            !seh_read_cached(veh_ptr + 0x9Cu, ecs_handle, cache) || ecs_handle == 0u) {
             return false;
         }
 
@@ -175,7 +267,8 @@ bool seh_resolve_four_wheels(uintptr_t base,
         }
         uint32_t wheel_count = 0u;
         uint32_t c32_flags = 0u;
-        if (!seh_read(c32 + 0x94u, wheel_count) || !seh_read(c32 + 0x10u, c32_flags)) {
+        if (!seh_read_cached(c32 + 0x94u, wheel_count, cache) ||
+            !seh_read_cached(c32 + 0x10u, c32_flags, cache)) {
             return false;
         }
 
@@ -194,6 +287,7 @@ bool seh_resolve_four_wheels(uintptr_t base,
         return true;
 #if defined(_MSC_VER)
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        cache.clear();
         return false;
     }
 #endif
@@ -206,12 +300,13 @@ bool seh_call_height_setters(uintptr_t base,
     if (!std::isfinite(value) || std::fabs(value) > 1.0f) {
         return false;
     }
+    LocalRegionCache cache{};
     uintptr_t info = 0u;
     float authored = 0.0f;
     float secondary = 0.0f;
-    if (!seh_read(runtime + 0x08u, info) || info == 0u ||
-        !seh_read(info + 0x9Cu, authored) || !std::isfinite(authored) ||
-        !seh_read(runtime + 0x4Cu, secondary) || !std::isfinite(secondary)) {
+    if (!seh_read_cached(runtime + 0x08u, info, cache) || info == 0u ||
+        !seh_read_cached(info + 0x9Cu, authored, cache) || !std::isfinite(authored) ||
+        !seh_read_cached(runtime + 0x4Cu, secondary, cache) || !std::isfinite(secondary)) {
         return false;
     }
     const float visual_total = authored + value + secondary;
@@ -256,8 +351,9 @@ bool ops_observe_vehicle(void*, vise::NativeHandle veh, ObservedFourWheelVehicle
     if (base == 0u) {
         return false;
     }
+    LocalRegionCache cache{};
     std::array<uintptr_t, 4> wheel_ptrs{};
-    if (!seh_resolve_four_wheels(base, veh, out.vehicle_addr, out.c32_addr, out.model_hash,
+    if (!seh_resolve_four_wheels(base, veh, cache, out.vehicle_addr, out.c32_addr, out.model_hash,
                                  out.wheel_count, out.native_lowered_mode, wheel_ptrs)) {
         return false;
     }
@@ -282,17 +378,17 @@ bool ops_observe_vehicle(void*, vise::NativeHandle veh, ObservedFourWheelVehicle
         uint32_t slot = 0u;
         uint32_t rig_flags = 0u;
 
-        if (!seh_read(wheel + 0x1160u, owner) || owner != out.vehicle_addr ||
-            !seh_read(wheel + 0x1180u, runtime) || runtime == 0u ||
-            !seh_read(runtime + 0x08u, info) || info == 0u ||
-            !seh_read(runtime + 0x48u, orig_height) || !std::isfinite(orig_height) || std::fabs(orig_height) > 1.0f ||
-            !seh_read(runtime + 0x4Cu, secondary) || !std::isfinite(secondary) ||
-            !seh_read(info + 0x9Cu, authored) || !std::isfinite(authored) ||
-            !seh_read(wheel + 0xC10u, capacity) || capacity != 7u ||
-            !seh_read(wheel + 0xC14u, count) || count == 0u || count > capacity ||
-            !seh_read(wheel + 0x1010u, slot) || slot >= count ||
-            !seh_read(wheel + 0xC08u, override_ptr) || override_ptr == 0u ||
-            !seh_read(wheel + 0x1198u, rig_flags)) {
+        if (!seh_read_cached(wheel + 0x1160u, owner, cache) || owner != out.vehicle_addr ||
+            !seh_read_cached(wheel + 0x1180u, runtime, cache) || runtime == 0u ||
+            !seh_read_cached(runtime + 0x08u, info, cache) || info == 0u ||
+            !seh_read_cached(runtime + 0x48u, orig_height, cache) || !std::isfinite(orig_height) || std::fabs(orig_height) > 1.0f ||
+            !seh_read_cached(runtime + 0x4Cu, secondary, cache) || !std::isfinite(secondary) ||
+            !seh_read_cached(info + 0x9Cu, authored, cache) || !std::isfinite(authored) ||
+            !seh_read_cached(wheel + 0xC10u, capacity, cache) || capacity != 7u ||
+            !seh_read_cached(wheel + 0xC14u, count, cache) || count == 0u || count > capacity ||
+            !seh_read_cached(wheel + 0x1010u, slot, cache) || slot >= count ||
+            !seh_read_cached(wheel + 0xC08u, override_ptr, cache) || override_ptr == 0u ||
+            !seh_read_cached(wheel + 0x1198u, rig_flags, cache)) {
             return false;
         }
 
@@ -301,8 +397,8 @@ bool ops_observe_vehicle(void*, vise::NativeHandle veh, ObservedFourWheelVehicle
 
         float orig_x = 0.0f;
         WheelBasisMatrix orig_basis{};
-        if (!seh_read(root_x_addr, orig_x) || !std::isfinite(orig_x) || std::fabs(orig_x) > 5.0f ||
-            !seh_read(basis_addr, orig_basis) || !wheel_basis_valid(orig_basis)) {
+        if (!seh_read_cached(root_x_addr, orig_x, cache) || !std::isfinite(orig_x) || std::fabs(orig_x) > 5.0f ||
+            !seh_read_cached(basis_addr, orig_basis, cache) || !wheel_basis_valid(orig_basis)) {
             return false;
         }
 

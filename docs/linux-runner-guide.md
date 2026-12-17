@@ -2,7 +2,7 @@
 
 This guide explains how to build, install, diagnose, and run VISE on Linux and SteamOS — both with the native Linux `LD_PRELOAD` runtime (`libvise_core.so`) for **PengVIn** (native ELF), **`xmem`**, and Linux Vesper, and with **PengVIn** or Windows forks running under **Proton / Wine**.
 
-VISE is MIT-licensed and never patches or redistributes runner binaries or title assets. `libvise_core.so` attaches cleanly at process startup via the dynamic linker, discovers the mapped PE64 title image through `/proc/self/maps`, enumerates embedded `.pdata` native handlers, isolates plugin faults with POSIX signal telemetry, and hosts native ABI 1.6 plugins (`plugins/*.so`) alongside hot-reloadable Luau mods (`scripts/*.luau`).
+VISE is MIT-licensed and never patches or redistributes runner binaries or title assets. `libvise_core.so` attaches cleanly at process startup via the dynamic linker, discovers the mapped PE64 title image through `/proc/self/maps`, enumerates embedded `.pdata` native handlers, isolates plugin faults with POSIX signal telemetry, and hosts native ABI 1.7 plugins (`plugins/*.so`) alongside hot-reloadable Luau mods (`scripts/*.luau`).
 
 ---
 
@@ -34,7 +34,7 @@ LD_PRELOAD=./libvise_core.so ./xmem ...
             ├─ Polls /proc/self/maps until target PE64 image matches
             │    (SizeOfImage, COFF TimeDateStamp, executable code region, script_tick prologue)
             ├─ Verifies named native RVAs and discovers all 6,829 .pdata natives
-            ├─ Attaches ABI 1.6 NativeRegistry ({ args, result, arg_count, pad } via ms_abi)
+            ├─ Attaches ABI 1.7 NativeRegistry ({ args, result, arg_count, pad } via ms_abi)
             ├─ Loads <root>/plugins/*.so in lexicographical order via dlopen
             │    (every plugin init/tick/UI/shutdown callback runs inside POSIX signal isolation)
             ├─ Discovers optional vise_luau_watch_directory via dlsym and watches <root>/scripts/
@@ -131,7 +131,7 @@ Artifacts produced:
 - `build-linux/adapters/linux_preload/libvise_core.so` — the `LD_PRELOAD` runtime shared library
 - `build-linux/plugins/luau/libvise-luau.so` — the native Linux first-party Luau scripting plugin (`vise_plugin_init`, `vise_luau_watch_directory`, etc.)
 - `build-linux/adapters/linux_preload/vise_linux_portability_tests` — CTest unit suite (`vise.adapter.linux_portability`) verifying `/proc/self/maps` parsing, `rw-p` heap rejection, PE64 `.pdata` scanning, GTA VI short/near `js` hash extraction, and near-RIP detour encoding
-- `build-linux/hosts/test-host/luau/vise_offline_luau` — CTest suite (`vise.offline.luau_*`) verifying Luau sandboxing, coroutine `WAIT()` scheduling, hot-reload directory watching, ABI 1.6 native marshaling, and UI bridge lifecycle
+- `build-linux/hosts/test-host/luau/vise_offline_luau` — CTest suite (`vise.offline.luau_*`) verifying Luau sandboxing, coroutine `WAIT()` scheduling, hot-reload directory watching, ABI 1.7 native marshaling, and UI bridge lifecycle
 
 > **Note:** The portable library (`vise_linux_preload_portable`) and `vise.adapter.linux_portability` test suite also build and run on Windows x64 so regressions are caught on both platforms.
 
@@ -310,7 +310,7 @@ When `libvise_core.so` matches the title image and loads `plugins/*.so`, it auto
 
 ## 6. Writing Linux `.so` Plugins
 
-Linux plugins use the exact same VISE ABI 1.6 header (`<vise.h>` / `<vise.hpp>`) as Windows `.asi` plugins:
+Linux plugins use the exact same VISE ABI 1.7 header (`<vise.h>` / `<vise.hpp>`) as Windows `.asi` plugins:
 
 ```cpp
 #include <vise.hpp>

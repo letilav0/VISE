@@ -110,7 +110,7 @@ VISE attaches on Windows through the runner directory's `xinput1_4.dll` proxy. A
 │   ├── 1.0.2.1.json                # PE identity + script_tick hook descriptor
 │   └── natives.1.0.2.1.json        # Verified 1.0.2.1 native hash/name/RVA catalog
 ├── plugins/
-│   ├── hello.asi                   # Sample C/C++ ABI 1.6 plugin
+│   ├── hello.asi                   # Sample C/C++ ABI 1.7 plugin
 │   ├── vise-luau.asi               # Hot-reloadable Luau runtime
 │   ├── vise-menu.asi               # F4 in-game trainer menu
 │   ├── vise-mnk.asi                # PC Mouse & Keyboard plugin
@@ -212,13 +212,13 @@ For read-only health checks, plugin/script inventories, and log diagnostics in J
 
 Multiple modding frameworks cannot safely own `xinput1_4.dll` at the same time — overwriting `xinput1_4.dll` silently disables whichever framework was replaced, and installing competing inline detours on `scrThread_interp` (RVA `0x03DE2550`) or `IDXGISwapChain3::Present` causes crashes or double-dispatch.
 
-### Recommended Integration Model: VISE C ABI 1.6 Bridge Plugin
+### Recommended Integration Model: VISE C ABI 1.7 Bridge Plugin
 
-Instead of replacing `xinput1_4.dll`, ship third-party hook adapters or compatibility shims (for example, a ViceHook or Kerosene loader bridge) as a **VISE C ABI 1.6 plugin** inside `plugins/*.asi`:
+Instead of replacing `xinput1_4.dll`, ship third-party hook adapters or compatibility shims (for example, a ViceHook or Kerosene loader bridge) as a **VISE C ABI 1.7 plugin** inside `plugins/*.asi`:
 
 - **Single entry proxy:** VISE owns `xinput1_4.dll` -> `vise_core.dll`, PE image matching (`VirtualQuery` + `profiles/1.0.2.1.json`), `.pdata` native discovery (`6,829 / 6,829` live handlers), SEH/POSIX fault containment, and the `0x03DE2550` script-thread tick bridge.
 - **Deterministic load order:** `vise_core.dll` loads every `plugins/*.asi` in lexicographical order after the title PE is matched.
-- **Zero raw ABI coupling:** The bridge plugin links only against `sdk/include/vise.h` (or `vise.hpp`), negotiates ABI 1.6 (strictly backward compatible with ABI 1.0–1.5) at startup, and forwards native calls / ticks cleanly through `vise_host_api_v1`:
+- **Zero raw ABI coupling:** The bridge plugin links only against `sdk/include/vise.h` (or `vise.hpp`), negotiates ABI 1.7 (strictly backward compatible with ABI 1.0–1.6) at startup, and forwards native calls / ticks cleanly through `vise_host_api_v1`:
 
 ```c
 #include <vise.h>
@@ -262,7 +262,7 @@ vise_plugin_init(const vise_host_api_v1 *host, vise_plugin_info_v1 *info)
 2. **If a user already has an unrelated `xinput1_4.dll`** before installing VISE, preserve it as `xinput1_4.dll.pre-vise.bak` (as `Install-VISE.cmd` does) and restore it on uninstall.
 3. **Avoid duplicate overlays:** if a third-party plugin renders its own DX12 overlay, keep `enable_overlay = false` in `vise.ini` or route UI drawing through VISE's `register_ui` / Luau UI bridge.
 
-See [`docs/abi.md`](abi.md) and [`docs/natives-abi-1.1.md`](natives-abi-1.1.md) for the complete C ABI 1.6 contract and native dispatch spec.
+See [`docs/abi.md`](abi.md) and [`docs/natives-abi-1.1.md`](natives-abi-1.1.md) for the complete C ABI 1.7 contract and native dispatch spec.
 
 ---
 

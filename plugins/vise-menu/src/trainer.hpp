@@ -30,6 +30,7 @@
 #include "vehicle_favorites.hpp"
 #include "vehicle_spawn_timing.hpp"
 #include "vehicle_handling.hpp"
+#include "hover_preview.hpp"
 #include "wardrobe_catalog_data.hpp"
 #include "wardrobe_random.hpp"
 
@@ -45,6 +46,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -525,6 +527,10 @@ public:
 
     // Thread-safe overlay UI input state (used to suppress Freecam hotkeys during menu search).
     void set_menu_input_state(bool menu_open, bool search_active) noexcept;
+    // Overlay thread publishes the page currently on screen. The script thread
+    // uses it to skip story-node polling on every other menu.
+    void set_open_menu_page(std::string_view page_id);
+    void set_hover_preview_selection(HoverPreviewSelection selection);
     void set_active_gamepad_info(GamepadKind kind, GamepadBackend backend, std::string device_name);
     [[nodiscard]] GamepadKind active_gamepad_kind() const noexcept;
     [[nodiscard]] GamepadBackend active_gamepad_backend() const noexcept;
@@ -599,7 +605,7 @@ public:
     [[nodiscard]] std::size_t live_object_models_count() const;
 
     // -----------------------------------------------------------------------
-    // Manual Ped Model Changer (Crash-free TLS task-token spawner + 2,319 named peds)
+    // Manual Ped Model Changer (Crash-free TLS task-token spawner + 2,530 named peds)
     // -----------------------------------------------------------------------
     void change_player_model_hash(uint64_t hash64, const std::string& label);
     void change_player_model_name(const std::string& name_or_hex);
@@ -863,6 +869,7 @@ private:
         float water_height_offset = 0.0f;
         float wave_height_scaler = 1.0f;
         bool show_bookmark_blips = false;
+        bool reveal_map = false;
     };
 
     struct CarryState {
@@ -1364,6 +1371,7 @@ private:
     MenuPage build_garage_page(const std::string& menu_id);
     MenuPage build_prop_sets_page(const std::string& menu_id);
     MenuPage build_vehicle_spawner_page();
+    MenuPage build_vehicle_versions_page(const std::string& id);
     MenuPage build_vehicle_favorites_page();
     MenuPage build_vehicle_recent_page();
     MenuPage build_vehicle_search_page();
@@ -1393,8 +1401,14 @@ private:
     MenuPage build_sandbox_page(const std::string& menu_id);
     MenuPage build_world_missions_page();
     void add_story_flow_catalog_rows(MenuPage& page);
+    [[nodiscard]] bool try_build_story_flow_page(const std::string& menu_id, MenuPage& out);
     MenuPage build_story_flow_page(int chapter);
     MenuPage build_story_flow_detail(std::size_t index);
+    MenuPage build_story_flow_active_page();
+    MenuPage build_story_flow_active_node_detail(uint32_t node);
+    void refresh_story_flow_active_snapshot(bool force_core_refresh);
+    void notify_story_flow_refreshed();
+    void request_pass_active_story_node(uint32_t node, const std::string& label);
     void advance_story_flow_status();
     [[nodiscard]] bool story_flow_pending() const;
     void add_save_protection_rows(MenuPage& page);
@@ -1434,6 +1448,7 @@ private:
     void on_row_key_bindings_changed();
     MenuPage build_object_spawner_page();
     MenuPage build_object_verified_page();
+    MenuPage build_prop_catalog_page(const std::string& id);
     MenuPage build_object_live_page();
     MenuPage build_object_manage_page();
     MenuPage build_object_inspector_page(std::size_t idx);
@@ -1586,6 +1601,11 @@ private:
     double mission_teardown_cooldown_sec_ = 0.0;
     std::vector<missions::ActiveMissionThread> active_mission_threads_cache_;
     missions::ScriptProgramInfo last_inspected_mission_prog_{};
+    bool story_flow_available_ = false;
+    bool story_flow_running_live_ = false;
+    std::vector<uint32_t> active_story_nodes_cache_;
+    uint32_t story_pass_confirm_node_ = 0u;
+    std::chrono::steady_clock::time_point story_pass_confirm_until_{};
 
     // Thread-safe HUD & live diagnostics snapshots.
     mutable std::mutex hud_mutex_;
@@ -1724,6 +1744,8 @@ private:
     AsyncPedMorph pending_ped_morph_{};
     AsyncBodyguardSpawn pending_bg_spawn_{};
     AsyncWardrobeOp pending_wardrobe_op_{};
+    HoverPreview hover_preview_;
+    HoverPreviewSelection hover_preview_selection_{}; // Protected by state_mutex_.
     PendingOutfitStrip pending_outfit_strip_{};
     PendingLiveDressCleanup pending_live_dress_cleanup_{};
     PendingProtagBring pending_protag_bring_{};
@@ -1751,6 +1773,8 @@ private:
     bool save_protection_enabled_ = true;
     SaveWarning save_warning_ = SaveWarning::none;
     uint32_t watched_story_node_ = 0;
+    bool watched_story_is_pass_ = false;
+    std::chrono::steady_clock::time_point next_story_active_poll_{};
     PropSetPlayback prop_set_playback_;
     std::vector<GarageHandling> garage_handling_;
     vise::NativeHandle active_garage_vehicle_{};
@@ -1777,6 +1801,7 @@ private:
     bool crash_guard_active_ = false;
     std::atomic<bool> shutting_down_{false};
     std::atomic<bool> menu_open_{false};
+    std::string open_menu_page_; // Guarded by state_mutex_. Empty when the menu is closed.
     std::atomic<uint64_t> script_tick_count_{0};
     std::atomic<std::chrono::steady_clock::time_point> last_script_tick_{};
     std::atomic<bool> warned_waiting_for_script_{false};

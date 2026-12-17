@@ -1,6 +1,6 @@
 # VISE `examples/` Reference Suite
 
-Standalone and suite-buildable reference mods for **GTA VI `1.0.2.1` (Scarlett)** targeting VISE's public **C ABI `1.4`** C++20 SDK (`<vise.hpp>`, `<vise_game.hpp>`), the clean-room **ViceHook / ScriptHook-VI** compatibility headers (`sdk/compat/`), and the **Luau** scripting runtime.
+Standalone and suite-buildable reference mods for **GTA VI `1.0.2.1` (Scarlett)** targeting VISE's public **C ABI `1.7`** C++20 SDK (`<vise.hpp>`, `<vise_game.hpp>`), the clean-room **ViceHook / ScriptHook-VI** compatibility headers (`sdk/compat/`), and the **Luau** scripting runtime.
 
 ## Included Examples
 

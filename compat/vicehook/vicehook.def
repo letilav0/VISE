@@ -62,3 +62,18 @@ EXPORTS
     drawImageAdd @60
     preloadTextures @61
     releaseTexture @62
+    keyToText @63
+    getTextWidth @64
+    unloadHandlerRegister @65
+    nativeWatch @66
+    phoneAppAdd @67
+    phoneAppRemove @68
+    phoneAppShown @69
+    mapMarkerAdd @70
+    mapMarkerAddForEntity @71
+    mapMarkerMove @72
+    mapMarkerRemove @73
+    mapMarkerName @74
+    getFlowState @75
+    setFlowRunning @76
+    getFlowActiveNodes @77

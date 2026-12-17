@@ -227,9 +227,13 @@ int test_vicehook_091()
         "pluginsReload", "removeVehiclePart", "requestPluginReload", "setHookKey",
         "setPerfLog", "vise_compat_vicehook_configure", "drawTextFont", "drawPoly",
         "drawLine", "beginMask", "endMask", "drawImageAdd",
-        "preloadTextures", "releaseTexture",
+        "preloadTextures", "releaseTexture", "keyToText", "getTextWidth",
+        "unloadHandlerRegister", "nativeWatch", "phoneAppAdd", "phoneAppRemove",
+        "phoneAppShown", "mapMarkerAdd", "mapMarkerAddForEntity", "mapMarkerMove",
+        "mapMarkerRemove", "mapMarkerName", "getFlowState", "setFlowRunning",
+        "getFlowActiveNodes",
     };
-    static_assert(std::size(exports) == 62);
+    static_assert(std::size(exports) == 77);
     for (WORD ordinal = 1; ordinal <= std::size(exports); ++ordinal) {
         const auto address = GetProcAddress(dll, exports[ordinal - 1]);
         CHECK(address != nullptr && address == GetProcAddress(dll, MAKEINTRESOURCEA(ordinal)));
@@ -285,7 +289,7 @@ int test_vicehook_091()
     CHECK(getLayerName(text, 4) == 15 && std::string_view(text) == "Off");
     CHECK(getLogPath(text, sizeof(text)) == 16 && std::string_view(text) == "fixture/vise.log");
     CHECK(getPatterns(text, sizeof(text)) == 16 && std::string_view(text) == "Offline patterns");
-    CHECK(getHookBuild(text, sizeof(text)) > 5 && std::string_view(text).starts_with("0.9.1"));
+    CHECK(getHookBuild(text, sizeof(text)) > 5 && std::string_view(text).starts_with("0.10.1"));
 
     control.record_plugin({"a.asi", 5}, 0);
     control.record_plugin({"b.asi", 5}, ERROR_MOD_NOT_FOUND);

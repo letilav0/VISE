@@ -232,6 +232,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
                 handle_row_key_capture(*raw);
 #endif
                 raw->trainer.set_menu_input_state(raw->ui.is_open(), raw->ui.is_filter_active());
+                raw->trainer.set_hover_preview_selection(raw->ui.hover_preview_selection());
+                if (raw->ui.is_open()) {
+                    raw->trainer.set_open_menu_page(raw->ui.current_menu_id());
+                } else {
+                    raw->trainer.set_open_menu_page({});
+                }
                 raw->trainer.set_active_gamepad_info(
                     raw->ui.active_gamepad_kind(),
                     raw->ui.active_gamepad_backend(),
@@ -253,6 +259,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             // from outside), nothing reports the menu as open any more.
             auto on_overlay_exit = [raw = rt.get()]() {
                 raw->trainer.set_menu_input_state(false, false);
+                raw->trainer.set_hover_preview_selection({});
+                raw->trainer.set_open_menu_page({});
                 vise_menu::global_plugin_menu_registry().set_menu_open(false);
                 notify_core_menu_open(false);
             };
@@ -260,7 +268,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
             rt->overlay_started = rt->overlay.start(&rt->ui, std::move(hud_provider), std::move(on_quick_waypoint),
                                                     std::move(on_overlay_exit), host);
             if (rt->overlay_started) {
-                api.log(VISE_LOG_INFO, std::string("vise-menu loaded (live ") + rt->overlay.backend() + " overlay active; press " +
+                std::string reason_suffix;
+                if (const char* reason = rt->overlay.backend_reason(); reason != nullptr && reason[0] != '\0') {
+                    reason_suffix = std::string(" [") + reason + "]";
+                }
+                api.log(VISE_LOG_INFO, std::string("vise-menu loaded (live ") + rt->overlay.backend() + " overlay active" +
+                                            reason_suffix + "; press " +
                                             std::string(vise_menu::menu_toggle_key_label(rt->ui.settings().toggle_vk)) + ")");
             } else {
                 api.log(VISE_LOG_WARN, "vise-menu loaded (live natives active, overlay failed to start)");

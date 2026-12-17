@@ -7147,8 +7147,19 @@ type ViseBuiltinNativeName =
     | "VISE::_LX_BANK"
     | "VISE::_FLOW_RUN"
     | "VISE::_FLOW_STATUS"
+    | "VISE::_FLOW_IS_RUNNING"
+    | "VISE::_FLOW_ACTIVE_COUNT"
+    | "VISE::_FLOW_ACTIVE_NODE"
+    | "VISE::_FLOW_REFRESH"
+    | "VISE::_FLOW_PASS_NODE"
     | "VISE::_IS_MISSION_ACTIVE"
     | "VISE::_STORY_SAVE_WRITE_COUNT"
+    | "VISE::_SHOW_SUBTITLE"
+    | "VISE::_CLEAR_SUBTITLE"
+    | "VISE::_WARDROBE_ITEM_COUNT"
+    | "VISE::_WARDROBE_GET_ITEM"
+    | "VISE::_WARDROBE_HAS_ITEM"
+    | "VISE::_WARDROBE_ADD_ITEM"
 
 -- Any canonical 'NAMESPACE::NAME' in profiles/natives.1.0.2.1.json,
 -- VISE built-in native ('VISE::...'), or 64-bit hex hash literal ('0x...').
@@ -7677,6 +7688,23 @@ type ViseGameUiPhoneCallState = {
     can_launch: boolean,
 }
 
+type ViseGameUiPhoneFocusKind = "none" | "vise_app" | "native_overlay" | "stock_app"
+
+type ViseGameUiPhoneState = {
+    home_active: boolean,
+    home_fill_active: boolean,
+    native_overlay_busy: boolean,
+    focused_app_id: number,
+    focused_app_kind: ViseGameUiPhoneFocusKind,
+    focused_tile_id: number,
+    focused_slot: number,
+    home_fill_generation: number,
+    home_clear_generation: number,
+    home_change_generation: number,
+    overlay_token: number,
+    overlay_label: string?,
+}
+
 type ViseGameUiPhoneApp = {
     id: number, tile_id: number, label_hash: number, slot: number,
     custom: boolean, locked: boolean, display_name: string?,
@@ -7724,6 +7752,12 @@ type ViseGameUiPhoneApi = {
     call_end: (id: number?) -> (boolean, string?),
     -- Returns a lock-free snapshot of the native UiCallScreen state (safe on UI & tick threads).
     call_state: () -> (ViseGameUiPhoneCallState | boolean, string?),
+    -- Returns a thread-safe snapshot of phone home lifecycle, grid clear/fill generations, focus state,
+    -- and native/Luau overlay occupancy (safe on UI & tick threads).
+    screen_state: () -> (ViseGameUiPhoneState | boolean, string?),
+    -- Claims (active = true) or releases (active = false) overlay occupancy over the phone home screen.
+    -- Auto-resets on phone close, home-grid clear/fill, core restart, and script unload.
+    overlay_set: (token: number?, active: boolean, label: string?) -> (boolean, string?),
 }
 
 type ViseGameUiPauseApi = {
@@ -7829,6 +7863,11 @@ type ViseGameUiApi = {
     phone_contact_poll: (id: number) -> (number | boolean, string?),
     text_key: (text: string) -> (number | boolean, string?),
     text_key_release: (hash: number) -> (boolean, string?),
+    -- Serves UTF-8 text (1..255 bytes, no controls) under a caller-chosen hash, or replaces it.
+    -- The hash is cleared when this script unloads.
+    text_set: (hash: number, text: string) -> (boolean, string?),
+    -- Stops serving a hash this script set.
+    text_clear: (hash: number) -> (boolean, string?),
     phone: ViseGameUiPhoneApi,
     pause: ViseGameUiPauseApi,
     settings: ViseGameUiSettingsApi,
@@ -7923,6 +7962,36 @@ type ViseStoryApi = {
     list_missions: () -> { ViseStoryMission },
     -- Returns the latest request's state and node, or nil, nil and a status message.
     flow_status: () -> (ViseStoryFlowStatus?, number?, string?),
+    -- True while a VISE story flow is running. Requires a script tick.
+    flow_is_running: () -> (boolean?, string?),
+    -- How many story nodes are active. Requires a script tick.
+    flow_active_count: () -> (number?, string?),
+    -- Active node hash at a 0-based index, or 0 when the index is past the end.
+    flow_active_node: (index: number) -> (number?, string?),
+    -- Refreshes the story flow snapshot. Requires a script tick.
+    flow_refresh: () -> (boolean?, string?),
+    -- Passes a node with result_code 0..4 (default 0). False means the game refused.
+    flow_pass_node: (node_hash: number, result_code: number?) -> (boolean?, string?),
+}
+
+type ViseSubtitleApi = {
+    -- Bottom-center subtitle. duration_ms <= 0 uses the native default (4000, clamped to 30000).
+    -- Returns the handle, or 0 when the text was refused. Requires a script tick.
+    show: (text: string, duration_ms: number?) -> (number?, string?),
+    -- Clears a handle this script showed. Omitted, nil, or 0 clears this script's latest handle.
+    clear: (handle: number?) -> (boolean?, string?),
+}
+
+type ViseWardrobeApi = {
+    -- Clothing item count. Omit ped, or pass 0, for the local inventory.
+    -- A ped is a u32, a hex string, or a 16-byte handle. Requires a script tick.
+    count: (ped: (number | string)?) -> (number?, string?),
+    -- One argument reads the local inventory at a 0-based index.
+    -- Two arguments read `ped` at `index`.
+    get: (ped_or_index: number | string, index: number?) -> (number?, string?),
+    has: (item_hash: number, ped: (number | string)?) -> (boolean?, string?),
+    -- slot_hash 0 uses the native default slot. Pass 0 explicitly to name a ped without a slot.
+    add: (item_hash: number, slot_hash: number?, ped: (number | string)?) -> (boolean?, string?),
 }
 
 type ViseApi = {
@@ -7964,6 +8033,8 @@ type ViseApi = {
     ui: ViseUiApi,
     gameui: ViseGameUiApi,
     story: ViseStoryApi,
+    subtitle: ViseSubtitleApi,
+    wardrobe: ViseWardrobeApi,
     spawn: ViseSpawnApi,
 }
 

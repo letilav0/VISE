@@ -6,13 +6,13 @@
 
 writes addon/my_cam.zdr (the drawable) and addon/my_cam.ztyp (an archetype
 file naming my_cam a model) under --out, so scripts can spawn it by name
-(VISE::_CREATE_OBJECT with vise.mm3_64("my_cam")). vise-vfs registers files in
-mods/stream/addon/ before the game reads its archetype files.
+(VISE::_CREATE_OBJECT with vise.mm3_64("my_cam")). vise-vfs registers both files
+and requests the add-on archetype file on the title thread.
 
     --stock-typ writes the archetype into a copy of the donor's archetype file
-                instead (<file>.ztyp in --out, standing in for the stock file:
-                the game loads it for sure; two mods doing this to the same
-                file replace each other).
+                instead (<file>.ztyp in --out, standing in for the stock file
+                when the game loads it). Two mods doing this to the same file
+                replace each other.
     --replace   writes <donor model>.zdr only: every object of that stock model
                 shows the new mesh instead (no new name, no archetype file).
     --lod-obj   lighter versions of the model for the farther levels of detail,
@@ -51,6 +51,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drawable_write  # noqa: E402
 import map_types  # noqa: E402
+import rsc8  # noqa: E402
 import zdr  # noqa: E402
 from mesh import obj_materials, read_obj  # noqa: E402
 from rhash import mm3_64  # noqa: E402
@@ -69,7 +70,7 @@ def body_shader(donor, sys_flags):
     """The shader that draws palette materials: the first one a geometry of the
     donor's nearest level of detail is drawn with that has the palette shader's
     name (the same shader with other textures)."""
-    dr = zdr.Drawable(zdr.Resource(donor, sys_flags & 0x7FFFFFF0))
+    dr = zdr.Drawable(zdr.Resource(donor, sys_flags & rsc8.SYSTEM_SIZE_MASK))
     names = dr.shader_names
     if len(names) <= PALETTE_SHADER:
         raise SystemExit(f'the donor has no shader {PALETTE_SHADER} with a colour chart')

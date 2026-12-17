@@ -395,7 +395,25 @@ void test_vehicle_catalog() {
         CHECK(find_vehicle_category(v.category) != nullptr);
         CHECK(models.insert(v.model).second);
     }
-    CHECK(kVehicleVariants.size() == 73u);
+    CHECK(kVehicleVariants.size() == 80u);
+    // A body must be present before a kit swap. Restore only the missing parts.
+    {
+        std::unordered_set<uint32_t> fitted{0xD4F4F125u, 0x88201601u, 123u};
+        const auto has = [&](uint32_t part) { return fitted.contains(part); };
+        unsigned int restored = 0;
+        const auto repair = [&](uint32_t part) { fitted.insert(part); ++restored; };
+        CHECK(apply_vehicle_kit(0x526BC3A0u, has, [&] {
+            fitted.erase(0xD4F4F125u); fitted.erase(123u); return true;
+        }, repair));
+        CHECK(restored == 1u && fitted.size() == 2u && has(0xD4F4F125u) && !has(123u));
+        bool applied = false;
+        CHECK(!apply_vehicle_kit(0x691E2C3Bu, has, [&] { applied = true; return true; }, repair));
+        CHECK(!applied);
+        fitted = {0x5CB36189u, 0xF4594156u};
+        CHECK(!apply_vehicle_kit(0x691E2C3Bu, has, [&] { fitted.clear(); return true; }, [](uint32_t) {}));
+        CHECK(apply_vehicle_kit(0x07A85E2Cu, has, [&] { applied = true; return true; }, repair));
+        CHECK(applied && restored == 1u);
+    }
     std::unordered_set<uint32_t> presets;
     for (const auto& variant : kVehicleVariants) {
         CHECK(models.contains(variant.model));
@@ -1122,7 +1140,7 @@ void test_wardrobe_and_ped_catalog_data() {
         using namespace vise_menu::ped_catalog;
 
         CHECK(kPedCategories.size() == 9u);
-        CHECK(kPedCatalog.size() == 2319u);
+        CHECK(kPedCatalog.size() == 2530u);
         CHECK(find_ped_catalog_entry(0u) == nullptr);
         CHECK(std::string_view(lookup_ped_catalog_name(0u)).empty());
         CHECK(find_ped_catalog_entry(0x0102030405060708ULL) == nullptr);
@@ -2715,6 +2733,8 @@ struct FakeWheelRig {
 struct FakeStanceHarness {
     bool supported = true;
     bool native_lowered = false;
+    int is_supported_calls = 0;
+    int observe_calls = 0;
     std::uint32_t wheel_count = 4u;
     std::uintptr_t veh_addr = 0x100000u;
     std::uintptr_t c32_addr = 0x200000u;
@@ -2738,7 +2758,8 @@ struct FakeStanceHarness {
         vise_menu::StanceBackendOps o{};
         o.ctx = this;
         o.is_supported = [](void* ctx, const char** why) noexcept -> bool {
-            const auto& h = *static_cast<const FakeStanceHarness*>(ctx);
+            auto& h = *static_cast<FakeStanceHarness*>(ctx);
+            ++h.is_supported_calls;
             if (!h.supported) {
                 if (why) *why = "unsupported";
                 return false;
@@ -2748,6 +2769,7 @@ struct FakeStanceHarness {
         };
         o.observe_vehicle = [](void* ctx, vise::NativeHandle, vise_menu::ObservedFourWheelVehicle& out) noexcept -> bool {
             auto& h = *static_cast<FakeStanceHarness*>(ctx);
+            ++h.observe_calls;
             out = {};
             out.vehicle_addr = h.veh_addr;
             out.c32_addr = h.c32_addr;
@@ -2864,9 +2886,20 @@ void test_vehicle_handling_and_stance() {
     const vise::NativeHandle veh{0x1234u, 0x5678u};
     VehicleStanceController ctrl{};
 
-    // Stock tuning leaves vehicle unbound & untouched.
+    // Stock tuning or non-stance handling (power/top speed/drift only) leaves
+    // vehicle unbound & untouched with ZERO backend probes (no VirtualQuery / wheel scans).
     CHECK(ctrl.apply(veh, VehicleHandlingTuning{}, ops) == StanceApplyResult::NoChange);
     CHECK(!ctrl.has_binding());
+    CHECK(harness.is_supported_calls == 0 && harness.observe_calls == 0);
+
+    VehicleHandlingTuning speed_only{};
+    speed_only.drift_mode = true;
+    speed_only.power_mult = 3.0f;
+    speed_only.top_speed_boost_pct = 80.0f;
+    CHECK(!handling_tuning_has_stance(speed_only));
+    CHECK(ctrl.apply(veh, speed_only, ops) == StanceApplyResult::NoChange);
+    CHECK(!ctrl.has_binding());
+    CHECK(harness.is_supported_calls == 0 && harness.observe_calls == 0);
 
     // Apply Slammed Stance preset.
     const VehicleHandlingTuning slam = kVehicleHandlingPresets[2].tuning;
@@ -2905,6 +2938,99 @@ void test_vehicle_handling_and_stance() {
     CHECK(std::fabs(harness.wheels[0].track_x - (-0.85f)) < 1e-5f);
     CHECK(std::fabs(harness.wheels[1].track_x - 0.85f) < 1e-5f);
     CHECK(wheel_basis_approx_equal(harness.wheels[0].basis, stock_b));
+
+    // 5. VehicleHandlingTickTracker: avoids redundant per-frame re-application and stance probes.
+    {
+        VehicleHandlingTickTracker tracker{};
+        const vise::NativeHandle veh_a{0xAAA1u, 1u};
+        const vise::NativeHandle veh_b{0xBBB2u, 2u};
+
+        // Top speed multiplier only (no stance): applies once on entry, never re-applies in steady state.
+        const EffectiveVehicleHandling eff_25x =
+            compute_effective_vehicle_handling(VehicleHandlingTuning{}, 2.5f);
+        CHECK(eff_25x.active && !eff_25x.has_stance && !eff_25x.has_brake_assist);
+        CHECK(std::fabs(eff_25x.power_mult - 2.5f) < 1e-4f);
+        CHECK(std::fabs(eff_25x.top_speed_boost_pct - 100.0f) < 1e-3f);
+        CHECK(tracker.needs_base_apply(veh_a, eff_25x));
+        tracker.record_base_applied(veh_a, eff_25x);
+
+        int steady_base_applies = 0;
+        int steady_stance_applies = 0;
+        for (int i = 0; i < 180; ++i) {
+            if (tracker.needs_base_apply(veh_a, eff_25x)) ++steady_base_applies;
+            if (tracker.should_apply_stance(veh_a, eff_25x, 0.016, false)) ++steady_stance_applies;
+        }
+        CHECK(steady_base_applies == 0);
+        CHECK(steady_stance_applies == 0);
+
+        // Changing multiplier or drift mode re-triggers base apply once.
+        const EffectiveVehicleHandling eff_35x =
+            compute_effective_vehicle_handling(VehicleHandlingTuning{}, 3.5f);
+        CHECK(tracker.needs_base_apply(veh_a, eff_35x));
+        tracker.record_base_applied(veh_a, eff_35x);
+        CHECK(!tracker.needs_base_apply(veh_a, eff_35x));
+
+        VehicleHandlingTuning drift_t{};
+        drift_t.drift_mode = true;
+        const EffectiveVehicleHandling eff_drift = compute_effective_vehicle_handling(drift_t, 3.5f);
+        CHECK(tracker.needs_base_apply(veh_a, eff_drift));
+        tracker.record_base_applied(veh_a, eff_drift);
+        CHECK(!tracker.needs_base_apply(veh_a, eff_drift));
+
+        // Switching vehicles triggers a one-shot apply on the new vehicle.
+        CHECK(tracker.needs_base_apply(veh_b, eff_drift));
+        tracker.record_base_applied(veh_b, eff_drift);
+        CHECK(!tracker.needs_base_apply(veh_b, eff_drift));
+
+        // Exiting and re-entering the same vehicle re-applies cleanly once.
+        tracker.invalidate_on_vehicle_exit();
+        CHECK(tracker.needs_base_apply(veh_b, eff_drift));
+        tracker.record_base_applied(veh_b, eff_drift);
+        CHECK(!tracker.needs_base_apply(veh_b, eff_drift));
+
+        // Stance-enabled preset: applies on first tick, suppresses rapid polling,
+        // re-applies immediately on slider edit, and backs off when backend is unsupported.
+        const EffectiveVehicleHandling eff_slam =
+            compute_effective_vehicle_handling(kVehicleHandlingPresets[2].tuning, 1.0f);
+        CHECK(eff_slam.active && eff_slam.has_stance);
+        CHECK(tracker.should_apply_stance(veh_b, eff_slam, 0.016, false));
+        tracker.record_stance_result(veh_b, eff_slam.tuning, StanceApplyResult::Applied);
+
+        // Unchanged stance does not re-probe for 0.8s (50 frames at 60 FPS).
+        int early_resyncs = 0;
+        for (int i = 0; i < 50; ++i) {
+            if (tracker.should_apply_stance(veh_b, eff_slam, 0.016, false)) ++early_resyncs;
+        }
+        CHECK(early_resyncs == 0);
+
+        // Once 1.0s elapses, exactly one drift-recovery check fires.
+        int resync_fires = 0;
+        for (int i = 0; i < 15; ++i) {
+            if (tracker.should_apply_stance(veh_b, eff_slam, 0.016, false)) {
+                ++resync_fires;
+                tracker.record_stance_result(veh_b, eff_slam.tuning, StanceApplyResult::NoChange);
+            }
+        }
+        CHECK(resync_fires == 1);
+
+        // Editing a stance slider triggers immediately without waiting 1.0s.
+        VehicleHandlingTuning slam_edit = eff_slam.tuning;
+        slam_edit.front_height_mm = -70;
+        const EffectiveVehicleHandling eff_slam_edit =
+            compute_effective_vehicle_handling(slam_edit, 1.0f);
+        CHECK(tracker.should_apply_stance(veh_b, eff_slam_edit, 0.016, false));
+
+        // If backend reports Unsupported, polling stops completely until explicit request or vehicle switch.
+        tracker.record_stance_result(veh_b, eff_slam_edit.tuning, StanceApplyResult::Unsupported);
+        int unsupported_polls = 0;
+        for (int i = 0; i < 180; ++i) {
+            if (tracker.should_apply_stance(veh_b, eff_slam_edit, 0.016, false)) ++unsupported_polls;
+        }
+        CHECK(unsupported_polls == 0);
+        CHECK(tracker.should_apply_stance(veh_b, eff_slam_edit, 0.016, true));
+        tracker.record_stance_result(veh_b, eff_slam_edit.tuning, StanceApplyResult::Unsupported);
+        CHECK(tracker.should_apply_stance(veh_a, eff_slam_edit, 0.016, false));
+    }
 }
 
 void test_menu_i18n_and_settings_language() {
@@ -3177,6 +3303,14 @@ void test_community_locale_packs() {
     CHECK(string_contains_cjk(i18n.collect_active_utf8_corpus()));
     // A key the pack does not carry still falls back to English, not to zh-CN.
     CHECK(i18n.translate("Untranslated Custom Mod Label") == "Untranslated Custom Mod Label");
+    // Phrase-level Simplified->Traditional conversion misreads some word boundaries
+    // (地图+标记 as 图标 "icon", 呼出 "bring up" as 撥出 "dial"). Pin the corrected forms.
+    CHECK(i18n.translate("Tag Spawned Vehicles on Minimap") == "在小地圖標記刷出的載具");
+    CHECK(i18n.translate("Teleport to Waypoint") == "傳送到地圖標點");
+    CHECK(i18n.translate("TUNING") == "參數微調");
+    CHECK(i18n.translate("Toggle Key") == "呼出快捷鍵");
+    CHECK(i18n.translate("Gamepad Open Combo") == "手把呼出組合鍵");
+    CHECK(i18n.translate("Rainbow Paint Cycle") == "彩虹車漆循環");
 }
 
 void test_freecam_photo_math() {

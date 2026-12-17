@@ -12,6 +12,7 @@
  */
 
 #include <vise_game.hpp>
+#include <vise_builtins.hpp>
 
 #include <array>
 #include <bit>
@@ -1171,6 +1172,18 @@ struct MockHostState {
                 write_return_u64(call_ctx, 0xFEDCBA9876543210ULL);
             } else if (native_hash == 0xCAFEBABE00000001ULL) {
                 write_return_u64(call_ctx, static_cast<uint64_t>(static_cast<uint32_t>(-42)));
+            } else if (native_hash == vise::subtitle::show_native_hash) {
+                write_return_u64(call_ctx, 101u);
+            } else if (native_hash == vise::subtitle::clear_native_hash) {
+                write_return_u64(call_ctx, 1u);
+            } else if (native_hash == vise::wardrobe::item_count_hash) {
+                write_return_u64(call_ctx, 4u);
+            } else if (native_hash == vise::wardrobe::get_item_hash) {
+                write_return_u64(call_ctx, 0xAABBCCDDu);
+            } else if (native_hash == vise::wardrobe::has_item_hash) {
+                write_return_u64(call_ctx, 1u);
+            } else if (native_hash == vise::wardrobe::add_item_hash) {
+                write_return_u64(call_ctx, 1u);
             } else {
                 call_ctx->return_count = 0u;
             }
@@ -5011,6 +5024,110 @@ bool test_wave12_audioscene_telemetry_ragdoll_wrappers()
     return true;
 }
 
+bool test_builtin_subtitle_and_wardrobe_wrappers()
+{
+    static_assert(vise::subtitle::show_native_hash == 0x5649534553554231ull);
+    static_assert(vise::subtitle::clear_native_hash == 0x5649534553554230ull);
+    static_assert(vise::wardrobe::item_count_hash == 0x5649534557524443ull);
+    static_assert(vise::wardrobe::get_item_hash == 0x5649534557524447ull);
+    static_assert(vise::wardrobe::has_item_hash == 0x5649534557524448ull);
+    static_assert(vise::wardrobe::add_item_hash == 0x5649534557524441ull);
+
+    vise::Host unbound{};
+    CHECK(!vise::subtitle::show(unbound, "hi", 1000).has_value());
+    CHECK(!vise::subtitle::clear(unbound, 0u).has_value());
+    CHECK(!vise::wardrobe::item_count(unbound, 0u).has_value());
+    CHECK(!vise::wardrobe::item_count(unbound, vise::NativeHandle{}).has_value());
+
+    MockHostState mock{};
+    const auto api = mock.api();
+    const vise::Host host(&api);
+    CHECK(!vise::subtitle::show(host, nullptr, 1000).has_value());
+    CHECK(mock.calls.empty());
+
+    const char* const line = "Welcome to Leonida.";
+    const auto shown = vise::subtitle::show(host, line, 2500);
+    CHECK(shown.has_value() && *shown == 101u);
+    CHECK(mock.calls.size() == 1u);
+    CHECK(mock.calls[0].hash == vise::subtitle::show_native_hash);
+    CHECK(mock.calls[0].arg_count == 2u);
+    CHECK(mock.calls[0].args[0] == static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(line)));
+    CHECK(mock.calls[0].args[1] == 2500u);
+
+    mock.clear();
+    const auto cleared = vise::subtitle::clear(host, 101u);
+    CHECK(cleared.has_value() && *cleared);
+    CHECK(mock.calls.size() == 1u);
+    CHECK(mock.calls[0].hash == vise::subtitle::clear_native_hash);
+    CHECK(mock.calls[0].arg_count == 1u && mock.calls[0].args[0] == 101u);
+
+    mock.clear();
+    const auto cleared_last = vise::subtitle::clear(host);
+    CHECK(cleared_last.has_value() && *cleared_last);
+    CHECK(mock.calls[0].arg_count == 1u && mock.calls[0].args[0] == 0u);
+
+    const vise::NativeHandle ped{0x1111222233334444ull, 0x5555666677778888ull};
+
+    mock.clear();
+    const auto count_id = vise::wardrobe::item_count(host, 0xC0000002u);
+    CHECK(count_id.has_value() && *count_id == 4u);
+    CHECK(mock.calls[0].hash == vise::wardrobe::item_count_hash);
+    CHECK(mock.calls[0].arg_count == 1u && mock.calls[0].args[0] == 0xC0000002u);
+
+    mock.clear();
+    const auto count_ped = vise::wardrobe::item_count(host, ped);
+    CHECK(count_ped.has_value() && *count_ped == 4u);
+    CHECK(mock.calls[0].arg_count == 2u);
+    CHECK(mock.calls[0].args[0] == ped.lo && mock.calls[0].args[1] == ped.hi);
+
+    mock.clear();
+    const auto got = vise::wardrobe::get_item(host, 0u, 1u);
+    CHECK(got.has_value() && *got == 0xAABBCCDDu);
+    CHECK(mock.calls[0].hash == vise::wardrobe::get_item_hash);
+    CHECK(mock.calls[0].arg_count == 2u && mock.calls[0].args[0] == 0u && mock.calls[0].args[1] == 1u);
+
+    mock.clear();
+    const auto got_ped = vise::wardrobe::get_item(host, ped, 3u);
+    CHECK(got_ped.has_value() && *got_ped == 0xAABBCCDDu);
+    CHECK(mock.calls[0].arg_count == 3u);
+    CHECK(mock.calls[0].args[0] == ped.lo && mock.calls[0].args[1] == ped.hi);
+    CHECK(mock.calls[0].args[2] == 3u);
+
+    mock.clear();
+    const auto has = vise::wardrobe::has_item(host, 0xD0123456u, 0x55667788u);
+    CHECK(has.has_value() && *has);
+    CHECK(mock.calls[0].hash == vise::wardrobe::has_item_hash);
+    CHECK(mock.calls[0].arg_count == 2u);
+    CHECK(mock.calls[0].args[0] == 0xD0123456u && mock.calls[0].args[1] == 0x55667788u);
+
+    mock.clear();
+    const auto has_ped = vise::wardrobe::has_item(host, ped, 0x99887766u);
+    CHECK(has_ped.has_value() && *has_ped);
+    CHECK(mock.calls[0].arg_count == 3u);
+    CHECK(mock.calls[0].args[0] == ped.lo && mock.calls[0].args[1] == ped.hi);
+    CHECK(mock.calls[0].args[2] == 0x99887766u);
+
+    mock.clear();
+    const auto added = vise::wardrobe::add_item(host, 0u, 0xABCD1234u);
+    CHECK(added.has_value() && *added);
+    CHECK(mock.calls[0].hash == vise::wardrobe::add_item_hash);
+    CHECK(mock.calls[0].arg_count == 3u);
+    CHECK(mock.calls[0].args[0] == 0u && mock.calls[0].args[1] == 0xABCD1234u &&
+          mock.calls[0].args[2] == 0u);
+
+    mock.clear();
+    const auto added_ped = vise::wardrobe::add_item(host, ped, 0xABCD1234u, 0x44u);
+    CHECK(added_ped.has_value() && *added_ped);
+    CHECK(mock.calls[0].arg_count == 4u);
+    CHECK(mock.calls[0].args[0] == ped.lo && mock.calls[0].args[1] == ped.hi);
+    CHECK(mock.calls[0].args[2] == 0xABCD1234u && mock.calls[0].args[3] == 0x44u);
+
+    mock.next_status = VISE_ERR_UNAVAILABLE;
+    CHECK(!vise::subtitle::show(host, line, 1000).has_value());
+    CHECK(!vise::wardrobe::add_item(host, ped, 1u).has_value());
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -5064,6 +5181,8 @@ int main()
     if (!test_wave11_animscene_hud_postfx_wrappers())
         return 1;
     if (!test_wave12_audioscene_telemetry_ragdoll_wrappers())
+        return 1;
+    if (!test_builtin_subtitle_and_wardrobe_wrappers())
         return 1;
 
     std::printf("vise_sdk_game_helpers_tests: all checks passed\n");

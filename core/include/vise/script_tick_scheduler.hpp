@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace vise::core {
 
@@ -51,11 +53,7 @@ struct RichThreadPin {
 
     void reset() noexcept
     {
-        pinned = 0u;
-        last_seen = TimePoint{};
-        last_qualified = TimePoint{};
-        seen_valid = false;
-        qualified_valid = false;
+        *this = {};
     }
 
     static Duration fallback_window(Duration tick_interval) noexcept
@@ -99,24 +97,56 @@ struct RichThreadPin {
     // so later threads in the same burst can be acquired.
     void note_context_blocked(TimePoint now, Duration tick_interval, uintptr_t thread) noexcept
     {
-        if (pinned != 0u && thread == pinned && qualified_aged(now, tick_interval))
-            reset();
+        if (pinned != 0u && thread == pinned) {
+            if (qualified_aged(now, tick_interval))
+                reset();
+        } else {
+            forget_candidate(thread);
+        }
     }
 
     // Result of a real probe of `thread` on a due tick.
-    // `rich` means this call dispatched as a full ped+obj+veh script.
-    void note_probed(TimePoint now, uintptr_t thread, bool rich) noexcept
+    // Require two clean rich probes before granting the pin. The title can
+    // enter the same thread twice in one frame, so compare frame IDs when known.
+    void note_probed(TimePoint now, uintptr_t thread, bool rich,
+                     std::optional<uint32_t> frame = std::nullopt) noexcept
     {
-        if (rich && thread != 0u) {
-            pinned = thread;
-            last_seen = now;
-            last_qualified = now;
-            seen_valid = true;
-            qualified_valid = true;
+        if (thread == 0u)
+            return;
+        if (!rich) {
+            if (thread == pinned)
+                reset();
+            else
+                forget_candidate(thread);
             return;
         }
-        if (pinned != 0u && thread == pinned)
-            reset();
+        if (thread != pinned) {
+            auto* candidate = find_candidate(thread);
+            if (!candidate) {
+                candidate = find_candidate(0u);
+                if (!candidate) {
+                    candidate = &*std::min_element(
+                        candidates_.begin(), candidates_.end(),
+                        [](const Candidate& a, const Candidate& b) { return a.seen < b.seen; });
+                }
+                *candidate = {thread, now, frame};
+                return;
+            }
+            if (now <= candidate->seen || (frame && candidate->frame == frame))
+                return;
+            // A pointer observed before a long pause may have been reused.
+            if (candidate->seen <= TimePoint::max() - kCandidateMaxGap &&
+                now >= candidate->seen + kCandidateMaxGap) {
+                *candidate = {thread, now, frame};
+                return;
+            }
+            candidates_ = {};
+        }
+        pinned = thread;
+        last_seen = now;
+        last_qualified = now;
+        seen_valid = true;
+        qualified_valid = true;
     }
 
     bool held(TimePoint now, Duration tick_interval) const noexcept
@@ -126,7 +156,53 @@ struct RichThreadPin {
                !aged(now, last_qualified, tick_interval);
     }
 
+    // The time held() stays true until if nothing more is observed:
+    // held(now) == (now < hold_deadline()) for any now not before the stamps.
+    // TimePoint::min() when the pin is not held at all.
+    TimePoint hold_deadline(Duration tick_interval) const noexcept
+    {
+        if (pinned == 0u || !seen_valid || !qualified_valid)
+            return TimePoint::min();
+        const TimePoint first = (last_seen < last_qualified) ? last_seen : last_qualified;
+        const Duration window = fallback_window(tick_interval);
+        if (first > TimePoint::max() - window)
+            return TimePoint::max();
+        return first + window;
+    }
+
+    bool is_candidate(uintptr_t thread) const noexcept
+    {
+        return pinned == 0u && thread != 0u &&
+               std::any_of(candidates_.begin(), candidates_.end(),
+                           [thread](const Candidate& candidate) { return candidate.thread == thread; });
+    }
+
 private:
+    static constexpr auto kCandidateMaxGap = std::chrono::seconds(1);
+
+    struct Candidate {
+        uintptr_t thread = 0u;
+        TimePoint seen{};
+        std::optional<uint32_t> frame;
+    };
+
+    std::array<Candidate, 8> candidates_{};
+
+    Candidate* find_candidate(uintptr_t thread) noexcept
+    {
+        for (auto& candidate : candidates_) {
+            if (candidate.thread == thread)
+                return &candidate;
+        }
+        return nullptr;
+    }
+
+    void forget_candidate(uintptr_t thread) noexcept
+    {
+        if (auto* const candidate = find_candidate(thread))
+            *candidate = {};
+    }
+
     bool qualified_aged(TimePoint now, Duration tick_interval) const noexcept
     {
         if (!qualified_valid)
@@ -177,11 +253,9 @@ struct ScriptTickScheduler {
     Duration fallback_defer_wait = kDefaultFallbackDeferWait;
     uint32_t fallback_max_deferred_calls = kDefaultFallbackMaxDeferredCalls;
 
-    // game_tick = frame: once a full rich script thread is pinned, every visit
-    // of that thread is a tick, because the game runs each script thread once
-    // per frame. Until a thread is pinned, and whenever the pin lapses (loading
-    // screens, the main menu), the time-based `tick_interval` path picks the
-    // thread as before. Set from the config after `reset`, which keeps it.
+    // game_tick = frame: a visit of the pinned rich thread or a qualifying
+    // candidate can tick before the fixed deadline. With no candidate or pin,
+    // the time-based interval picks the thread. Set from the config after reset.
     bool every_frame = false;
     // A cheap first filter for a pinned thread entered twice in one frame. The
     // game does enter it twice in some frames, sometimes just over 1 ms apart,
@@ -248,12 +322,14 @@ struct ScriptTickScheduler {
         return (next_tick - now) <= early_slack();
     }
 
-    // game_tick = frame: `thread` is the pinned rich thread, still held, and
-    // this is a new visit of it (not a second entry in the same frame).
+    // game_tick = frame: let a qualifying candidate confirm on the next frame,
+    // even when that frame is earlier than the first time-based deadline.
     bool is_frame_visit(TimePoint now, uintptr_t thread) const noexcept
     {
-        if (!every_frame || !initialized_clock || thread == 0u || thread != rich_pin.pinned ||
-            !rich_pin.held(now, tick_interval))
+        if (!every_frame || !initialized_clock || thread == 0u)
+            return false;
+        if (!(thread == rich_pin.pinned && rich_pin.held(now, tick_interval)) &&
+            !rich_pin.is_candidate(thread))
             return false;
         return now >= last_tick && (now - last_tick) >= kMinFrameGap;
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "menu_ui.hpp"
+#include "preview_cache.hpp"
 
 #include <atomic>
 #include <cmath>
@@ -61,6 +62,9 @@ private:
     struct CjkGlyphAtlas;
     std::unique_ptr<CjkGlyphAtlas> cjk_atlas_;
     std::uint32_t cjk_canvas_id_ = 0u;
+    std::unique_ptr<art::PreviewCache> pictures_;
+    std::uint32_t picture_canvas_ = 0;
+    std::uint64_t picture_shown_ = 0;
 };
 
 } // namespace vise_menu

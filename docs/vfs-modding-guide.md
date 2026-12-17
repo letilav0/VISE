@@ -50,7 +50,7 @@
 - **No multi-GB `.rpf` copies:** Drop individual RAGE9 streaming files — `.zft`, `.zdr`, `.ztd`, `.zcd`, `.zdd`, `.zbn`, `.zmap`, `.ztyp`, `.zmt`, etc. — directly into `mods/stream/` (subfolders are scanned recursively so you can organize packs cleanly).
 - **Replaces stock assets AND registers brand-new add-ons:**
   - **Stock replacement:** If a file's stem + extension matches an asset inside a stock `.rpf`, `vise-vfs` swaps the packfile handle to `RawStreamer` at mount time (`intercepted_at_mount`) or safely rebinds the streaming slot before it loads (`replaced_late`).
-  - **Brand-new add-ons:** If no stock streaming slot exists for that `(fileTypeId, hash)`, `vise-vfs` registers it automatically into the matching RAGE9 streaming module (`registered_addon`).
+  - **Brand-new add-ons:** If no stock streaming slot exists for that `(fileTypeId, hash)`, `vise-vfs` registers it automatically into the matching RAGE9 streaming module (`registered_addon`). For add-on `.ztyp` resources, it then requests a permanent MapTypesStore reference on the title thread (`requested_map_types`).
   - **Loaded-asset safety guard:** If an asset is already loaded in memory when you hot-rescan mid-session, `vise-vfs` checks `strStreamingInfoManager::IsLoaded` and safely skips it (`skipped_loaded`) rather than mutating a live slot and triggering an engine `int3` crash. Restart the game to swap assets that are already resident in memory.
 
 ---
