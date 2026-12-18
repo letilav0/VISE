@@ -6414,7 +6414,7 @@ private:
 
             // Game UI detours: every entry pattern below is a complete, non-RIP-relative
             // x86-64 prologue verified for 1.0.2.1.
-            vise::core::InlineHook text_lookup_hook{};
+            static vise::core::InlineHook text_lookup_hook{};
             vise::core::InlineHook button_event_hook{};
             vise::core::InlineHook radio_parser_hook{};
             vise::core::InlineHook asset_override_hook{};
@@ -6462,15 +6462,27 @@ private:
                     0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38,
                 };
                 std::string hook_error;
-                std::atomic<void*> text_trampoline{nullptr};
-                if (text_lookup_hook.install(
+                std::atomic<void*>& text_trampoline = vise::core::game_ui_text_original();
+                const bool text_hook_kept = text_lookup_hook.installed();
+                if (text_hook_kept)
+                    text_trampoline.store(text_lookup_hook.trampoline());
+                if (text_hook_kept ||
+                    text_lookup_hook.install(
                         reinterpret_cast<void*>(static_cast<uintptr_t>(
                             matched_base + 0x37580D0u)),
                         reinterpret_cast<void*>(&vise::core::game_ui_text_lookup),
-                        text_prologue, text_prologue.size(), &hook_error, &text_trampoline)) {
+                        text_prologue, text_prologue.size(), &hook_error, &text_trampoline,
+                        true)) {
                     vise::core::game_ui_text_hook_install(text_trampoline.load());
                     text_hook_ok = true;
-                    log(VISE_LOG_INFO, "game ui: text lookup hook installed");
+                    log(VISE_LOG_INFO,
+                        text_hook_kept
+                            ? "game ui: text lookup hook kept from the last start, another "
+                              "module still hooks in front of it"
+                        : text_lookup_hook.followed()
+                            ? "game ui: text lookup hook installed in front of another "
+                              "module's hook"
+                            : "game ui: text lookup hook installed");
                 } else {
                     log(VISE_LOG_WARN, "game ui: text lookup hook not installed: " + hook_error);
                 }

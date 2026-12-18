@@ -864,6 +864,7 @@ void* game_ui_text_lookup_entry(uint32_t hash) noexcept;
 bool game_ui_text_is_ours(uint32_t hash) noexcept;
 void game_ui_text_reset() noexcept;
 void game_ui_text_hook_install(void* original) noexcept;
+std::atomic<void*>& game_ui_text_original() noexcept;
 void game_ui_button_hook_install(void* original) noexcept;
 void game_ui_set_override_ready(GameUiRuntime& runtime, bool ready) noexcept;
 void game_ui_set_text_ready(GameUiRuntime& runtime, bool ready) noexcept;

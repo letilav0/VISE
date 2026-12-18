@@ -26,6 +26,10 @@ Full release notes: [`docs/releases/v0.8.0.md`](docs/releases/v0.8.0.md).
 - **Frame Hitches & Crash Hardening (`core/`, `plugins/luau/`, `plugins/vise-menu/`, #308, #313, #315, #320, #322):** caches settled `.luau` script and `require()` module metadata in `DirectoryWatch` (including negative `libstdc++` `file_time_type` epochs on Linux), caches active-stack reads and applies early filters in the native tracer (#313), slices uncached script-program task discovery to ≤4,096 records/visit (#322), hardens script-context and task-token lookup using the title PE TLS slot (`0x06E08B2C`) with SEH guards (#308, #320), guards DX12 `Present`/`Present1`/`ResizeBuffers`/`ExecuteCommandLists` against Streamline interposer recursion and swapchain resets, defers DX12 overlay hook probing for Shader Model 6.10 / Agility Preview SDK boot compatibility, fixes Story Flow jump completion polling, keeps sticky Alt-Tab mouse-look in `vise-mnk`, and hardens Linux/Proton/PengVIn installer diagnostics and Clang/GCC `-Werror` builds (#315).
 - **Custom `.zcd` Clip Lookup, `crTags` Crash, and Rest Pose (`scripts/stream-anim/zcd_write.py`, `zcd_inspect.py`):** buckets `crClipDictionary` clips by the 64-bit `((dict_hash << 32) | clip_hash)` key, emits valid `pgBasePageMap` (`+0x08`), `crTags` (`+0x40`), and `crProperties` (`+0x48`) structs, fixes block size and `genericControl` DOF format, and aligns `wave_test` with the verified GTA VI 1.0.2.1 male right-arm rest pose.
 
+### Fixed
+
+- **Text lookup hook after another module (`core/`):** when another module hooked the title's text lookup first with an absolute jump, VISE refused its own hook and the page, row and label text it serves stayed off. `InlineHook` can now follow such a jump (opt-in, used for the text lookup only): VISE hooks in front of it and calls the other module's detour as its original, and gives the jump back on unload only while it is still its own; no inline hook restores its bytes over another module's jump any more, and a covered text hook is kept and reused across a core restart.
+
 ## [0.7.1] - 2026-12-17
 
 Full release notes: [`docs/releases/v0.7.1.md`](docs/releases/v0.7.1.md).

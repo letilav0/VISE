@@ -55,6 +55,9 @@ struct SymbolSpec {
     const char* name;
     uint32_t rva;
     const char* pattern;
+    // Also verified when another module's absolute jump (FF 25 00000000
+    // <address>) sits there: VISE then hooks in front of that jump.
+    bool may_be_hooked = false;
 };
 
 constexpr uint32_t hud_manager_getter_rva = 0x1390610u;
@@ -328,7 +331,7 @@ constexpr SymbolSpec ui_picture_symbols[] = {
 };
 
 constexpr SymbolSpec page_symbols[] = {
-    {"text.lookup", 0x37580D0u, "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78"},
+    {"text.lookup", 0x37580D0u, "41 57 41 56 41 55 41 54 56 57 55 53 48 83 EC 78", true},
     {"page.alert_manager", 0x53D54B0u, "48 8B 05 41 F9 A4 04 C3"},
     {"page.push", 0x23598B0u, "41 57 41 56 41 54 56 57 55 53 48 83 EC 50"},
     {"page.remove", 0x2358900u, "41 57 41 56 56 57 53 48 83 EC 20"},
@@ -13474,6 +13477,14 @@ void map_rows_on_unregister(GameUiRuntime& runtime, void* cell) noexcept
     map_rows_reset_session_unlocked(runtime, true);
 }
 
+bool starts_with_jump(const void* at) noexcept
+{
+    static constexpr uint8_t opcode[6] = {0xFFu, 0x25u, 0x00u, 0x00u, 0x00u, 0x00u};
+    uint64_t address = 0u;
+    std::memcpy(&address, static_cast<const uint8_t*>(at) + sizeof(opcode), sizeof(address));
+    return std::memcmp(at, opcode, sizeof(opcode)) == 0 && address != 0u;
+}
+
 bool verify_symbols(
     const SymbolSpec* specs,
     std::size_t count,
@@ -13492,10 +13503,11 @@ bool verify_symbols(
         const auto& spec = specs[i];
         const std::size_t length = pattern_length(spec.pattern);
         const uint64_t end = static_cast<uint64_t>(spec.rva) + length;
+        const void* const at = reinterpret_cast<const void*>(
+            static_cast<uintptr_t>(image_base + spec.rva));
         if (length == 0u || length > 96u || end > image_size ||
-            !pattern_matches(reinterpret_cast<const void*>(
-                                 static_cast<uintptr_t>(image_base + spec.rva)),
-                             spec.pattern)) {
+            (!pattern_matches(at, spec.pattern) &&
+             !(spec.may_be_hooked && starts_with_jump(at)))) {
             ++missing;
         } else {
             ++verified;
@@ -16569,6 +16581,11 @@ void game_ui_text_reset() noexcept
 void game_ui_text_hook_install(void* original) noexcept
 {
     g_text_original.store(original, std::memory_order_release);
+}
+
+std::atomic<void*>& game_ui_text_original() noexcept
+{
+    return g_text_original;
 }
 
 void game_ui_button_hook_install(void* original) noexcept

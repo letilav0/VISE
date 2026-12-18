@@ -1,6 +1,7 @@
 #include <vise/inline_hook.hpp>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -45,6 +46,19 @@ int64_t detour_add_100(int64_t x)
     ++g_detour_calls;
     const int64_t original_result = g_trampoline != nullptr ? g_trampoline(x) : 0;
     return original_result + 100;
+}
+
+TargetFn g_front_trampoline = nullptr;
+TargetFn g_outer_trampoline = nullptr;
+
+int64_t detour_add_1000(int64_t x)
+{
+    return (g_front_trampoline != nullptr ? g_front_trampoline(x) : 0) + 1000;
+}
+
+int64_t detour_add_10000(int64_t x)
+{
+    return (g_outer_trampoline != nullptr ? g_outer_trampoline(x) : 0) + 10000;
 }
 
 void* fn_to_void_ptr(TargetFn fn) noexcept
@@ -348,6 +362,83 @@ bool test_win64_inline_hook_lifecycle()
         CHECK(kept(20) == 27); // still runs the original
         CHECK(g_detour_calls == 0);
         (void)VirtualFree(reinterpret_cast<void*>(kept), 0, MEM_RELEASE);
+    }
+
+    // 5. follow_jump hooks in front of another module's jump, and no hook
+    //    gives the jump back while another one covers it.
+    {
+        g_detour_calls = 0;
+        InlineHook first;
+        CHECK(first.install(code_page,
+                            reinterpret_cast<void*>(&detour_add_100),
+                            expected_prologue,
+                            patch_len));
+        g_trampoline = reinterpret_cast<TargetFn>(first.trampoline());
+        CHECK(target_fn(10) == 117);
+
+        InlineHook strict;
+        std::string error;
+        CHECK(!strict.install(code_page,
+                              reinterpret_cast<void*>(&detour_add_1000),
+                              expected_prologue,
+                              patch_len,
+                              &error));
+        CHECK(!error.empty());
+        CHECK(target_fn(10) == 117);
+
+        InlineHook front;
+        std::atomic<void*> front_trampoline{nullptr};
+        CHECK(front.install(code_page,
+                            reinterpret_cast<void*>(&detour_add_1000),
+                            expected_prologue,
+                            patch_len,
+                            &error,
+                            &front_trampoline,
+                            true));
+        CHECK(front.followed() && !first.followed());
+        CHECK(front_trampoline.load() == front.trampoline());
+        g_front_trampoline = reinterpret_cast<TargetFn>(front.trampoline());
+        CHECK(target_fn(10) == 1117);
+        const auto* live = static_cast<const uint8_t*>(code_page);
+        CHECK(live[14] == 0x90u && live[15] == 0x90u);
+
+        // Following our own detour again is refused.
+        InlineHook again;
+        CHECK(!again.install(code_page,
+                             reinterpret_cast<void*>(&detour_add_1000),
+                             expected_prologue,
+                             patch_len,
+                             &error,
+                             nullptr,
+                             true));
+
+        InlineHook outer;
+        CHECK(outer.install(code_page,
+                            reinterpret_cast<void*>(&detour_add_10000),
+                            expected_prologue,
+                            patch_len,
+                            nullptr,
+                            nullptr,
+                            true));
+        g_outer_trampoline = reinterpret_cast<TargetFn>(outer.trampoline());
+        CHECK(target_fn(10) == 11117);
+
+        CHECK(!front.uninstall());
+        CHECK(front.installed());
+        CHECK(!first.uninstall());
+        CHECK(first.installed());
+        CHECK(target_fn(10) == 11117);
+        CHECK(outer.uninstall());
+        CHECK(target_fn(10) == 1117);
+        CHECK(front.uninstall());
+        CHECK(!front.followed());
+        CHECK(target_fn(10) == 117);
+        CHECK(first.uninstall());
+        CHECK(std::memcmp(code_page, synthetic_code, sizeof(synthetic_code)) == 0);
+        CHECK(target_fn(10) == 17);
+        g_trampoline = nullptr;
+        g_front_trampoline = nullptr;
+        g_outer_trampoline = nullptr;
     }
 
     return true;
