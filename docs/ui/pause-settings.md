@@ -20,6 +20,15 @@ before the parser, and the attached widget tree is walked to map our copies.
   `game ui pause parser: element=... children=N [i class=... type=... n=...] stack=<0|1>`; a match logs
   `game ui pause parser: pause list matched ...`, and attach keeps logging
   `our rows went into <k> sources of the pause list since the last attach` (k should be 1).
+- **Row identities.** Each clone receives a distinct top-level `Name` before parsing when the
+  source exposes a valid name, because the native focus manager uses case-sensitive widget names
+  in its paths. The copied buffer is checked before mutation; unavailable names fall back to the
+  upstream cloning behavior.
+- **Mod-row order.** Native plugins may request a signed order through the ABI 1.11
+  `pause_menu_order` extension. Smaller values appear first after the stock rows; the default is
+  zero, and equal values keep their existing slot order. Changes appear on the next menu build.
+- **Focus.** Upstream focus tracking clears cloned highlights on focus loss and close, and
+  gates Accept on visible pause state and the captured router.
 - **Attach walk.** Only a panel is allowed to expose children at `+0x16C`/`+0x170`; a text/leaf
   widget has arbitrary data there. The walk calls the title's own `pause.is_panel` (`0x593240`,
   entry bytes `56 57 48 83 EC 28 48 8D 7C 24 24 48 89 CE 48 89 F9`) and returns for every node it

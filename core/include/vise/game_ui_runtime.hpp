@@ -355,6 +355,8 @@ struct GameUiRuntime {
         bool custom_page_active = false; // plugin's own settings page is active
         uint32_t id = 0u;
         uint32_t label = 0u;  // text-hook heading hash
+        int32_t order = 0;
+        bool ordered_focus = false;
         uint32_t button = 0u; // text-hook button label hash
         uint32_t icon_index = 5u; // stock source child (Settings by default)
         std::string body;
@@ -953,6 +955,9 @@ vise_status_t game_ui_pause_plugin_row_add(
     GameUiRuntime& runtime, std::string_view label, uint32_t* out_id) noexcept;
 vise_status_t game_ui_pause_plugin_row_add_ex(
     GameUiRuntime& runtime, std::string_view label, uint32_t icon_kind,
+    uint32_t icon_index, uint64_t icon_key, uint32_t* out_id) noexcept;
+vise_status_t game_ui_pause_plugin_row_add_ordered(
+    GameUiRuntime& runtime, std::string_view label, int32_t order, uint32_t icon_kind,
     uint32_t icon_index, uint64_t icon_key, uint32_t* out_id) noexcept;
 vise_status_t game_ui_pause_plugin_row_remove(
     GameUiRuntime& runtime, uint32_t id) noexcept;

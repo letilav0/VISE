@@ -795,7 +795,8 @@ void Core::remove_backend_rows(const std::array<uint32_t, pause_capacity>& rows,
     }
 }
 
-vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v1& desc,
+vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v1& desc, int32_t order,
+                                    uint32_t icon_kind, uint32_t icon_index, uint64_t icon_key,
                                     vise_handle_t& handle) noexcept
 {
     const std::string_view label(desc.label.data, desc.label.len);
@@ -815,18 +816,16 @@ vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v
     if (!available)
         return VISE_ERR_OUT_OF_MEMORY;
 
-    const bool has_icon = desc.size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE;
-    const uint32_t icon_kind = has_icon ? desc.icon_kind :
-        static_cast<uint32_t>(VISE_PAUSE_ICON_DEFAULT);
-    const uint32_t icon_index = icon_kind == VISE_PAUSE_ICON_STOCK ? desc.icon_index : 5u;
     uint32_t row_id = 0u;
-    if (pause_backend_.add_row_ex || pause_backend_.add_row) {
-        if (!pause_backend_.add_row_ex && icon_kind == VISE_PAUSE_ICON_STOCK && icon_index != 5u)
+    if (pause_backend_.add_row_ordered || pause_backend_.add_row_ex || pause_backend_.add_row) {
+        if (!pause_backend_.add_row_ordered && !pause_backend_.add_row_ex &&
+            icon_kind == VISE_PAUSE_ICON_STOCK && icon_index != 5u)
             return VISE_ERR_NOT_SUPPORTED;
-        const vise_status_t status = pause_backend_.add_row_ex
-            ? pause_backend_.add_row_ex(pause_backend_.user, label, icon_kind, icon_index,
-                                        has_icon ? desc.icon_key : 0u, &row_id)
-            : pause_backend_.add_row(pause_backend_.user, label, &row_id);
+        const vise_status_t status = pause_backend_.add_row_ordered
+            ? pause_backend_.add_row_ordered(pause_backend_.user, label, order, icon_kind, icon_index, icon_key, &row_id)
+            : pause_backend_.add_row_ex
+                ? pause_backend_.add_row_ex(pause_backend_.user, label, icon_kind, icon_index, icon_key, &row_id)
+                : pause_backend_.add_row(pause_backend_.user, label, &row_id);
         if (status != VISE_OK)
             return status;
         if (row_id == 0u)
@@ -2165,6 +2164,7 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
                       (plugin.core_.native_registry_ != nullptr && capability == "natives") ||
                       (plugin.core_.has_target_image() && capability == "target_image") ||
                       (plugin.core_.pause_menu_enabled() && capability == "pause_menu") ||
+                      (plugin.core_.pause_menu_enabled() && capability == "pause_menu_order") ||
                       (plugin.core_.hooks_enabled() && capability == "hooks") ||
                       (plugin.core_.log_history() != nullptr && capability == "log_read"));
     return VISE_OK;
@@ -2542,14 +2542,31 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
         *out = {};
     if (!ctx || !desc || !out)
         return VISE_ERR_INVALID_ARG;
-    if (desc->size < VISE_PAUSE_ENTRY_DESC_V15_SIZE || desc->flags != 0u ||
+    if (desc->size < VISE_PAUSE_ENTRY_DESC_V15_SIZE ||
+        (desc->flags & ~VISE_PAUSE_ENTRY_ORDERED) != 0u ||
         !desc->on_select || !valid_pause_label(desc->label))
         return VISE_ERR_INVALID_ARG;
-    if (desc->size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE) {
-        if (desc->icon_kind > VISE_PAUSE_ICON_KEY ||
-            (desc->icon_kind == VISE_PAUSE_ICON_STOCK && desc->icon_index > 5u))
+    int32_t order = 0;
+    if (desc->flags & VISE_PAUSE_ENTRY_ORDERED) {
+        std::size_t offset = 0u;
+        if (desc->size >= offsetof(vise_pause_entry_ordered_desc_v1, order) + sizeof(order))
+            offset = offsetof(vise_pause_entry_ordered_desc_v1, order);
+        else if (desc->size >= 56u && desc->size < VISE_PAUSE_ENTRY_DESC_ICON_SIZE)
+            offset = VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET;
+        else
             return VISE_ERR_INVALID_ARG;
-        if (desc->icon_kind == VISE_PAUSE_ICON_NONE || desc->icon_kind == VISE_PAUSE_ICON_KEY)
+        std::memcpy(&order, reinterpret_cast<const uint8_t*>(desc) + offset, sizeof(order));
+    }
+    uint32_t icon_kind = VISE_PAUSE_ICON_DEFAULT, icon_index = 5u;
+    uint64_t icon_key = 0u;
+    if (desc->size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE) {
+        icon_kind = desc->icon_kind;
+        icon_index = icon_kind == VISE_PAUSE_ICON_STOCK ? desc->icon_index : 5u;
+        icon_key = desc->icon_key;
+        if (icon_kind > VISE_PAUSE_ICON_KEY ||
+            (icon_kind == VISE_PAUSE_ICON_STOCK && icon_index > 5u))
+            return VISE_ERR_INVALID_ARG;
+        if (icon_kind == VISE_PAUSE_ICON_NONE || icon_kind == VISE_PAUSE_ICON_KEY)
             return VISE_ERR_NOT_SUPPORTED;
     }
 
@@ -2557,7 +2574,7 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
     const auto st = plugin.state_.load(std::memory_order_acquire);
     if (st != State::starting && st != State::running)
         return VISE_ERR_UNAVAILABLE;
-    return plugin.core_.add_pause_entry(plugin, *desc, *out);
+    return plugin.core_.add_pause_entry(plugin, *desc, order, icon_kind, icon_index, icon_key, *out);
 }
 
 vise_status_t VISE_CALL Core::Plugin::unregister_pause_entry(

@@ -2254,6 +2254,7 @@ struct MockPauseBackendState {
     uint32_t icon_kind = 0u;
     uint32_t icon_index = 0u;
     uint64_t icon_key = 0u;
+    int32_t last_order = 0;
 };
 
 vise_status_t mock_pause_add(void* user, std::string_view, uint32_t* out_id) noexcept
@@ -2273,6 +2274,15 @@ vise_status_t mock_pause_add_ex(void* user, std::string_view label,
     s.icon_index = index;
     s.icon_key = key;
     return mock_pause_add(user, label, out_id);
+}
+
+vise_status_t mock_pause_add_ordered(void* user, std::string_view label, int32_t order,
+                                     uint32_t kind, uint32_t index, uint64_t key,
+                                     uint32_t* out_id) noexcept
+{
+    auto& state = *static_cast<MockPauseBackendState*>(user);
+    state.last_order = order;
+    return mock_pause_add_ex(user, label, kind, index, key, out_id);
 }
 
 vise_status_t mock_pause_remove(void* user, uint32_t row_id) noexcept
@@ -2417,6 +2427,53 @@ bool abi_15_pause_menu()
         CHECK(!vise_handle_valid(h));
         plugin.stop();
     }
+
+    const auto check_pause_order_registration = []() -> bool {
+        MockPauseBackendState state{};
+        const Core::PauseMenuBackend backend{&state, mock_pause_add, mock_pause_remove,
+                                             mock_pause_set_active, mock_pause_add_ex,
+                                             mock_pause_add_ordered};
+        Core core;
+        core.set_pause_menu_backend(&backend);
+        Core::Plugin plugin(core);
+        CHECK(plugin.start(init_first) == VISE_OK);
+        const vise::Host api(first_api);
+        CHECK(api.has_capability("pause_menu_order"));
+
+        vise_pause_entry_desc_v1 normal{};
+        normal.size = sizeof(normal);
+        normal.label = vise::view("Normal");
+        normal.on_select = pause_test_select;
+        vise_handle_t handle{};
+        CHECK(api.register_pause_entry(&normal, &handle) == VISE_OK);
+        CHECK(state.last_order == 0 && state.icon_kind == VISE_PAUSE_ICON_DEFAULT);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+
+        vise_pause_entry_ordered_desc_v1 ordered{};
+        ordered.entry = normal;
+        ordered.entry.label = vise::view("Ordered");
+        ordered.entry.flags = VISE_PAUSE_ENTRY_ORDERED;
+        ordered.entry.size = sizeof(ordered);
+        ordered.order = -42;
+        CHECK(api.register_pause_entry(&ordered.entry, &handle) == VISE_OK);
+        CHECK(state.last_order == -42);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+
+        alignas(8) std::array<uint8_t, 56> legacy{};
+        std::memcpy(legacy.data(), &normal, VISE_PAUSE_ENTRY_DESC_V15_SIZE);
+        auto* const old = reinterpret_cast<vise_pause_entry_desc_v1*>(legacy.data());
+        old->size = static_cast<uint32_t>(legacy.size());
+        old->flags = VISE_PAUSE_ENTRY_ORDERED;
+        old->label = vise::view("Legacy");
+        const int32_t old_order = -7;
+        std::memcpy(legacy.data() + VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET, &old_order, sizeof(old_order));
+        CHECK(api.register_pause_entry(old, &handle) == VISE_OK);
+        CHECK(state.last_order == -7);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+        plugin.stop();
+        return true;
+    };
+    CHECK(check_pause_order_registration());
 
     // 2. Full lifecycle with backend: validation, select, page active command routing,
     //    pass-through, return_to_pause_entry without unpausing, rebuild reset, and cleanup.

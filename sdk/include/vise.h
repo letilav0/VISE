@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 #define VISE_ABI_MAJOR 1
-#define VISE_ABI_MINOR 10
+#define VISE_ABI_MINOR 11
 
 #if defined(_WIN32)
 #  define VISE_CALL __cdecl
@@ -317,7 +317,7 @@ typedef enum vise_pause_icon_kind {
 
 typedef struct vise_pause_entry_desc_v1 {
     uint32_t size;                    /* sizeof, or the ABI 1.5 prefix size */
-    uint32_t flags;                   /* Reserved; must be 0 in ABI 1.5 */
+    uint32_t flags;                   /* 0 in ABI 1.5; fork extensions below */
     vise_str_view_t label;            /* 1..255 UTF-8 bytes, no control characters */
     vise_pause_select_fn on_select;   /* Required: selection callback */
     vise_pause_command_fn on_command; /* Optional: command handler while page active */
@@ -327,6 +327,14 @@ typedef struct vise_pause_entry_desc_v1 {
     uint32_t icon_index;              /* Stock source child, only for STOCK */
     uint64_t icon_key;                /* Reserved; KEY is not supported */
 } vise_pause_entry_desc_v1;
+
+/* ABI 1.11 ordering is optional via "pause_menu_order". */
+enum { VISE_PAUSE_ENTRY_ORDERED = 1u };
+#define VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET 48u
+typedef struct vise_pause_entry_ordered_desc_v1 {
+    vise_pause_entry_desc_v1 entry;
+    int32_t order;
+} vise_pause_entry_ordered_desc_v1;
 
 /* A hook on one function of the matched game image (ABI 1.6, "hooks"
  * capability). The function is named by its offset from the image base
