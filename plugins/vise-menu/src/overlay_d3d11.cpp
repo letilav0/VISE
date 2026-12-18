@@ -2000,6 +2000,7 @@ void OverlayD3D11::thread_main() {
                                   get_client_screen_rect(target_hwnd, target_rect);
 
         if (!target_ready) {
+            ui_->apply_open_request(false);
             if (overlay_visible && hwnd) {
                 ShowWindow(hwnd, SW_HIDE);
                 overlay_visible = false;
@@ -2045,6 +2046,7 @@ void OverlayD3D11::thread_main() {
         HudState hud{};
         (void)run_guarded_phase("frame.input", [&]() {
             input.tick(ui_, xinput, current_now_ms);
+            ui_->apply_open_request(target_ready);
         });
         const bool menu_open_now = ui_->is_open();
         host_key_guard.update(menu_open_now, menu_open_now && ui_->is_filter_active());

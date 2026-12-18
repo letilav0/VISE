@@ -77,6 +77,26 @@ vise_menu::MenuRow make_submenu(std::string label, std::string target, std::func
     return r;
 }
 
+void test_open_request() {
+    vise_menu::MenuUi ui{};
+    ui.request_open();
+    ui.apply_open_request(false);
+    ui.apply_open_request(true);
+    CHECK(!ui.is_open());
+
+    ui.request_open();
+    ui.request_open();
+    CHECK(!ui.is_open());
+    ui.apply_open_request(true);
+    CHECK(ui.is_open());
+    ui.request_open();
+    ui.apply_open_request(true);
+    CHECK(ui.is_open());
+    ui.nav_back();
+    ui.apply_open_request(true);
+    CHECK(!ui.is_open());
+}
+
 void test_open_close_and_settings() {
     vise_menu::MenuUi ui{};
     CHECK(!ui.is_open());
@@ -14056,6 +14076,7 @@ int main() {
     test_save_protection_warning();
     test_training_and_sandbox_pages();
     test_menu_audit_fixes();
+    test_open_request();
     test_open_close_and_settings();
     test_navigation_wraparound_and_section_headers();
     test_submenu_push_pop_and_memory();
