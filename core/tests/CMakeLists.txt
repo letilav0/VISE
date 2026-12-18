@@ -19,6 +19,22 @@ endif()
 add_test(NAME vise.core.reliability COMMAND vise_core_reliability_tests)
 set_tests_properties(vise.core.reliability PROPERTIES TIMEOUT 15)
 
+if(WIN32 AND TARGET vise_core_dll)
+    add_executable(vise_pause_save_bridge_tests pause_save_bridge_tests.c)
+    target_include_directories(vise_pause_save_bridge_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/include")
+    target_link_libraries(vise_pause_save_bridge_tests PRIVATE vise_core_dll vise::sdk)
+    target_compile_features(vise_pause_save_bridge_tests PRIVATE c_std_11)
+    set_target_properties(vise_pause_save_bridge_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:vise_core_dll>")
+    if(MSVC)
+        target_compile_options(vise_pause_save_bridge_tests PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(vise_pause_save_bridge_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME vise.core.pause_save_bridge COMMAND vise_pause_save_bridge_tests)
+    set_tests_properties(vise.core.pause_save_bridge PROPERTIES TIMEOUT 15)
+endif()
+
 add_executable(vise_program_task_cache_tests
     program_task_cache_tests.cpp
 )
