@@ -4423,7 +4423,7 @@ bool test_pause_stock_icons()
     return true;
 }
 
-bool test_pause_order_names()
+bool test_pause_order_names_and_quit_icon()
 {
     reset_fake();
     GameUiRuntime runtime{};
@@ -4434,7 +4434,7 @@ bool test_pause_order_names()
     (void)make_game_ui_api(runtime);
     set_fake_pause_trampolines(true);
     uint32_t quit = 0u, game = 0u, settings = 0u;
-    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Quit", 100, VISE_PAUSE_ICON_DEFAULT,
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Quit", 100, VISE_PAUSE_ICON_QUIT_TEXTURE,
                                                5u, 0u, &quit) == VISE_OK);
     CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Game", 0, VISE_PAUSE_ICON_STOCK,
                                                1u, 0u, &game) == VISE_OK);
@@ -4513,8 +4513,8 @@ bool test_pause_order_names()
     CHECK(runtime.pause_rows[0].widget == rows[8].data());
     CHECK(read_u32_test(icons[6][0].data(), 0x190u) == 0x49F450F8u);
     CHECK(read_u32_test(icons[7][0].data(), 0x190u) == 0xEEEF2841u);
-    CHECK(read_u32_test(icons[8][0].data(), 0x190u) == 0xEEEF2841u);
-    CHECK(read_u32_test(icons[8][1].data(), 0x190u) == 0xB832F9A3u);
+    CHECK(read_u32_test(icons[8][0].data(), 0x190u) == 0x0BC80642u);
+    CHECK(read_u32_test(icons[8][1].data(), 0x190u) == 0xBD1D2485u);
     set_fake_pause_trampolines(false);
     return true;
 }
@@ -4531,7 +4531,7 @@ bool test_pause_ordered_focus_fallback()
     game_ui_set_pause_ready(runtime, true);
     set_fake_pause_trampolines(true);
     uint32_t id = 0u;
-    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Quit", 100, VISE_PAUSE_ICON_DEFAULT,
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Quit", 100, VISE_PAUSE_ICON_QUIT_TEXTURE,
                                                5u, 0u, &id) == VISE_OK);
     alignas(8) std::array<uint8_t, 0x200> widget{};
     void* vtable = reinterpret_cast<void*>(static_cast<uintptr_t>(runtime.image_base + 0x6310470u));
@@ -9776,7 +9776,8 @@ int main()
         !test_pause_settings_validation() || !test_settings_value_change_and_section_count() ||
         !test_pause_parser_detour() || !test_pause_parser_other_arrays() ||
         !test_pause_visibility_predicate() || !test_pause_luau_router_gate() ||
-        !test_pause_stock_icons() || !test_pause_order_names() || !test_pause_ordered_focus_fallback() ||
+        !test_pause_stock_icons() || !test_pause_order_names_and_quit_icon() ||
+        !test_pause_ordered_focus_fallback() ||
         !test_mission_flag_get() ||
         !test_null_ctx_and_out_param_zeroing() ||
         !test_notice_seconds_and_text_bounds() || !test_notice_cancel_preserves_prompts_on_failure() ||

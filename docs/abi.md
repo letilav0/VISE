@@ -102,10 +102,13 @@ ABI 1.10 appends hardware linear gradients, clip rects, and RGBA canvas/sprite h
 - `push_clip_rect(ctx, x, y, w, h)` / `pop_clip_rect(ctx)` push and pop scissor clip rectangles on the active HUD draw list.
 - `create_canvas(ctx, width, height)` / `update_canvas(ctx, canvas_id, rgba, byte_len, stride_bytes)` / `draw_canvas(ctx, canvas_id, x, y, w, h, r, g, b, a)` / `destroy_canvas(ctx, canvas_id)` manage RGBA8 overlay textures so plugins can draw custom icons, button glyphs, and sprites directly in `vise_hud_fn` callbacks without ImGui or DX12 dependencies.
 
-ABI 1.11 adds optional native pause-row ordering: `pause_menu_order` accepts
+ABI 1.11 adds fork extensions for native pause rows: `pause_menu_order` accepts
 `vise_pause_entry_ordered_desc_v1` with `VISE_PAUSE_ENTRY_ORDERED`; smaller
-signed values appear first after stock rows. The 48-byte ABI 1.5 descriptor
-prefix remains valid; older fork ordering layouts are also accepted.
+signed values appear first after stock rows. `pause_menu_quit_icon` accepts
+`VISE_PAUSE_ICON_QUIT_TEXTURE` in the upstream icon fields for the stock Quit
+texture, which is not a stock row. The legacy `VISE_PAUSE_ENTRY_ICON` descriptor
+is accepted for already-released fork plugins; new callers should use the
+upstream icon fields and the optional ordering flag.
 
 Arguments and return values cross `invoke_native` and `invoke_interface` through the fixed-capacity, allocation-free `vise_native_ctx_v1` struct (`size`, `arg_count` up to `VISE_NATIVE_MAX_ARGS = 16`, `return_count` up to `VISE_NATIVE_MAX_RETURNS = 4`, `flags = 0`, `args[16]`, `returns[4]`). Each 64-bit slot matches an 8-byte RAGE script stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). Plugins must check `query_capability("natives")` before calling native APIs and may call `invoke_native` / `invoke_interface` only on the active script thread (`VISE_ERR_UNAVAILABLE` during init, overlay UI dispatch, and shutdown). See [docs/natives-abi-1.1.md](natives-abi-1.1.md) for slot encoding rules and error codes.
 

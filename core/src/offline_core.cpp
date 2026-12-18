@@ -818,6 +818,8 @@ vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v
 
     uint32_t row_id = 0u;
     if (pause_backend_.add_row_ordered || pause_backend_.add_row_ex || pause_backend_.add_row) {
+        if (!pause_backend_.add_row_ordered && icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE)
+            return VISE_ERR_NOT_SUPPORTED;
         if (!pause_backend_.add_row_ordered && !pause_backend_.add_row_ex &&
             icon_kind == VISE_PAUSE_ICON_STOCK && icon_index != 5u)
             return VISE_ERR_NOT_SUPPORTED;
@@ -2165,6 +2167,8 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
                       (plugin.core_.has_target_image() && capability == "target_image") ||
                       (plugin.core_.pause_menu_enabled() && capability == "pause_menu") ||
                       (plugin.core_.pause_menu_enabled() && capability == "pause_menu_order") ||
+                      (plugin.core_.pause_menu_enabled() && capability == "pause_menu_icon") ||
+                      (plugin.core_.pause_menu_enabled() && capability == "pause_menu_quit_icon") ||
                       (plugin.core_.hooks_enabled() && capability == "hooks") ||
                       (plugin.core_.log_history() != nullptr && capability == "log_read"));
     return VISE_OK;
@@ -2543,7 +2547,7 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
     if (!ctx || !desc || !out)
         return VISE_ERR_INVALID_ARG;
     if (desc->size < VISE_PAUSE_ENTRY_DESC_V15_SIZE ||
-        (desc->flags & ~VISE_PAUSE_ENTRY_ORDERED) != 0u ||
+        (desc->flags & ~(VISE_PAUSE_ENTRY_ORDERED | VISE_PAUSE_ENTRY_ICON)) != 0u ||
         !desc->on_select || !valid_pause_label(desc->label))
         return VISE_ERR_INVALID_ARG;
     int32_t order = 0;
@@ -2551,7 +2555,8 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
         std::size_t offset = 0u;
         if (desc->size >= offsetof(vise_pause_entry_ordered_desc_v1, order) + sizeof(order))
             offset = offsetof(vise_pause_entry_ordered_desc_v1, order);
-        else if (desc->size >= 56u && desc->size < VISE_PAUSE_ENTRY_DESC_ICON_SIZE)
+        else if ((desc->size >= 56u && desc->size < VISE_PAUSE_ENTRY_DESC_ICON_SIZE) ||
+                 ((desc->flags & VISE_PAUSE_ENTRY_ICON) && desc->size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE))
             offset = VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET;
         else
             return VISE_ERR_INVALID_ARG;
@@ -2559,12 +2564,28 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
     }
     uint32_t icon_kind = VISE_PAUSE_ICON_DEFAULT, icon_index = 5u;
     uint64_t icon_key = 0u;
-    if (desc->size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE) {
+    if (desc->flags & VISE_PAUSE_ENTRY_ICON) {
+        const auto offset = desc->size >= offsetof(vise_pause_entry_icon_desc_v1, icon) + sizeof(uint32_t)
+            ? offsetof(vise_pause_entry_icon_desc_v1, icon) : VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET;
+        if (desc->size < offset + sizeof(uint32_t))
+            return VISE_ERR_INVALID_ARG;
+        uint32_t legacy = 0u;
+        std::memcpy(&legacy, reinterpret_cast<const uint8_t*>(desc) + offset, sizeof(legacy));
+        if (legacy > VISE_PAUSE_ICON_QUIT)
+            return VISE_ERR_INVALID_ARG;
+        if (legacy >= VISE_PAUSE_ICON_MAP && legacy <= VISE_PAUSE_ICON_PHOTO) {
+            icon_kind = VISE_PAUSE_ICON_STOCK;
+            icon_index = legacy - VISE_PAUSE_ICON_MAP;
+        } else if (legacy == VISE_PAUSE_ICON_QUIT) {
+            icon_kind = VISE_PAUSE_ICON_QUIT_TEXTURE;
+        }
+    } else if (desc->size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE) {
         icon_kind = desc->icon_kind;
         icon_index = icon_kind == VISE_PAUSE_ICON_STOCK ? desc->icon_index : 5u;
         icon_key = desc->icon_key;
-        if (icon_kind > VISE_PAUSE_ICON_KEY ||
-            (icon_kind == VISE_PAUSE_ICON_STOCK && icon_index > 5u))
+        if ((icon_kind > VISE_PAUSE_ICON_KEY && icon_kind != VISE_PAUSE_ICON_QUIT_TEXTURE) ||
+            (icon_kind == VISE_PAUSE_ICON_STOCK && icon_index > 5u) ||
+            (icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE && icon_key != 0u))
             return VISE_ERR_INVALID_ARG;
         if (icon_kind == VISE_PAUSE_ICON_NONE || icon_kind == VISE_PAUSE_ICON_KEY)
             return VISE_ERR_NOT_SUPPORTED;

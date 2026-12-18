@@ -357,6 +357,7 @@ struct GameUiRuntime {
         uint32_t label = 0u;  // text-hook heading hash
         int32_t order = 0;
         bool ordered_focus = false;
+        bool quit_icon = false;
         uint32_t button = 0u; // text-hook button label hash
         uint32_t icon_index = 5u; // stock source child (Settings by default)
         std::string body;

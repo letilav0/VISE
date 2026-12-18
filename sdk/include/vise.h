@@ -312,7 +312,8 @@ typedef enum vise_pause_icon_kind {
     VISE_PAUSE_ICON_DEFAULT = 0, /* Clone Settings (stock child 5). */
     VISE_PAUSE_ICON_NONE = 1,    /* NOT_SUPPORTED: no verified hide operation. */
     VISE_PAUSE_ICON_STOCK = 2,   /* Clone stock child icon_index (0..5). */
-    VISE_PAUSE_ICON_KEY = 3      /* NOT_SUPPORTED: reserved texture key. */
+    VISE_PAUSE_ICON_KEY = 3,     /* NOT_SUPPORTED: reserved texture key. */
+    VISE_PAUSE_ICON_QUIT_TEXTURE = 8 /* Fork extension: stock Quit texture, not a stock row. */
 } vise_pause_icon_kind_t;
 
 typedef struct vise_pause_entry_desc_v1 {
@@ -328,13 +329,28 @@ typedef struct vise_pause_entry_desc_v1 {
     uint64_t icon_key;                /* Reserved; KEY is not supported */
 } vise_pause_entry_desc_v1;
 
-/* ABI 1.11 ordering is optional via "pause_menu_order". */
-enum { VISE_PAUSE_ENTRY_ORDERED = 1u };
+/* Fork extensions. ABI 1.11 ordering is optional via "pause_menu_order".
+ * The legacy icon flag is retained for already-released fork plugins. */
+enum { VISE_PAUSE_ENTRY_ORDERED = 1u, VISE_PAUSE_ENTRY_ICON = 2u };
 #define VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET 48u
+#define VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET 56u
 typedef struct vise_pause_entry_ordered_desc_v1 {
     vise_pause_entry_desc_v1 entry;
     int32_t order;
 } vise_pause_entry_ordered_desc_v1;
+enum {
+    VISE_PAUSE_ICON_SETTINGS = 1,
+    VISE_PAUSE_ICON_MAP = 2,
+    VISE_PAUSE_ICON_GAME = 3,
+    VISE_PAUSE_ICON_STORE = 4,
+    VISE_PAUSE_ICON_HELP = 5,
+    VISE_PAUSE_ICON_PHOTO = 6,
+    VISE_PAUSE_ICON_QUIT = 7
+};
+typedef struct vise_pause_entry_icon_desc_v1 {
+    vise_pause_entry_ordered_desc_v1 ordered;
+    uint32_t icon; /* Legacy fork icon value; use icon_kind for new callers. */
+} vise_pause_entry_icon_desc_v1;
 
 /* A hook on one function of the matched game image (ABI 1.6, "hooks"
  * capability). The function is named by its offset from the image base

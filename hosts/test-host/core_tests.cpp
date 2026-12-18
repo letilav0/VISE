@@ -2439,6 +2439,8 @@ bool abi_15_pause_menu()
         CHECK(plugin.start(init_first) == VISE_OK);
         const vise::Host api(first_api);
         CHECK(api.has_capability("pause_menu_order"));
+        CHECK(api.has_capability("pause_menu_icon"));
+        CHECK(api.has_capability("pause_menu_quit_icon"));
 
         vise_pause_entry_desc_v1 normal{};
         normal.size = sizeof(normal);
@@ -2459,16 +2461,29 @@ bool abi_15_pause_menu()
         CHECK(state.last_order == -42);
         CHECK(api.unregister_pause_entry(handle) == VISE_OK);
 
-        alignas(8) std::array<uint8_t, 56> legacy{};
+        alignas(8) std::array<uint8_t, 64> legacy{};
         std::memcpy(legacy.data(), &normal, VISE_PAUSE_ENTRY_DESC_V15_SIZE);
         auto* const old = reinterpret_cast<vise_pause_entry_desc_v1*>(legacy.data());
-        old->size = static_cast<uint32_t>(legacy.size());
-        old->flags = VISE_PAUSE_ENTRY_ORDERED;
+        old->size = 64u;
+        old->flags = VISE_PAUSE_ENTRY_ORDERED | VISE_PAUSE_ENTRY_ICON;
         old->label = vise::view("Legacy");
         const int32_t old_order = -7;
+        const uint32_t old_icon = VISE_PAUSE_ICON_QUIT;
         std::memcpy(legacy.data() + VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET, &old_order, sizeof(old_order));
+        std::memcpy(legacy.data() + VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET, &old_icon, sizeof(old_icon));
         CHECK(api.register_pause_entry(old, &handle) == VISE_OK);
-        CHECK(state.last_order == -7);
+        CHECK(state.last_order == -7 && state.icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+
+        vise_pause_entry_icon_desc_v1 icon{};
+        icon.ordered.entry = normal;
+        icon.ordered.entry.label = vise::view("Game");
+        icon.ordered.entry.size = sizeof(icon);
+        icon.ordered.entry.flags = VISE_PAUSE_ENTRY_ICON | VISE_PAUSE_ENTRY_ORDERED;
+        icon.ordered.order = 9;
+        icon.icon = VISE_PAUSE_ICON_GAME;
+        CHECK(api.register_pause_entry(&icon.ordered.entry, &handle) == VISE_OK);
+        CHECK(state.last_order == 9 && state.icon_kind == VISE_PAUSE_ICON_STOCK && state.icon_index == 1u);
         CHECK(api.unregister_pause_entry(handle) == VISE_OK);
         plugin.stop();
         return true;
