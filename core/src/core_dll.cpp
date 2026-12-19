@@ -11,6 +11,7 @@
 #include <vise/game_ui_runtime.hpp>
 #include <vise/game_watchdog.hpp>
 #include <vise/save_blob.hpp>
+#include <vise/pause_save_bridge.hpp>
 #include <vise/hud_hint.hpp>
 #include <vise/interaction_text.hpp>
 #include <vise/outfit_collections.hpp>
@@ -9336,7 +9337,8 @@ VISE_CORE_API int VISE_CALL vise_core_pause_save(int32_t action, uint64_t* out)
     };
     const auto& native = natives[action];
     auto* const handler = reinterpret_cast<Gta6NativeHandlerFn>(static_cast<uintptr_t>(base + native.rva));
-    if (traced_hash(reinterpret_cast<void*>(handler)) != native.hash)
+    if (!has_valid_title_thread_tls() ||
+        traced_hash(reinterpret_cast<void*>(handler)) != native.hash)
         return 0;
     alignas(32) uint64_t args[1]{};
     alignas(32) uint64_t result[16]{};
@@ -9347,8 +9349,7 @@ VISE_CORE_API int VISE_CALL vise_core_pause_save(int32_t action, uint64_t* out)
         log_runtime_fault("pause save native faulted", reinterpret_cast<void*>(handler), report);
         return 0;
     }
-    *out = result[0];
-    return 1;
+    return vise::core::pause_save_native_result(action, result[0], out) ? 1 : 0;
 }
 
 VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open)
