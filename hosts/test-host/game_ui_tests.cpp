@@ -376,6 +376,8 @@ struct PauseSettingsFake {
     int pause_inserts = 0;
     int pause_parse_calls = 0;
     std::array<std::array<uint8_t, 0x68>, 8> pause_copies_storage{};
+    std::array<std::array<uint8_t, 0x68>, 8> pause_copy_name_nodes{};
+    std::array<std::array<char, 256>, 8> pause_copy_names{};
     int pause_attach_calls = 0;
     int pause_send_calls = 0;
     int pause_route_calls = 0;
@@ -404,8 +406,29 @@ void* fake_pause_copy_element(void* source)
 {
     if (g_ps.pause_copies >= static_cast<int>(g_ps.pause_copies_storage.size()))
         return nullptr;
-    g_ps.pause_copy_sources[static_cast<std::size_t>(g_ps.pause_copies)] = source;
-    auto* const copy = g_ps.pause_copies_storage[g_ps.pause_copies++].data();
+    const auto index = static_cast<std::size_t>(g_ps.pause_copies++);
+    g_ps.pause_copy_sources[index] = source;
+    auto* const copy = g_ps.pause_copies_storage[index].data();
+    void* name_node = nullptr;
+    std::memcpy(&name_node, static_cast<uint8_t*>(source) + 0x48u, sizeof(name_node));
+    const char* tag = nullptr;
+    if (name_node)
+        std::memcpy(&tag, name_node, sizeof(tag));
+    if (tag && std::strcmp(tag, "Name") == 0) {
+        auto* const name_copy = g_ps.pause_copy_name_nodes[index].data();
+        std::memcpy(copy, source, 0x68u);
+        std::memcpy(name_copy, name_node, 0x68u);
+        void* name_data = nullptr;
+        uint32_t size = 0u;
+        std::memcpy(&name_data, static_cast<uint8_t*>(name_node) + 0x50u, sizeof(name_data));
+        std::memcpy(&size, static_cast<uint8_t*>(name_node) + 0x58u, sizeof(size));
+        if (name_data && size <= g_ps.pause_copy_names[index].size()) {
+            std::memcpy(g_ps.pause_copy_names[index].data(), name_data, size);
+            void* copied_data = g_ps.pause_copy_names[index].data();
+            std::memcpy(name_copy + 0x50u, &copied_data, sizeof(copied_data));
+            std::memcpy(copy + 0x48u, &name_copy, sizeof(name_copy));
+        }
+    }
     return copy;
 }
 
@@ -4397,6 +4420,230 @@ bool test_pause_stock_icons()
         CHECK(game_ui_pause_plugin_row_remove(runtime, id) == VISE_OK);
         set_fake_pause_trampolines(false);
     }
+    return true;
+}
+
+bool test_pause_order_names_and_quit_icon()
+{
+    reset_fake();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.image_base = 0x140000000ull;
+    runtime.pause_symbols_ok = true;
+    game_ui_set_pause_ready(runtime, true);
+    (void)make_game_ui_api(runtime);
+    set_fake_pause_trampolines(true);
+    uint32_t quit = 0u, game = 0u, settings = 0u;
+    CHECK(game_ui_pause_plugin_row_add_legacy(runtime, "Quit", 100, VISE_PAUSE_ICON_QUIT, &quit) == VISE_OK);
+    CHECK(game_ui_pause_plugin_row_add_legacy(runtime, "Game", 0, VISE_PAUSE_ICON_GAME, &game) == VISE_OK);
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Settings", 0, VISE_PAUSE_ICON_DEFAULT,
+                                               5u, 0u, &settings) == VISE_OK);
+    CHECK(runtime.pause_rows[0].ordered_focus && !runtime.pause_rows[1].ordered_focus);
+    const uint32_t game_label = runtime.pause_rows[1].label;
+    const auto putptr = [](void* base, std::size_t offset, void* value) {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &value, sizeof(value));
+    };
+    const auto put32 = [](void* base, std::size_t offset, uint32_t value) {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &value, sizeof(value));
+    };
+    const auto put64 = [](void* base, std::size_t offset, uint64_t value) {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &value, sizeof(value));
+    };
+    std::array<uint8_t, 0x68> source{};
+    std::array<std::array<uint8_t, 0x68>, 7> elements{};
+    std::array<std::array<uint8_t, 0x68>, 7> leaves{};
+    std::array<std::array<char, 64>, 7> names{};
+    const char* stock_names[] = {"PREFAB_List_Item_Map", "PREFAB_List_Item_Game",
+                                 "PREFAB_List_Item_Offers", "PREFAB_List_Item_Help",
+                                 "PREFAB_List_Item_PhotoMode", "PREFAB_List_Item_Settings", "Stack"};
+    static char name_tag[] = "Name";
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+        putptr(elements[i].data(), 0x48u, leaves[i].data());
+        if (i + 1u < elements.size()) putptr(elements[i].data(), 0x30u, elements[i + 1u].data());
+        std::snprintf(names[i].data(), names[i].size(), "%s", stock_names[i]);
+        putptr(leaves[i].data(), 0u, name_tag);
+        putptr(leaves[i].data(), 0x50u, names[i].data());
+        leaves[i][0x1au] = 0x20u;
+        put32(leaves[i].data(), 0x58u, static_cast<uint32_t>(std::strlen(names[i].data()) + 2u));
+        put32(leaves[i].data(), 0x5cu, static_cast<uint32_t>(names[i].size()));
+    }
+    putptr(source.data(), 0x48u, elements[0].data());
+    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_copies == 3 && g_ps.pause_inserts == 3);
+    CHECK(g_ps.pause_copy_sources[0] == elements[5].data());
+    CHECK(g_ps.pause_copy_sources[1] == elements[5].data());
+    CHECK(g_ps.pause_copy_sources[2] == elements[5].data());
+    CHECK(std::strcmp(g_ps.pause_copy_names[0].data(), stock_names[5]) != 0);
+    CHECK(std::strcmp(g_ps.pause_copy_names[1].data(), stock_names[5]) != 0);
+    CHECK(std::strcmp(g_ps.pause_copy_names[1].data(), g_ps.pause_copy_names[2].data()) != 0);
+    CHECK(runtime.pause_build.valid && runtime.pause_build.count == 3u);
+    CHECK(game_ui_pause_plugin_row_remove(runtime, game) == VISE_OK);
+    uint32_t newcomer = 0u;
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Newcomer", -10, VISE_PAUSE_ICON_DEFAULT,
+                                               5u, 0u, &newcomer) == VISE_OK);
+
+    std::array<uint8_t, 0x200> panel{};
+    std::array<std::array<uint8_t, 0x200>, 9> rows{};
+    std::array<std::array<uint8_t, 0x200>, 9> labels{};
+    std::array<std::array<std::array<uint8_t, 0x1a0>, 2>, 9> icons{};
+    std::array<void*, 9> row_pointers{};
+    std::array<std::array<void*, 3>, 9> children{};
+    const auto vtable = [&](uint32_t rva) {
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(runtime.image_base + rva));
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        row_pointers[i] = rows[i].data();
+        putptr(rows[i].data(), 0u, vtable(0x6310470u));
+        put32(rows[i].data(), 0x16cu, 3u);
+        putptr(rows[i].data(), 0x170u, children[i].data());
+        children[i][0] = labels[i].data();
+        putptr(labels[i].data(), 0u, vtable(0x61A2C90u));
+        const auto source_index = i >= 6u ? 5u : i;
+        put32(labels[i].data(), 0x198u, source_index == 5u ? 0x2226FB22u : 0x12340000u + static_cast<uint32_t>(source_index));
+        for (std::size_t j = 0; j < 2; ++j) {
+            children[i][j + 1u] = icons[i][j].data();
+            putptr(icons[i][j].data(), 0u, vtable(0x619DBA0u));
+            put64(icons[i][j].data(), 0x188u, 0xF12C8D5E71C5119Bull);
+            put32(icons[i][j].data(), 0x190u, source_index == 1u
+                ? (j == 0u ? 0x49F450F8u : 0x93D02962u)
+                : (j == 0u ? 0xEEEF2841u : 0xB832F9A3u));
+        }
+    }
+    putptr(panel.data(), 0u, vtable(0x631AD00u));
+    put32(panel.data(), 0x16cu, 9u);
+    putptr(panel.data(), 0x170u, row_pointers.data());
+    game_ui_pause_attach(nullptr, panel.data(), 0u);
+    CHECK(runtime.pause_rows[1].widget == nullptr);
+    CHECK(runtime.pause_rows[2].widget == rows[7].data());
+    CHECK(runtime.pause_rows[0].widget == rows[8].data());
+    CHECK(read_u32_test(labels[6].data(), 0x198u) == game_label);
+    CHECK(!runtime.pause_build.valid);
+    CHECK(read_u32_test(icons[6][0].data(), 0x190u) == 0x49F450F8u);
+    CHECK(read_u32_test(icons[7][0].data(), 0x190u) == 0xEEEF2841u);
+    CHECK(read_u32_test(icons[8][0].data(), 0x190u) == 0x0BC80642u);
+    CHECK(read_u32_test(icons[8][1].data(), 0x190u) == 0xBD1D2485u);
+    put32(panel.data(), 0x16cu, 6u);
+    game_ui_pause_attach(nullptr, panel.data(), 0u);
+    CHECK(!runtime.pause_rows[0].widget && !runtime.pause_rows[2].widget);
+    set_fake_pause_trampolines(false);
+    return true;
+}
+
+bool test_pause_empty_snapshot()
+{
+    reset_fake();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.pause_symbols_ok = true;
+    game_ui_set_pause_ready(runtime, true);
+    (void)make_game_ui_api(runtime);
+    set_fake_pause_trampolines(true);
+    alignas(8) std::array<uint8_t, 0x68> source{};
+    std::array<std::array<uint8_t, 0x68>, 7> children{};
+    std::array<std::array<std::array<uint8_t, 0x40>, 3>, 7> leaves{};
+    const auto putptr = [](void* base, std::size_t offset, void* value) {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &value, sizeof(value));
+    };
+    for (std::size_t i = 0u; i < children.size(); ++i) {
+        putptr(children[i].data(), 0x48u, leaves[i][0].data());
+        if (i + 1u < children.size())
+            putptr(children[i].data(), 0x30u, children[i + 1u].data());
+        for (std::size_t j = 0u; j + 1u < leaves[i].size(); ++j)
+            putptr(leaves[i][j].data(), 0x30u, leaves[i][j + 1u].data());
+    }
+    putptr(source.data(), 0x48u, children[0].data());
+    uint32_t id = 0u;
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Removed", 0, VISE_PAUSE_ICON_DEFAULT,
+                                               5u, 0u, &id) == VISE_OK);
+    CHECK(game_ui_pause_plugin_row_remove(runtime, id) == VISE_OK);
+    // Simulate a removal between the parser's atomic gate and its mutex-protected snapshot.
+    runtime.pause_active_rows.store(1u, std::memory_order_release);
+    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_copies == 0 && g_ps.pause_inserts == 0);
+    CHECK(!runtime.pause_build.valid && runtime.pause_build.count == 0u);
+    runtime.pause_active_rows.store(0u, std::memory_order_release);
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "New", 0, VISE_PAUSE_ICON_DEFAULT,
+                                               5u, 0u, &id) == VISE_OK);
+    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_copies == 1 && g_ps.pause_inserts == 1);
+    CHECK(runtime.pause_build.valid && runtime.pause_build.count == 1u);
+    set_fake_pause_trampolines(false);
+    return true;
+}
+
+bool test_pause_ordered_focus_fallback()
+{
+    reset_fake();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.image_base = 0x140000000ull;
+    runtime.game.pause_is_open = [] { return g_ps.pause_visible; };
+    runtime.pause_symbols_ok = true;
+    game_ui_set_override_ready(runtime, false);
+    game_ui_set_pause_ready(runtime, true);
+    set_fake_pause_trampolines(true);
+    uint32_t id = 0u;
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Quit", 100, VISE_PAUSE_ICON_QUIT_TEXTURE,
+                                               5u, 0u, &id) == VISE_OK);
+    alignas(8) std::array<uint8_t, 0x200> widget{};
+    void* vtable = reinterpret_cast<void*>(static_cast<uintptr_t>(runtime.image_base + 0x6310470u));
+    std::memcpy(widget.data(), &vtable, sizeof(vtable));
+    runtime.pause_rows[0].widget = widget.data();
+    int selected = 0;
+    game_ui_set_pause_callbacks(runtime, [](void* user, uint32_t) noexcept -> int32_t {
+        ++*static_cast<int*>(user);
+        return 1;
+    }, nullptr, nullptr, &selected);
+    std::array<uint8_t, 16> focus{}, accept{}, lost{};
+    void* focus_vtable = reinterpret_cast<void*>(static_cast<uintptr_t>(runtime.image_base + 0x6317300u));
+    void* accept_vtable = reinterpret_cast<void*>(static_cast<uintptr_t>(runtime.image_base + 0x6318160u));
+    void* lost_vtable = reinterpret_cast<void*>(static_cast<uintptr_t>(runtime.image_base + 0x6317340u));
+    std::memcpy(focus.data(), &focus_vtable, sizeof(focus_vtable));
+    std::memcpy(accept.data(), &accept_vtable, sizeof(accept_vtable));
+    std::memcpy(lost.data(), &lost_vtable, sizeof(lost_vtable));
+    g_ps.pause_visible = false;
+    game_ui_pause_send(widget.data(), focus.data());
+    CHECK(runtime.pause_focused == 0 && runtime.pause_focus_live);
+    game_ui_game_thread_tick(runtime);
+    game_ui_pause_send(widget.data(), accept.data());
+    CHECK(runtime.pause_focused == 0 && runtime.pause_focus_live);
+    alignas(8) std::array<uint8_t, 0x38> router{};
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
+    CHECK(selected == 1);
+    g_ps.pause_visible = true;
+    runtime.pause_on_command = [](void* user, uint32_t, uint32_t, uint64_t, void*, void*) noexcept -> int32_t {
+        ++*static_cast<int*>(user);
+        return 1;
+    };
+    CHECK(game_ui_pause_plugin_set_page_active(runtime, id, true, false) == VISE_OK);
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 7);
+    CHECK(selected == 1);
+    runtime.pause_router = router.data();
+    runtime.pause_router_counts = {};
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
+    CHECK(selected == 2);
+    CHECK(game_ui_pause_plugin_set_page_active(runtime, id, false, false) == VISE_OK);
+    selected = 1;
+    alignas(8) std::array<uint8_t, 0x38> foreign{};
+    CHECK(game_ui_pause_route(foreign.data(), accept.data()) == 7);
+    CHECK(selected == 1 && runtime.pause_focused == 0);
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
+    CHECK(selected == 2);
+    runtime.pause_router = nullptr;
+    g_ps.pause_visible = false;
+    game_ui_pause_send(widget.data(), lost.data());
+    CHECK(runtime.pause_focused == -1 && runtime.pause_rows[0].widget == widget.data());
+    game_ui_pause_send(widget.data(), focus.data());
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
+    CHECK(selected == 3);
+    alignas(8) std::array<uint8_t, 0x200> stock{};
+    std::memcpy(stock.data(), &vtable, sizeof(vtable));
+    runtime.pause_stock_settings_widget = stock.data();
+    game_ui_pause_send(stock.data(), lost.data());
+    CHECK(runtime.pause_focused == -1 && !runtime.pause_focus_live);
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 7);
+    CHECK(selected == 3);
+    set_fake_pause_trampolines(false);
     return true;
 }
 
@@ -9609,7 +9856,8 @@ int main()
         !test_pause_settings_validation() || !test_settings_value_change_and_section_count() ||
         !test_pause_parser_detour() || !test_pause_parser_other_arrays() ||
         !test_pause_visibility_predicate() || !test_pause_luau_router_gate() ||
-        !test_pause_stock_icons() ||
+        !test_pause_stock_icons() || !test_pause_order_names_and_quit_icon() ||
+        !test_pause_empty_snapshot() || !test_pause_ordered_focus_fallback() ||
         !test_mission_flag_get() ||
         !test_null_ctx_and_out_param_zeroing() ||
         !test_notice_seconds_and_text_bounds() || !test_notice_cancel_preserves_prompts_on_failure() ||

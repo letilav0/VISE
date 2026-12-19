@@ -52,6 +52,11 @@ public:
         vise_status_t (*add_row_ex)(void* user, std::string_view label,
                                     uint32_t icon_kind, uint32_t icon_index,
                                     uint64_t icon_key, uint32_t* out_row_id) noexcept = nullptr;
+        vise_status_t (*add_row_ordered)(void* user, std::string_view label, int32_t order,
+                                         uint32_t icon_kind, uint32_t icon_index,
+                                         uint64_t icon_key, uint32_t* out_row_id) noexcept = nullptr;
+        vise_status_t (*add_row_legacy)(void* user, std::string_view label, int32_t order,
+                                        uint32_t icon, uint32_t* out_row_id) noexcept = nullptr;
     };
 
     enum class StartFailure {
@@ -156,7 +161,9 @@ public:
     // Native pause menu callback bridge (ABI 1.5, "pause_menu" capability).
     // Passing a non-null backend enables the "pause_menu" capability and binds
     // row lifecycle to the game UI; set_pause_menu_enabled(true) enables pure
-    // offline mode with synthetic row ids for tests.
+    // offline mode with synthetic row ids for tests. A backend must provide
+    // add_row, add_row_ex, add_row_ordered, or add_row_legacy for registration;
+    // only ordered/legacy callbacks can represent a nonzero order.
     void set_pause_menu_backend(const PauseMenuBackend* backend) noexcept;
     void set_pause_menu_enabled(bool enabled) noexcept;
     bool pause_menu_enabled() const noexcept;
@@ -397,8 +404,9 @@ private:
                           vise_handle_t& handle) noexcept;
     vise_status_t add_key(Plugin& owner, vise_key_fn callback, void* user,
                           vise_handle_t& handle) noexcept;
-    vise_status_t add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v1& desc,
-                                  vise_handle_t& handle) noexcept;
+    vise_status_t add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v1& desc, int32_t order,
+                                  uint32_t icon_kind, uint32_t icon_index, uint64_t icon_key,
+                                  uint32_t legacy_icon, vise_handle_t& handle) noexcept;
     vise_status_t remove_pause_entry(Plugin& owner, vise_handle_t handle) noexcept;
     vise_status_t update_pause_page_state(Plugin& owner, vise_handle_t handle, bool active,
                                           bool restore_focus) noexcept;

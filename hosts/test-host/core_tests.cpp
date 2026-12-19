@@ -2254,6 +2254,8 @@ struct MockPauseBackendState {
     uint32_t icon_kind = 0u;
     uint32_t icon_index = 0u;
     uint64_t icon_key = 0u;
+    int32_t last_order = 0;
+    uint32_t legacy_icon = 0u;
 };
 
 vise_status_t mock_pause_add(void* user, std::string_view, uint32_t* out_id) noexcept
@@ -2272,6 +2274,23 @@ vise_status_t mock_pause_add_ex(void* user, std::string_view label,
     s.icon_kind = kind;
     s.icon_index = index;
     s.icon_key = key;
+    return mock_pause_add(user, label, out_id);
+}
+
+vise_status_t mock_pause_add_ordered(void* user, std::string_view label, int32_t order,
+                                     uint32_t kind, uint32_t index, uint64_t key,
+                                     uint32_t* out_id) noexcept
+{
+    auto& state = *static_cast<MockPauseBackendState*>(user);
+    state.last_order = order;
+    return mock_pause_add_ex(user, label, kind, index, key, out_id);
+}
+vise_status_t mock_pause_add_legacy(void* user, std::string_view label, int32_t order,
+                                    uint32_t icon, uint32_t* out_id) noexcept
+{
+    auto& state = *static_cast<MockPauseBackendState*>(user);
+    state.last_order = order;
+    state.legacy_icon = icon;
     return mock_pause_add(user, label, out_id);
 }
 
@@ -2401,6 +2420,49 @@ bool abi_15_pause_menu()
         desc.icon_index = 5u;
         CHECK(api.register_pause_entry(&desc, &handle) == VISE_OK);
         CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+        CHECK(!api.has_capability("pause_menu_order"));
+        CHECK(!api.has_capability("pause_menu_icon"));
+        CHECK(!api.has_capability("pause_menu_quit_icon"));
+        vise_pause_entry_ordered_desc_v1 unsupported{};
+        unsupported.entry = desc;
+        unsupported.entry.size = sizeof(unsupported);
+        unsupported.entry.flags = VISE_PAUSE_ENTRY_ORDERED;
+        unsupported.order = -42;
+        CHECK(api.register_pause_entry(&unsupported.entry, &handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(!vise_handle_valid(handle));
+        unsupported.order = 0;
+        CHECK(api.register_pause_entry(&unsupported.entry, &handle) == VISE_OK);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+        Core::PauseMenuBackend legacy_only{};
+        legacy_only.user = &state;
+        legacy_only.add_row_legacy = mock_pause_add_legacy;
+        core.set_pause_menu_backend(&legacy_only);
+        CHECK(!api.has_capability("pause_menu_order"));
+        CHECK(api.has_capability("pause_menu_icon"));
+        CHECK(!api.has_capability("pause_menu_quit_icon"));
+        CHECK(api.register_pause_entry(&desc, &handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(!vise_handle_valid(handle));
+        unsupported.order = -42;
+        CHECK(api.register_pause_entry(&unsupported.entry, &handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(!vise_handle_valid(handle));
+        desc.icon_kind = VISE_PAUSE_ICON_QUIT_TEXTURE;
+        desc.icon_key = 0u;
+        CHECK(api.register_pause_entry(&desc, &handle) == VISE_ERR_NOT_SUPPORTED);
+        CHECK(!vise_handle_valid(handle));
+        vise_pause_entry_icon_desc_v1 legacy_icon_desc{};
+        legacy_icon_desc.ordered.entry = desc;
+        legacy_icon_desc.ordered.entry.size = sizeof(legacy_icon_desc);
+        legacy_icon_desc.ordered.entry.flags = VISE_PAUSE_ENTRY_ICON | VISE_PAUSE_ENTRY_ORDERED;
+        legacy_icon_desc.ordered.order = -42;
+        legacy_icon_desc.icon = VISE_PAUSE_ICON_QUIT;
+        CHECK(api.register_pause_entry(&legacy_icon_desc.ordered.entry, &handle) == VISE_OK);
+        CHECK(state.legacy_icon == VISE_PAUSE_ICON_QUIT);
+        CHECK(state.last_order == -42);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+        legacy_icon_desc.icon = VISE_PAUSE_ICON_DEFAULT;
+        CHECK(api.register_pause_entry(&legacy_icon_desc.ordered.entry, &handle) == VISE_OK);
+        CHECK(state.legacy_icon == VISE_PAUSE_ICON_SETTINGS);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
         plugin.stop();
     }
     // 1. Disabled by default: capability is 0 and registration returns NOT_SUPPORTED.
@@ -2410,6 +2472,20 @@ bool abi_15_pause_menu()
         CHECK(plugin.start(init_first) == VISE_OK);
         const vise::Host api(first_api);
         CHECK(!api.has_pause_menu());
+        core.set_pause_menu_enabled(true);
+        CHECK(api.has_capability("pause_menu_order"));
+        CHECK(api.has_capability("pause_menu_icon"));
+        CHECK(api.has_capability("pause_menu_quit_icon"));
+        vise_pause_entry_ordered_desc_v1 synthetic{};
+        synthetic.entry.size = sizeof(synthetic);
+        synthetic.entry.flags = VISE_PAUSE_ENTRY_ORDERED;
+        synthetic.entry.label = vise::view("Synthetic");
+        synthetic.entry.on_select = pause_test_select;
+        synthetic.order = -1;
+        vise_handle_t synthetic_handle{};
+        CHECK(api.register_pause_entry(&synthetic.entry, &synthetic_handle) == VISE_OK);
+        CHECK(api.unregister_pause_entry(synthetic_handle) == VISE_OK);
+        core.set_pause_menu_enabled(false);
         PauseTestContext ctx{api};
         vise_handle_t h{};
         CHECK(api.register_pause_entry("Custom Radio", pause_test_select, pause_test_command,
@@ -2417,6 +2493,74 @@ bool abi_15_pause_menu()
         CHECK(!vise_handle_valid(h));
         plugin.stop();
     }
+
+    const auto check_pause_order_registration = []() -> bool {
+        MockPauseBackendState state{};
+        const Core::PauseMenuBackend backend{&state, mock_pause_add, mock_pause_remove,
+                                             mock_pause_set_active, mock_pause_add_ex,
+                                             mock_pause_add_ordered, mock_pause_add_legacy};
+        Core core;
+        core.set_pause_menu_backend(&backend);
+        Core::Plugin plugin(core);
+        CHECK(plugin.start(init_first) == VISE_OK);
+        const vise::Host api(first_api);
+        CHECK(api.has_capability("pause_menu_order"));
+        CHECK(api.has_capability("pause_menu_icon"));
+        CHECK(api.has_capability("pause_menu_quit_icon"));
+
+        vise_pause_entry_desc_v1 normal{};
+        normal.size = sizeof(normal);
+        normal.label = vise::view("Normal");
+        normal.on_select = pause_test_select;
+        vise_handle_t handle{};
+        CHECK(api.register_pause_entry(&normal, &handle) == VISE_OK);
+        CHECK(state.last_order == 0 && state.icon_kind == VISE_PAUSE_ICON_DEFAULT);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+
+        vise_pause_entry_ordered_desc_v1 ordered{};
+        ordered.entry = normal;
+        ordered.entry.label = vise::view("Ordered");
+        ordered.entry.flags = VISE_PAUSE_ENTRY_ORDERED;
+        ordered.entry.size = sizeof(ordered);
+        ordered.order = -42;
+        CHECK(api.register_pause_entry(&ordered.entry, &handle) == VISE_OK);
+        CHECK(state.last_order == -42);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+
+        alignas(8) std::array<uint8_t, 64> legacy{};
+        std::memcpy(legacy.data(), &normal, VISE_PAUSE_ENTRY_DESC_V15_SIZE);
+        auto* const old = reinterpret_cast<vise_pause_entry_desc_v1*>(legacy.data());
+        old->size = 64u;
+        old->flags = VISE_PAUSE_ENTRY_ORDERED | VISE_PAUSE_ENTRY_ICON;
+        old->label = vise::view("Legacy");
+        const int32_t old_order = -7;
+        const uint32_t old_icon = VISE_PAUSE_ICON_QUIT;
+        std::memcpy(legacy.data() + VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET, &old_order, sizeof(old_order));
+        std::memcpy(legacy.data() + VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET, &old_icon, sizeof(old_icon));
+        CHECK(api.register_pause_entry(old, &handle) == VISE_OK);
+        CHECK(state.last_order == -7 && state.legacy_icon == VISE_PAUSE_ICON_QUIT);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+
+        vise_pause_entry_icon_desc_v1 icon{};
+        icon.ordered.entry = normal;
+        icon.ordered.entry.label = vise::view("Game");
+        icon.ordered.entry.size = sizeof(icon);
+        icon.ordered.entry.flags = VISE_PAUSE_ENTRY_ICON | VISE_PAUSE_ENTRY_ORDERED;
+        icon.ordered.order = 9;
+        icon.icon = VISE_PAUSE_ICON_GAME;
+        for (uint32_t size : {60u, 65u, 68u, 72u, 75u}) {
+            icon.ordered.entry.size = size;
+            CHECK(api.register_pause_entry(&icon.ordered.entry, &handle) == VISE_ERR_INVALID_ARG);
+            CHECK(!vise_handle_valid(handle));
+        }
+        icon.ordered.entry.size = sizeof(icon);
+        CHECK(api.register_pause_entry(&icon.ordered.entry, &handle) == VISE_OK);
+        CHECK(state.last_order == 9 && state.legacy_icon == VISE_PAUSE_ICON_GAME);
+        CHECK(api.unregister_pause_entry(handle) == VISE_OK);
+        plugin.stop();
+        return true;
+    };
+    CHECK(check_pause_order_registration());
 
     // 2. Full lifecycle with backend: validation, select, page active command routing,
     //    pass-through, return_to_pause_entry without unpausing, rebuild reset, and cleanup.

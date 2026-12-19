@@ -355,11 +355,25 @@ struct GameUiRuntime {
         bool custom_page_active = false; // plugin's own settings page is active
         uint32_t id = 0u;
         uint32_t label = 0u;  // text-hook heading hash
+        int32_t order = 0;
+        bool ordered_focus = false;
+        uint32_t texture_icon = 0u;
         uint32_t button = 0u; // text-hook button label hash
         uint32_t icon_index = 5u; // stock source child (Settings by default)
         std::string body;
         void* widget = nullptr; // the row widget found at attach
         uint64_t page = 0u;     // open alert page, 0 when closed
+    };
+    struct PauseBuildRow {
+        uint32_t id = 0u;
+        uint32_t label = 0u;
+        uint32_t icon_index = 5u;
+        uint32_t texture_icon = 0u;
+    };
+    struct PauseBuild {
+        std::array<PauseBuildRow, 4> rows{};
+        std::size_t count = 0u;
+        bool valid = false;
     };
     struct SettingsRowEntry {
         bool active = false;
@@ -375,6 +389,8 @@ struct GameUiRuntime {
     std::atomic<uint32_t> pause_active_rows{0u};
     std::array<void*, 8> pause_sources{};
     std::atomic<std::size_t> pause_source_next{0u};
+    PauseBuild pause_build{};
+    void* pause_stock_settings_widget = nullptr;
     int32_t pause_focused = -1;
     bool pause_open = false;
     bool pause_focus_live = false;
@@ -954,6 +970,12 @@ vise_status_t game_ui_pause_plugin_row_add(
 vise_status_t game_ui_pause_plugin_row_add_ex(
     GameUiRuntime& runtime, std::string_view label, uint32_t icon_kind,
     uint32_t icon_index, uint64_t icon_key, uint32_t* out_id) noexcept;
+vise_status_t game_ui_pause_plugin_row_add_ordered(
+    GameUiRuntime& runtime, std::string_view label, int32_t order, uint32_t icon_kind,
+    uint32_t icon_index, uint64_t icon_key, uint32_t* out_id, uint32_t texture_icon = 0u) noexcept;
+vise_status_t game_ui_pause_plugin_row_add_legacy(
+    GameUiRuntime& runtime, std::string_view label, int32_t order, uint32_t icon,
+    uint32_t* out_id) noexcept;
 vise_status_t game_ui_pause_plugin_row_remove(
     GameUiRuntime& runtime, uint32_t id) noexcept;
 vise_status_t game_ui_pause_plugin_set_page_active(

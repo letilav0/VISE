@@ -461,6 +461,10 @@ constexpr uint32_t settings_text_vtable_rva = 0x61A2C90u;
 constexpr uint32_t settings_text_derived_vtable_rva = 0x61A38E0u;
 constexpr std::size_t pause_row_text_label_offset = 0x198u;
 constexpr std::size_t pause_row_text_resolved_offset = 0x190u;
+constexpr uint32_t pause_icon_vtable_rva = 0x619DBA0u;
+constexpr uint64_t pause_icon_texture_set = 0xF12C8D5E71C5119Bull;
+constexpr std::size_t pause_icon_texture_set_offset = 0x188u;
+constexpr std::size_t pause_icon_texture_hash_offset = 0x190u;
 constexpr std::size_t row_children_count_offset = 0x16Cu;
 constexpr std::size_t row_children_array_offset = 0x170u;
 constexpr std::size_t widget_vtable_offset = 0x0u;
@@ -4231,6 +4235,13 @@ uint32_t read_u32(const void* base, std::size_t offset) noexcept
     return value;
 }
 
+uint64_t read_u64(const void* base, std::size_t offset) noexcept
+{
+    uint64_t value = 0u;
+    std::memcpy(&value, static_cast<const uint8_t*>(base) + offset, sizeof(value));
+    return value;
+}
+
 uint8_t read_u8(const void* base, std::size_t offset) noexcept
 {
     return *(static_cast<const uint8_t*>(base) + offset);
@@ -4322,7 +4333,8 @@ void pause_clear_focus(GameUiRuntime& runtime, bool closing, void* keep_widget =
         if (row.widget != keep_widget)
             pause_clear_highlight(runtime, row.widget);
         if (closing) {
-            row.widget = nullptr;
+            if (!row.ordered_focus)
+                row.widget = nullptr;
             row.custom_page_active = false;
         }
     }
@@ -4331,6 +4343,15 @@ void pause_clear_focus(GameUiRuntime& runtime, bool closing, void* keep_widget =
         runtime.pause_router = nullptr;
         runtime.pause_router_counts.fill(0u);
     }
+}
+
+bool pause_has_ordered_focus(const GameUiRuntime& runtime) noexcept
+{
+    if (runtime.pause_focused < 0 ||
+        static_cast<std::size_t>(runtime.pause_focused) >= runtime.pause_rows.size())
+        return false;
+    const auto& row = runtime.pause_rows[static_cast<std::size_t>(runtime.pause_focused)];
+    return row.active && row.plugin_owned && row.ordered_focus && row.widget;
 }
 
 struct PauseRouteScope {
@@ -4434,6 +4455,9 @@ vise_status_t pause_row_add_impl(
     free_slot->custom_page_active = false;
     free_slot->id = id;
     free_slot->label = label_hash;
+    free_slot->order = 0;
+    free_slot->ordered_focus = false;
+    free_slot->texture_icon = 0;
     free_slot->button = button_hash;
     free_slot->icon_index = 5u;
     free_slot->body = text;
@@ -4967,12 +4991,85 @@ void set_text_hashes(
         set_text_hashes(runtime, children[i], hash, depth + 1u, source);
 }
 
+struct PauseIconTextures { uint32_t normal, focused; };
+constexpr PauseIconTextures pause_icon_textures[] = {
+    {0u, 0u}, {0xEEEF2841u, 0xB832F9A3u}, {0x54853F96u, 0xFB7201DBu},
+    {0x49F450F8u, 0x93D02962u}, {0xFC40FF6Eu, 0x803C5B31u},
+    {0xBC3F3895u, 0xC07F5D37u}, {0x22160851u, 0x4FAF39EFu},
+    {0x0BC80642u, 0xBD1D2485u},
+};
+
+void set_pause_texture_icon(GameUiRuntime& runtime, void* node, uint32_t icon, std::size_t depth) noexcept
+{
+    if (!node || !icon || icon > VISE_PAUSE_ICON_QUIT || depth > 8u)
+        return;
+    if (widget_class_is(runtime, node, pause_icon_vtable_rva)) {
+        if (read_u64(node, pause_icon_texture_set_offset) == pause_icon_texture_set) {
+            const auto hash = read_u32(node, pause_icon_texture_hash_offset);
+            for (const auto& textures : pause_icon_textures) {
+                if (hash == textures.normal && hash)
+                    write_u32(node, pause_icon_texture_hash_offset, pause_icon_textures[icon].normal);
+                else if (hash == textures.focused && hash)
+                    write_u32(node, pause_icon_texture_hash_offset, pause_icon_textures[icon].focused);
+                else continue;
+                return;
+            }
+        }
+        return;
+    }
+    if (!pause_node_can_hold_children(runtime, node))
+        return;
+    const auto count = read_u32(node, widget_child_count_offset);
+    auto* const children = static_cast<void* const*>(read_pointer(node, widget_child_array_offset));
+    if (!children || !count || count > widget_children_limit)
+        return;
+    for (uint32_t i = 0; i < count; ++i)
+        set_pause_texture_icon(runtime, children[i], icon, depth + 1u);
+}
+
+struct OrderedPauseRows {
+    std::array<std::size_t, pause_max_rows> indices{};
+    std::size_t count = 0u;
+};
+
+OrderedPauseRows ordered_pause_rows(const GameUiRuntime& runtime) noexcept
+{
+    OrderedPauseRows ordered{};
+    for (std::size_t i = 0; i < runtime.pause_rows.size(); ++i) {
+        if (!runtime.pause_rows[i].active)
+            continue;
+        std::size_t position = ordered.count++;
+        while (position > 0u &&
+               runtime.pause_rows[ordered.indices[position - 1u]].order > runtime.pause_rows[i].order) {
+            ordered.indices[position] = ordered.indices[position - 1u];
+            --position;
+        }
+        ordered.indices[position] = i;
+    }
+    return ordered;
+}
+
+GameUiRuntime::PauseBuild pause_build_snapshot(const GameUiRuntime& runtime) noexcept
+{
+    GameUiRuntime::PauseBuild build{};
+    const auto ordered = ordered_pause_rows(runtime);
+    build.count = ordered.count;
+    for (std::size_t i = 0; i < ordered.count; ++i) {
+        const auto& row = runtime.pause_rows[ordered.indices[i]];
+        build.rows[i] = {row.id, row.label, row.icon_index, row.texture_icon};
+    }
+    build.valid = ordered.count != 0u;
+    return build;
+}
+
 struct AttachWalk {
     GameUiRuntime* runtime = nullptr;
     std::size_t nodes = 0u;
     bool found_pause_list = false;
+    std::array<uint32_t, pause_max_rows> ids{};
     std::array<uint32_t, pause_max_rows> labels{};
     std::array<uint32_t, pause_max_rows> icon_indexes{};
+    std::array<uint32_t, pause_max_rows> texture_icons{};
     std::size_t label_count = 0u;
 };
 
@@ -5009,6 +5106,10 @@ void attach_walk(AttachWalk& walk, void* node, std::size_t depth) noexcept
             walk.found_pause_list = true;
             {
                 std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
+                walk.runtime->pause_stock_settings_widget = rows[5];
+                // A rebuild replaces the tree, even if not all clones were inserted.
+                for (auto& entry : walk.runtime->pause_rows)
+                    entry.widget = nullptr;
                 pause_clear_focus(*walk.runtime, true);
             }
             std::size_t assigned = 0u;
@@ -5019,13 +5120,17 @@ void attach_walk(AttachWalk& walk, void* node, std::size_t depth) noexcept
                 set_text_hashes(*walk.runtime, row, walk.labels[assigned], 0u,
                                 rows[walk.icon_indexes[assigned]]);
                 pause_clear_highlight(*walk.runtime, row);
-                std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
-                for (auto& entry : walk.runtime->pause_rows) {
-                    if (entry.active && entry.label == walk.labels[assigned]) {
-                        entry.widget = row;
-                        break;
+                {
+                    std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
+                    for (auto& entry : walk.runtime->pause_rows) {
+                        if (entry.active && entry.id == walk.ids[assigned]) {
+                            entry.widget = row;
+                            break;
+                        }
                     }
                 }
+                if (walk.texture_icons[assigned])
+                    set_pause_texture_icon(*walk.runtime, row, walk.texture_icons[assigned], 0u);
             }
             {
                 std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
@@ -5107,8 +5212,57 @@ struct PauseInsertCall {
     void* settings = nullptr;
     std::size_t wanted = 0u;
     void* element = nullptr;
+    std::array<uint32_t, pause_max_rows> ids{};
     std::array<uint32_t, pause_max_rows> icon_indexes{};
 };
+
+struct PauseSourceName {
+    char* bytes = nullptr;
+    std::size_t size = 0u;
+    std::size_t capacity = 0u;
+};
+
+PauseSourceName pause_source_name(void* row) noexcept
+{
+    if (!row)
+        return {};
+    void* node = read_pointer(row, source_first_child_offset);
+    for (unsigned i = 0; node && i < 64u;
+         ++i, node = read_pointer(node, source_next_sibling_offset)) {
+        const char* const tag = static_cast<const char*>(read_pointer(node, 0u));
+        if (!tag || std::strcmp(tag, "Name") != 0)
+            continue;
+        if ((read_u8(node, 0x1au) & 0x20u) == 0u)
+            return {};
+        auto* const bytes = static_cast<char*>(read_pointer(node, 0x50u));
+        const auto size = read_u32(node, 0x58u);
+        const auto capacity = read_u32(node, 0x5cu);
+        if (!bytes || size < 2u || size > 256u || bytes[size - 1u] != '\0')
+            return {};
+        return {bytes, size, capacity};
+    }
+    return {};
+}
+
+void rename_pause_clone(void* source, void* copy, uint32_t id, std::size_t slot) noexcept
+{
+    const auto original = pause_source_name(source);
+    const auto copied = pause_source_name(copy);
+    constexpr char prefix[] = "PREFAB_List_Item_";
+    if (!original.bytes || !copied.bytes || original.bytes == copied.bytes ||
+        original.size != copied.size || copied.capacity < copied.size ||
+        original.size <= sizeof(prefix) + 1u ||
+        std::memcmp(original.bytes, prefix, sizeof(prefix) - 1u) != 0 ||
+        std::memcmp(original.bytes, copied.bytes, original.size) != 0)
+        return;
+    const auto room = std::min<std::size_t>(8u, original.size - sizeof(prefix) - 1u);
+    char suffix[9]{};
+    std::snprintf(suffix, sizeof(suffix), "%08X", id);
+    const auto start = original.size - 2u - room;
+    std::memcpy(copied.bytes + start, suffix + 8u - room, room);
+    if (room < 8u)
+        copied.bytes[original.size - 3u] = static_cast<char>('0' + slot);
+}
 
 void pause_insert_thunk(void* user) noexcept
 {
@@ -5127,6 +5281,7 @@ void pause_insert_thunk(void* user) noexcept
         void* const copy = call.runtime->game.pause_copy_element(sources[i]);
         if (!copy)
             break;
+        rename_pause_clone(sources[i], copy, call.ids[i], i);
         call.runtime->game.pause_insert_after(copy, previous);
         previous = copy;
     }
@@ -17748,12 +17903,19 @@ vise_status_t game_ui_pause_plugin_row_add_ex(
     GameUiRuntime& runtime, std::string_view label, uint32_t icon_kind,
     uint32_t icon_index, uint64_t icon_key, uint32_t* out_id) noexcept
 {
-    (void)icon_key; // No verified pause texture field exists yet.
+    return game_ui_pause_plugin_row_add_ordered(runtime, label, 0, icon_kind, icon_index, icon_key, out_id);
+}
+
+vise_status_t game_ui_pause_plugin_row_add_ordered(
+    GameUiRuntime& runtime, std::string_view label, int32_t order, uint32_t icon_kind,
+    uint32_t icon_index, uint64_t icon_key, uint32_t* out_id, uint32_t texture_icon) noexcept
+{
     if (!out_id)
         return VISE_ERR_INVALID_ARG;
     *out_id = 0u;
-    if (icon_kind > VISE_PAUSE_ICON_KEY ||
-        (icon_kind == VISE_PAUSE_ICON_STOCK && icon_index > 5u))
+    if ((icon_kind > VISE_PAUSE_ICON_KEY && icon_kind != VISE_PAUSE_ICON_QUIT_TEXTURE) ||
+        (icon_kind == VISE_PAUSE_ICON_STOCK && icon_index > 5u) ||
+        (icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE && icon_key != 0u))
         return VISE_ERR_INVALID_ARG;
     if (icon_kind == VISE_PAUSE_ICON_NONE || icon_kind == VISE_PAUSE_ICON_KEY)
         return VISE_ERR_NOT_SUPPORTED;
@@ -17795,14 +17957,28 @@ vise_status_t game_ui_pause_plugin_row_add_ex(
     free_slot->custom_page_active = false;
     free_slot->id = id;
     free_slot->label = label_hash;
+    free_slot->order = order;
+    free_slot->ordered_focus = order != 0;
     free_slot->button = 0u;
     free_slot->icon_index = icon_kind == VISE_PAUSE_ICON_STOCK ? icon_index : 5u;
+    free_slot->texture_icon = texture_icon ? texture_icon :
+        (icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE ? VISE_PAUSE_ICON_QUIT : 0u);
     free_slot->body = text;
     free_slot->widget = nullptr;
     free_slot->page = 0u;
     *out_id = free_slot->id;
     runtime.pause_active_rows.fetch_add(1u, std::memory_order_release);
     return VISE_OK;
+}
+
+vise_status_t game_ui_pause_plugin_row_add_legacy(
+    GameUiRuntime& runtime, std::string_view label, int32_t order, uint32_t icon,
+    uint32_t* out_id) noexcept
+{
+    if (icon > VISE_PAUSE_ICON_QUIT)
+        return VISE_ERR_INVALID_ARG;
+    return game_ui_pause_plugin_row_add_ordered(runtime, label, order, VISE_PAUSE_ICON_DEFAULT,
+                                                5u, 0u, out_id, icon);
 }
 
 vise_status_t game_ui_pause_plugin_row_remove(
@@ -17821,6 +17997,9 @@ vise_status_t game_ui_pause_plugin_row_remove(
             row.custom_page_active = false;
             row.id = 0u;
             row.label = 0u;
+            row.order = 0;
+            row.ordered_focus = false;
+            row.texture_icon = 0;
             row.button = 0u;
             row.body.clear();
             row.widget = nullptr;
@@ -17913,36 +18092,36 @@ extern "C" void VISE_CALL game_ui_pause_parse_array(
         return;
     }
 
-    std::size_t wanted = 0u;
+    GameUiRuntime::PauseBuild build{};
+    bool insert_needed = false;
     {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         auto& sources = runtime->pause_sources;
         // The sizing and fill passes visit the same source. Insert only once per attach.
         if (std::find(sources.begin(), sources.end(), element) == sources.end()) {
-            wanted = runtime->pause_active_rows.load(std::memory_order_relaxed);
-            if (wanted != 0u) {
+            if (!runtime->pause_build.valid)
+                runtime->pause_build = pause_build_snapshot(*runtime);
+            build = runtime->pause_build;
+            insert_needed = build.count != 0u;
+            if (insert_needed) {
                 const auto next = runtime->pause_source_next.load(std::memory_order_relaxed);
                 sources[next % sources.size()] = element;
                 runtime->pause_source_next.store(next + 1u, std::memory_order_release);
             }
         }
     }
-    if (wanted == 0u) {
+    if (!insert_needed) {
         original(parser, element, destination);
         return;
     }
     PauseInsertCall insert{};
     insert.runtime = runtime;
     insert.settings = probe.settings;
-    insert.wanted = wanted;
+    insert.wanted = build.count;
     insert.element = element;
-    {
-        std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        std::size_t index = 0u;
-        for (const auto& row : runtime->pause_rows) {
-            if (row.active && index < insert.icon_indexes.size())
-                insert.icon_indexes[index++] = row.icon_index;
-        }
+    for (std::size_t i = 0; i < build.count; ++i) {
+        insert.ids[i] = build.rows[i].id;
+        insert.icon_indexes[i] = build.rows[i].icon_index;
     }
     const auto insert_report = invoke_guarded(pause_insert_thunk, &insert);
     if (insert_report.faulted) {
@@ -17975,13 +18154,13 @@ extern "C" void VISE_CALL game_ui_pause_attach(
     walk.runtime = runtime;
     {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        runtime->pause_sources.fill(nullptr);
-        runtime->pause_source_next.store(0u, std::memory_order_release);
-        for (const auto& row : runtime->pause_rows) {
-            if (row.active && walk.label_count < walk.labels.size()) {
-                walk.icon_indexes[walk.label_count] = row.icon_index;
-                walk.labels[walk.label_count++] = row.label;
-            }
+        const auto build = runtime->pause_build.valid ? runtime->pause_build : pause_build_snapshot(*runtime);
+        for (std::size_t i = 0; i < build.count; ++i) {
+            const auto& row = build.rows[i];
+            walk.ids[walk.label_count] = row.id;
+            walk.icon_indexes[walk.label_count] = row.icon_index;
+            walk.texture_icons[walk.label_count] = row.texture_icon;
+            walk.labels[walk.label_count++] = row.label;
         }
     }
     if (walk.label_count == 0u) {
@@ -18004,6 +18183,9 @@ extern "C" void VISE_CALL game_ui_pause_attach(
         void* rebuilt_user = nullptr;
         {
             std::lock_guard<std::mutex> guard(runtime->pause_mutex);
+            runtime->pause_sources.fill(nullptr);
+            runtime->pause_source_next.store(0u, std::memory_order_release);
+            runtime->pause_build = {};
             for (auto& row : runtime->pause_rows)
                 row.custom_page_active = false;
             on_rebuilt = runtime->pause_on_rebuilt;
@@ -18039,7 +18221,24 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
     {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         if (!open) {
-            pause_clear_focus(*runtime, true);
+            bool ordered_widget = false;
+            if (offset == pause_focus_gained_rva) {
+                for (std::size_t i = 0u; i < runtime->pause_rows.size(); ++i) {
+                    const auto& row = runtime->pause_rows[i];
+                    if (row.active && row.plugin_owned && row.ordered_focus && row.widget == widget) {
+                        pause_clear_focus(*runtime, false, widget);
+                        runtime->pause_focused = static_cast<int32_t>(i);
+                        runtime->pause_focus_live = true;
+                        ordered_widget = true;
+                        break;
+                    }
+                }
+            }
+            if (focus_message && !ordered_widget &&
+                (offset != pause_focus_lost_rva || !pause_has_ordered_focus(*runtime) ||
+                 runtime->pause_rows[static_cast<std::size_t>(runtime->pause_focused)].widget == widget ||
+                 (runtime->pause_stock_settings_widget && runtime->pause_stock_settings_widget == widget)))
+                pause_clear_focus(*runtime, true);
         } else if (focus_message) {
             runtime->pause_open = true;
             int32_t focused = -1;
@@ -18054,6 +18253,8 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
                 pause_clear_focus(*runtime, false, focused >= 0 ? widget : nullptr);
                 runtime->pause_focused = focused; // Includes stock / foreign focus.
                 if (focused >= 0) {
+                    if (runtime->pause_rows[static_cast<std::size_t>(focused)].ordered_focus)
+                        runtime->pause_focus_live = true;
                     std::array<uint32_t, 3> counts{};
                     if (pause_router_counts(PauseRouteScope::current, counts)) {
                         runtime->pause_router = PauseRouteScope::current;
@@ -18077,7 +18278,8 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
     const bool still_open = pause_is_open(*runtime);
     std::lock_guard<std::mutex> guard(runtime->pause_mutex);
     if (!still_open) {
-        pause_clear_focus(*runtime, true);
+        if (!pause_has_ordered_focus(*runtime))
+            pause_clear_focus(*runtime, true);
     } else if (focus_message) {
         for (std::size_t i = 0u; i < runtime->pause_rows.size(); ++i) {
             if (runtime->pause_focused != static_cast<int32_t>(i))
@@ -18095,24 +18297,29 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
     GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire);
     const bool open = runtime && pause_is_open(*runtime);
     bool owns_router = false;
+    bool ordered_focused = false;
+    bool fallback_accept = false;
     if (runtime) {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        if (!open) {
+        ordered_focused = pause_has_ordered_focus(*runtime);
+        fallback_accept = ordered_focused && !runtime->pause_router;
+        if (!open && !ordered_focused) {
             pause_clear_focus(*runtime, true);
-        } else {
+        } else if (open) {
             runtime->pause_open = true;
             std::array<uint32_t, 3> counts{};
             owns_router = router && router == runtime->pause_router &&
                           pause_router_counts(router, counts) &&
                           counts == runtime->pause_router_counts;
-            if (!owns_router)
+            if (!owns_router && !ordered_focused)
                 pause_clear_focus(*runtime, false);
         }
     }
     const bool ready = runtime && runtime->pause_ready.load(std::memory_order_acquire) &&
                        runtime->pause_active_rows.load(std::memory_order_acquire) != 0u;
-    const uintptr_t offset = ready && owns_router && event
-        ? pause_event_offset(*runtime, event) : ~uintptr_t{0};
+    const uintptr_t event_offset = ready && event ? pause_event_offset(*runtime, event) : ~uintptr_t{0};
+    const uintptr_t offset = owns_router || (fallback_accept && event_offset == pause_event_a_rva)
+        ? event_offset : ~uintptr_t{0};
     if (offset != ~uintptr_t{0}) {
 
         // 1. While a native ASI plugin's pause settings page is active, route
@@ -18121,7 +18328,7 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
         uint32_t active_page_row_id = 0u;
         int32_t (*on_command)(void*, uint32_t, uint32_t, uint64_t, void*, void*) noexcept = nullptr;
         void* cmd_user = nullptr;
-        {
+        if (owns_router) {
             std::lock_guard<std::mutex> guard(runtime->pause_mutex);
             for (const auto& row : runtime->pause_rows) {
                 if (row.active && row.plugin_owned && row.custom_page_active) {
@@ -18197,7 +18404,8 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
     }
     if (runtime && !pause_is_open(*runtime)) {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        pause_clear_focus(*runtime, true);
+        if (!pause_has_ordered_focus(*runtime))
+            pause_clear_focus(*runtime, true);
     }
     return result;
 }
@@ -18387,7 +18595,8 @@ void game_ui_game_thread_tick(GameUiRuntime& runtime) noexcept
 {
     if (!pause_is_open(runtime)) {
         std::lock_guard<std::mutex> guard(runtime.pause_mutex);
-        pause_clear_focus(runtime, true);
+        if (!pause_has_ordered_focus(runtime))
+            pause_clear_focus(runtime, true);
     }
     drain_one_pending_map_sprite_release(runtime);
     const uint32_t asked = runtime.texture_set_release_asked.load(std::memory_order_acquire);
@@ -18839,6 +19048,8 @@ bool init_game_ui(
         runtime.pause_active_rows.store(0u, std::memory_order_release);
         runtime.pause_sources.fill(nullptr);
         runtime.pause_source_next.store(0u, std::memory_order_release);
+        runtime.pause_build = {};
+        runtime.pause_stock_settings_widget = nullptr;
         runtime.pause_focused = -1;
         runtime.pause_open = false;
         runtime.pause_focus_live = false;

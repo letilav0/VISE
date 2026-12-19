@@ -20,6 +20,7 @@ One line per report. **Static** reports come from disassembly. **In game** repor
 | [outfits-and-peds-tasks](outfits-and-peds-tasks-1.0.2.1.md) | in game | outfit natives, ped tasks, ragdoll, shooting |
 | [vehicles-driving-traffic](vehicles-driving-traffic-1.0.2.1.md) | in game | control inputs, driving tasks, rotation, traffic lights |
 | [world-time-density](world-time-density-1.0.2.1.md) | in game | time scale, pause, clock, density, pools |
+| [pause-menu](pause-menu-1.0.2.1.md) | in game | native pause rows, controller navigation, and stock icon textures |
 | [script-engine-and-mission-starts](script-engine-and-mission-starts-1.0.2.1.md) | in game | starting scripts and missions from code, threads, recording |
 | [stage-tables](stage-tables-1.0.2.1.md) | offline, with in-game starts | stage 1 hash of 99 of the 105 mission scripts; 29 tested in game, 25 of them at stage 1 |
 | [reverse-engineering-methods](reverse-engineering-methods-1.0.2.1.md) | method | how-tos that worked: memory tables, call recording, stage tables |
