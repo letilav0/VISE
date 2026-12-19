@@ -14517,8 +14517,8 @@ void test_banner_render_vertices() {
     vise_menu::HudState hud{};
     hud.show_speedometer = false;
 
-    const ImU32 rgb_mask = IM_COL32(255, 255, 255, 0);
-    const auto same_rgb = [rgb_mask](ImU32 col, int r, int g, int b) noexcept {
+    const auto same_rgb = [](ImU32 col, int r, int g, int b) noexcept {
+        constexpr ImU32 rgb_mask = IM_COL32(255, 255, 255, 0);
         const ImU32 want = IM_COL32(r, g, b, 0);
         return (col & rgb_mask) == (want & rgb_mask);
     };

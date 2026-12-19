@@ -9889,13 +9889,11 @@ MenuPage Trainer::build_protagonist_page() {
     uint32_t cur_protag = 0u;
     bool has_pre_swap = false;
     vise::Vec3 pre_swap_pos{};
-    float pre_swap_hdg = 0.0f;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         cur_protag = cached_protagonist_hash_;
         has_pre_swap = has_pre_swap_spot_;
         pre_swap_pos = last_pre_swap_pos_;
-        pre_swap_hdg = last_pre_swap_hdg_;
     }
 
     const char* cur_name = scarlett::protagonist_name_from_hash(cur_protag);

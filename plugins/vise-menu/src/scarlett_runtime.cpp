@@ -59,8 +59,6 @@ constexpr uintptr_t kRvaPedPoolPtr           = 0x0ABB6918u;
 constexpr uintptr_t kRvaObjectPoolPtr        = 0x0ABBE2E8u; // Binary-verified CObject_InitPool (0x05AD8EC0, joaat("Object")=0x39958261, stride 0x110)
 constexpr uintptr_t kRvaTaskPin              = 0x0381A110u; // Strong-handle pin helper (holder[4], task*)
 constexpr uintptr_t kRvaTaskUnpin            = 0x0205D410u; // Strong-handle unpin helper (holder[4], nullptr)
-constexpr uintptr_t kRvaVehicleLockRecord    = 0x000F7490u;
-constexpr uintptr_t kRvaVisibilityComp       = 0x04FF0CE0u;
 constexpr uintptr_t kRvaVehicleModComp       = 0x04E681D0u;
 constexpr uintptr_t kRvaVehicleModCompC1E    = 0x04E68150u;
 constexpr uintptr_t kRvaVehicleVisualC16     = 0x04EC8C40u;
