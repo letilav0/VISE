@@ -62,6 +62,14 @@ Closing Pause clears focus, router ownership, and cached widget pointers,
 including on the game-thread tick.
 The visibility check uses the live `0x052295A0` layout (`+0x1C`, `+0x20`, `+0x22`).
 
+### Guarded pause-menu save bridge
+
+The matching core may expose `vise_pause_save_bridge_v1` for native plugins that need to save
+while the pause menu is open. It is optional and fails closed when unavailable; callers must
+check the matching core build and guard the call. The bridge exposes script-save and manual-save
+requests, busy/submission status, and the write counter. A request or counter change alone is
+not proof of a persisted save; plugins must verify the save separately.
+
 ## Settings rows
 
 `settings.section_add(name)` adds one section at the end of the Display tab, and
