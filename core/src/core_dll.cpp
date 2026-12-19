@@ -11,6 +11,7 @@
 #include <vise/game_ui_runtime.hpp>
 #include <vise/game_watchdog.hpp>
 #include <vise/save_blob.hpp>
+#include <vise/pause_save_bridge.hpp>
 #include <vise/hud_hint.hpp>
 #include <vise/interaction_text.hpp>
 #include <vise/outfit_collections.hpp>
@@ -9120,6 +9121,24 @@ void log_runtime_message(vise_log_level_t level, std::string_view message) noexc
     runtime().log_message(level, message);
 }
 
+struct PauseSaveRuntime {
+    uintptr_t base;
+    bool counter_available() const noexcept { return vise::core::save_blob_installed(); }
+    uint64_t write_count() const noexcept { return vise::core::save_blob_story_write_count(); }
+    bool valid_tls() const noexcept { return has_valid_title_thread_tls(); }
+    uint64_t handler_hash(uint32_t rva) const noexcept {
+        return traced_hash(reinterpret_cast<void*>(base + rva));
+    }
+    bool invoke(uint32_t rva, uint32_t argc, uint64_t& result) const noexcept {
+        vise::core::NativeCallContext ctx{};
+        ctx.arg_count = argc;
+        if (live_gta6_native_trampoline(reinterpret_cast<void*>(base + rva), ctx) != VISE_OK)
+            return false;
+        result = ctx.returns[0];
+        return true;
+    }
+};
+
 } // namespace
 
 extern "C" {
@@ -9309,6 +9328,19 @@ VISE_CORE_API int VISE_CALL vise_core_get_gameui_api(void* out_api, uint32_t api
     std::memcpy(out_api, &api, copy_size);
     std::memcpy(out_api, &copy_size, sizeof(copy_size));
     return 1;
+}
+
+VISE_CORE_API int VISE_CALL vise_core_pause_save(int32_t action, uint64_t* out)
+{
+    if (!out || action < 0 || action > 4)
+        return 0;
+    if (g_state.load(std::memory_order_acquire) != VISE_CORE_ACTIVE)
+        return 0;
+    const auto base = g_matched_image_base.load(std::memory_order_acquire);
+    if (!base || !g_game_ui.pause_ready.load(std::memory_order_acquire))
+        return 0;
+    PauseSaveRuntime runtime{static_cast<uintptr_t>(base)};
+    return vise::core::dispatch_pause_save(runtime, g_story_save_hold, action, out) ? 1 : 0;
 }
 
 VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open)

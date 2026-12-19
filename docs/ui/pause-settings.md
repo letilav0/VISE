@@ -62,6 +62,19 @@ Closing Pause clears focus, router ownership, and cached widget pointers,
 including on the game-thread tick.
 The visibility check uses the live `0x052295A0` layout (`+0x1C`, `+0x20`, `+0x22`).
 
+### Guarded pause-menu save bridge
+
+The matching core may expose `vise_core_pause_save` for native plugins that need to save
+while the pause menu is open. It is optional and fails closed when unavailable; callers must
+check the matching core build and guard the call. See `core/include/vise/core_runtime.h` for
+the action contract. Native calls require the title thread TLS context; the write-counter
+query does not. A zero native result refuses a save request; status reads can legitimately
+return zero. A request or counter change alone is not proof of a persisted save; plugins must
+verify the save separately. During a supported `holdGameSaves` interval, a
+request returns accepted with `*out = 1` and enters the existing deferred queue
+instead of calling the handler. Held requests can be dropped before replay.
+Status and counter queries remain live.
+
 ## Settings rows
 
 `settings.section_add(name)` adds one section at the end of the Display tab, and

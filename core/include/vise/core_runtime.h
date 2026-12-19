@@ -107,6 +107,15 @@ VISE_CORE_API int VISE_CALL vise_core_get_ui_bridge(void* out_bridge, uint32_t b
  * VISE_ERR_UNAVAILABLE. */
 VISE_CORE_API int VISE_CALL vise_core_get_gameui_api(void* out_api, uint32_t api_size);
 
+/* Guarded 1.0.2.1 pause-menu save bridge. Actions: 0=request script save,
+ * 1=queue manual story operation 0, 2=read that operation's status, 3=read
+ * the observed story submission counter, 4=read global save-in-progress.
+ * Native calls require the title thread TLS context; action 3 only reads the
+ * submission counter. Returns 1 when supported and *out is written, 0 otherwise.
+ * A request's 1 means queued (possibly deferred by holdGameSaves), not
+ * completed. A refused request leaves *out unchanged; status zero is valid. */
+VISE_CORE_API int VISE_CALL vise_core_pause_save(int32_t action, uint64_t* out);
+
 /* Reports whether a VISE overlay/menu is currently open and capturing input. */
 VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open);
 
