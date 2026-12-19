@@ -51,7 +51,8 @@ before the parser, and the attached widget tree is walked to map our copies.
 `vise_pause_entry_desc_v1` retains its 48-byte ABI 1.5 prefix and appends a
 16-byte icon tail (64 bytes total). Sizes 48..63 use the default Settings
 template; sizes of at least 64 read `icon_kind`, `icon_index`, and `icon_key`.
-Larger future descriptors are accepted. `flags` remains zero.
+Larger future descriptors are accepted. ABI 1.11 adds the optional ordering flag; the legacy
+icon flag is retained for already-released fork plugins.
 
 - `VISE_PAUSE_ICON_DEFAULT` (0) clones Settings, stock child 5.
 - `VISE_PAUSE_ICON_NONE` (1) returns `VISE_ERR_NOT_SUPPORTED`: hiding a pause
