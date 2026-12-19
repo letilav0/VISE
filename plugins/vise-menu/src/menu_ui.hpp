@@ -407,6 +407,15 @@ public:
     void set_open(bool open) noexcept;
     [[nodiscard]] bool is_open() const noexcept { return open_; }
     void toggle_open() noexcept { if (!key_capture_active_) set_open(!open_); }
+    // Event callbacks may run on the script thread. Only the overlay mutates the UI.
+    void request_open() noexcept { open_requested_.store(true, std::memory_order_relaxed); }
+    void apply_open_request(bool foreground) noexcept {
+        if (open_requested_.load(std::memory_order_relaxed) &&
+            open_requested_.exchange(false, std::memory_order_relaxed) &&
+            foreground && !key_capture_active_) {
+            set_open(true);
+        }
+    }
     [[nodiscard]] bool has_visible_content(const HudState& hud) const noexcept;
     [[nodiscard]] MenuPanelBounds menu_panel_bounds(float screen_w, float screen_h) const noexcept;
 
@@ -525,6 +534,7 @@ private:
 
     MenuSettings settings_{};
     bool open_ = false;
+    std::atomic<bool> open_requested_{false};
     std::string current_menu_id_ = "main";
     std::vector<std::string> nav_stack_;
     std::vector<std::string> nav_titles_;
