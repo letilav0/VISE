@@ -440,12 +440,13 @@ struct GameUiRuntime {
         uint8_t previous_visible = 0u;
         uint8_t previous_open = 0u;
     };
-    // One Accept on the pager tile. The script reuses a single event record,
-    // and the label notify inside a page swap can re-enter the peek before
-    // that record is popped, so the same confirm is presented twice. While
-    // this is open, that record does not advance the page again.
-    void* phone_pager_gesture_record = nullptr;
-    bool phone_pager_gesture_open = false;
+    // The same Accept can be peeked twice before the queue drains.
+    // Guarded by phone_mutex. The record is compared only, never dereferenced.
+    struct PhoneAccept {
+        void* record = nullptr;
+        uint32_t app_id = 0u;
+    };
+    PhoneAccept phone_accept{};
     // Accepts that mods take from the phone's script (phone_select_watch):
     // a Select event on the phone channel whose parameter is a watched hash is
     // cleared before the script reads it and counted for phone_select_poll.

@@ -4836,9 +4836,12 @@ bool test_phone_app_clone()
 
     // A launch opens the stock app and is reported too.
     uint32_t accept[6] = {0xB841988Cu, 7u, 0xE15DE0A1u};
+    // Both peeks pass through to the script, but the clone gets one notification.
+    CHECK(game_ui_phone_event_peek(channel, accept) == 1u && accept[0] == 0xB841988Cu);
     CHECK(game_ui_phone_event_peek(channel, accept) == 1u && accept[0] == 0xB841988Cu);
     uint32_t opened = 0u;
     CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == id);
+    CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == 0u);
 
     // Leaving our tile gives the pill the script's last words back.
     uint32_t lost[6] = {0xDA4D50F6u, 2u, stock_id};
@@ -5199,6 +5202,23 @@ bool test_phone_app_multipage()
     CHECK(grid_count() == 16u);
     CHECK(tile_id(14u) == phone_pager_app_id);
     CHECK(tile_id(15u) == ids[0]);
+    // A second peek of a tile Accept must not leave a pending launch
+    // for the old app when the player advances the page.
+    CHECK(focus_tile(15u, ids[0]));
+    uint32_t tap[6] = {0xB841988Cu, 0u, 0xE15DE0A1u};
+    CHECK(game_ui_phone_event_peek(channel, tap) == 1u && tap[0] == 0u);
+    tap[0] = 0xB841988Cu;
+    CHECK(game_ui_phone_event_peek(channel, tap) == 1u && tap[0] == 0u);
+    drain_empty_peek();
+    CHECK(api->phone_app_poll(api->ctx, ids[0], &opened) == VISE_OK && opened == ids[0]);
+    CHECK(api->phone_app_poll(api->ctx, ids[0], &opened) == VISE_OK && opened == 0u);
+
+    // The same record after a queue drain is a new tap.
+    tap[0] = 0xB841988Cu;
+    CHECK(game_ui_phone_event_peek(channel, tap) == 1u && tap[0] == 0u);
+    drain_empty_peek();
+    CHECK(api->phone_app_poll(api->ctx, ids[0], &opened) == VISE_OK && opened == ids[0]);
+
     CHECK(focus_tile(14u, phone_pager_app_id));
     const uint32_t expected_order[4] = {ids[4], ids[6], newcomer, ids[0]};
     for (uint32_t step = 0u; step < 4u; ++step) {
@@ -5209,6 +5229,7 @@ bool test_phone_app_multipage()
         dup_ev[2] = 0xE15DE0A1u;
         CHECK(game_ui_phone_event_peek(channel, dup_ev) == 1u && dup_ev[0] == 0u);
         CHECK(tile_id(15u) == expected_order[step]);
+        CHECK(api->phone_app_poll(api->ctx, ids[0], &opened) == VISE_OK && opened == 0u);
         drain_empty_peek();
     }
 
