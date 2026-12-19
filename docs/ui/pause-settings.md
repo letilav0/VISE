@@ -70,7 +70,10 @@ check the matching core build and guard the call. See `core/include/vise/core_ru
 the action contract. Native calls require the title thread TLS context; the write-counter
 query does not. A zero native result refuses a save request; status reads can legitimately
 return zero. A request or counter change alone is not proof of a persisted save; plugins must
-verify the save separately.
+verify the save separately. During a supported `holdGameSaves` interval, a
+request returns accepted with `*out = 1` and enters the existing deferred queue
+instead of calling the handler. Held requests can be dropped before replay.
+Status and counter queries remain live.
 
 ## Settings rows
 

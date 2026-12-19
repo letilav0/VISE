@@ -9121,6 +9121,24 @@ void log_runtime_message(vise_log_level_t level, std::string_view message) noexc
     runtime().log_message(level, message);
 }
 
+struct PauseSaveRuntime {
+    uintptr_t base;
+    bool counter_available() const noexcept { return vise::core::save_blob_installed(); }
+    uint64_t write_count() const noexcept { return vise::core::save_blob_story_write_count(); }
+    bool valid_tls() const noexcept { return has_valid_title_thread_tls(); }
+    uint64_t handler_hash(uint32_t rva) const noexcept {
+        return traced_hash(reinterpret_cast<void*>(base + rva));
+    }
+    bool invoke(uint32_t rva, uint32_t argc, uint64_t& result) const noexcept {
+        vise::core::NativeCallContext ctx{};
+        ctx.arg_count = argc;
+        if (live_gta6_native_trampoline(reinterpret_cast<void*>(base + rva), ctx) != VISE_OK)
+            return false;
+        result = ctx.returns[0];
+        return true;
+    }
+};
+
 } // namespace
 
 extern "C" {
@@ -9321,35 +9339,8 @@ VISE_CORE_API int VISE_CALL vise_core_pause_save(int32_t action, uint64_t* out)
     const auto base = g_matched_image_base.load(std::memory_order_acquire);
     if (!base || !g_game_ui.pause_ready.load(std::memory_order_acquire))
         return 0;
-    if (action == 3) {
-        if (!vise::core::save_blob_installed())
-            return 0;
-        *out = vise::core::save_blob_story_write_count();
-        return 1;
-    }
-    struct Native { uint32_t rva; uint64_t hash; uint32_t args; };
-    static constexpr Native natives[] = {
-        {0x04461180u, vise::natives::MISC::_REQUEST_SCRIPT_SAVE, 0u},
-        {0x03E8EB30u, vise::natives::MISC::_PLM_QUEUE_SAVEGAME_OPERATION, 1u},
-        {0x03E87D00u, vise::natives::MISC::_GET_STATUS_OF_SAVEGAME_OPERATION, 1u},
-        {0u, 0u, 0u},
-        {0x044600C0u, vise::natives::MISC::_IS_SAVE_IN_PROGRESS, 0u},
-    };
-    const auto& native = natives[action];
-    auto* const handler = reinterpret_cast<Gta6NativeHandlerFn>(static_cast<uintptr_t>(base + native.rva));
-    if (!has_valid_title_thread_tls() ||
-        traced_hash(reinterpret_cast<void*>(handler)) != native.hash)
-        return 0;
-    alignas(32) uint64_t args[1]{};
-    alignas(32) uint64_t result[16]{};
-    Gta6NativeCallCtx call{args, result, static_cast<int32_t>(native.args), 0};
-    LiveNativeInvokeContext invoke{handler, &call};
-    const auto report = vise::core::invoke_guarded(invoke_gta6_native_thunk, &invoke);
-    if (report.faulted) {
-        log_runtime_fault("pause save native faulted", reinterpret_cast<void*>(handler), report);
-        return 0;
-    }
-    return vise::core::pause_save_native_result(action, result[0], out) ? 1 : 0;
+    PauseSaveRuntime runtime{static_cast<uintptr_t>(base)};
+    return vise::core::dispatch_pause_save(runtime, g_story_save_hold, action, out) ? 1 : 0;
 }
 
 VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open)

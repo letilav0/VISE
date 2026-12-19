@@ -112,8 +112,8 @@ VISE_CORE_API int VISE_CALL vise_core_get_gameui_api(void* out_api, uint32_t api
  * the observed story submission counter, 4=read global save-in-progress.
  * Native calls require the title thread TLS context; action 3 only reads the
  * submission counter. Returns 1 when supported and *out is written, 0 otherwise.
- * A request's 1 means queued, not that the save completed; a zero native
- * result is refused and leaves *out unchanged. */
+ * A request's 1 means queued (possibly deferred by holdGameSaves), not
+ * completed. A refused request leaves *out unchanged; status zero is valid. */
 VISE_CORE_API int VISE_CALL vise_core_pause_save(int32_t action, uint64_t* out);
 
 /* Reports whether a VISE overlay/menu is currently open and capturing input. */
