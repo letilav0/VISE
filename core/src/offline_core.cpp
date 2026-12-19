@@ -797,7 +797,7 @@ void Core::remove_backend_rows(const std::array<uint32_t, pause_capacity>& rows,
 
 vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v1& desc, int32_t order,
                                     uint32_t icon_kind, uint32_t icon_index, uint64_t icon_key,
-                                    vise_handle_t& handle) noexcept
+                                    uint32_t legacy_icon, vise_handle_t& handle) noexcept
 {
     const std::string_view label(desc.label.data, desc.label.len);
     std::scoped_lock lock(pause_mutex_);
@@ -817,13 +817,18 @@ vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v
         return VISE_ERR_OUT_OF_MEMORY;
 
     uint32_t row_id = 0u;
-    if (pause_backend_.add_row_ordered || pause_backend_.add_row_ex || pause_backend_.add_row) {
-        if (!pause_backend_.add_row_ordered && icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE)
+    if (pause_backend_.add_row_legacy || pause_backend_.add_row_ordered ||
+        pause_backend_.add_row_ex || pause_backend_.add_row) {
+        if (!pause_backend_.add_row_ordered && !(legacy_icon && pause_backend_.add_row_legacy) &&
+            icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE)
             return VISE_ERR_NOT_SUPPORTED;
         if (!pause_backend_.add_row_ordered && !pause_backend_.add_row_ex &&
+            !(legacy_icon && pause_backend_.add_row_legacy) &&
             icon_kind == VISE_PAUSE_ICON_STOCK && icon_index != 5u)
             return VISE_ERR_NOT_SUPPORTED;
-        const vise_status_t status = pause_backend_.add_row_ordered
+        const vise_status_t status = legacy_icon && pause_backend_.add_row_legacy
+            ? pause_backend_.add_row_legacy(pause_backend_.user, label, order, legacy_icon, &row_id)
+            : pause_backend_.add_row_ordered
             ? pause_backend_.add_row_ordered(pause_backend_.user, label, order, icon_kind, icon_index, icon_key, &row_id)
             : pause_backend_.add_row_ex
                 ? pause_backend_.add_row_ex(pause_backend_.user, label, icon_kind, icon_index, icon_key, &row_id)
@@ -2564,6 +2569,7 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
     }
     uint32_t icon_kind = VISE_PAUSE_ICON_DEFAULT, icon_index = 5u;
     uint64_t icon_key = 0u;
+    uint32_t legacy_icon = 0u;
     if (desc->flags & VISE_PAUSE_ENTRY_ICON) {
         const auto offset = desc->size >= offsetof(vise_pause_entry_icon_desc_v1, icon) + sizeof(uint32_t)
             ? offsetof(vise_pause_entry_icon_desc_v1, icon) : VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET;
@@ -2573,6 +2579,7 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
         std::memcpy(&legacy, reinterpret_cast<const uint8_t*>(desc) + offset, sizeof(legacy));
         if (legacy > VISE_PAUSE_ICON_QUIT)
             return VISE_ERR_INVALID_ARG;
+        legacy_icon = legacy;
         if (legacy >= VISE_PAUSE_ICON_MAP && legacy <= VISE_PAUSE_ICON_PHOTO) {
             icon_kind = VISE_PAUSE_ICON_STOCK;
             icon_index = legacy - VISE_PAUSE_ICON_MAP;
@@ -2595,7 +2602,7 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
     const auto st = plugin.state_.load(std::memory_order_acquire);
     if (st != State::starting && st != State::running)
         return VISE_ERR_UNAVAILABLE;
-    return plugin.core_.add_pause_entry(plugin, *desc, order, icon_kind, icon_index, icon_key, *out);
+    return plugin.core_.add_pause_entry(plugin, *desc, order, icon_kind, icon_index, icon_key, legacy_icon, *out);
 }
 
 vise_status_t VISE_CALL Core::Plugin::unregister_pause_entry(

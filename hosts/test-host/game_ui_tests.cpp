@@ -4434,10 +4434,8 @@ bool test_pause_order_names_and_quit_icon()
     (void)make_game_ui_api(runtime);
     set_fake_pause_trampolines(true);
     uint32_t quit = 0u, game = 0u, settings = 0u;
-    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Quit", 100, VISE_PAUSE_ICON_QUIT_TEXTURE,
-                                               5u, 0u, &quit) == VISE_OK);
-    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Game", 0, VISE_PAUSE_ICON_STOCK,
-                                               1u, 0u, &game) == VISE_OK);
+    CHECK(game_ui_pause_plugin_row_add_legacy(runtime, "Quit", 100, VISE_PAUSE_ICON_QUIT, &quit) == VISE_OK);
+    CHECK(game_ui_pause_plugin_row_add_legacy(runtime, "Game", 0, VISE_PAUSE_ICON_GAME, &game) == VISE_OK);
     CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Settings", 0, VISE_PAUSE_ICON_DEFAULT,
                                                5u, 0u, &settings) == VISE_OK);
     const auto putptr = [](void* base, std::size_t offset, void* value) {
@@ -4470,10 +4468,10 @@ bool test_pause_order_names_and_quit_icon()
     putptr(source.data(), 0x48u, elements[0].data());
     game_ui_pause_parse_array(nullptr, source.data(), nullptr);
     CHECK(g_ps.pause_copies == 3 && g_ps.pause_inserts == 3);
-    CHECK(g_ps.pause_copy_sources[0] == elements[1].data());
+    CHECK(g_ps.pause_copy_sources[0] == elements[5].data());
     CHECK(g_ps.pause_copy_sources[1] == elements[5].data());
     CHECK(g_ps.pause_copy_sources[2] == elements[5].data());
-    CHECK(std::strcmp(g_ps.pause_copy_names[0].data(), stock_names[1]) != 0);
+    CHECK(std::strcmp(g_ps.pause_copy_names[0].data(), stock_names[5]) != 0);
     CHECK(std::strcmp(g_ps.pause_copy_names[1].data(), stock_names[5]) != 0);
     CHECK(std::strcmp(g_ps.pause_copy_names[1].data(), g_ps.pause_copy_names[2].data()) != 0);
 
@@ -4493,7 +4491,7 @@ bool test_pause_order_names_and_quit_icon()
         putptr(rows[i].data(), 0x170u, children[i].data());
         children[i][0] = labels[i].data();
         putptr(labels[i].data(), 0u, vtable(0x61A2C90u));
-        const auto source_index = i == 6u ? 1u : i >= 7u ? 5u : i;
+        const auto source_index = i >= 6u ? 5u : i;
         put32(labels[i].data(), 0x198u, source_index == 5u ? 0x2226FB22u : 0x12340000u + static_cast<uint32_t>(source_index));
         for (std::size_t j = 0; j < 2; ++j) {
             children[i][j + 1u] = icons[i][j].data();

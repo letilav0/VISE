@@ -55,6 +55,8 @@ public:
         vise_status_t (*add_row_ordered)(void* user, std::string_view label, int32_t order,
                                          uint32_t icon_kind, uint32_t icon_index,
                                          uint64_t icon_key, uint32_t* out_row_id) noexcept = nullptr;
+        vise_status_t (*add_row_legacy)(void* user, std::string_view label, int32_t order,
+                                        uint32_t icon, uint32_t* out_row_id) noexcept = nullptr;
     };
 
     enum class StartFailure {
@@ -402,7 +404,7 @@ private:
                           vise_handle_t& handle) noexcept;
     vise_status_t add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v1& desc, int32_t order,
                                   uint32_t icon_kind, uint32_t icon_index, uint64_t icon_key,
-                                  vise_handle_t& handle) noexcept;
+                                  uint32_t legacy_icon, vise_handle_t& handle) noexcept;
     vise_status_t remove_pause_entry(Plugin& owner, vise_handle_t handle) noexcept;
     vise_status_t update_pause_page_state(Plugin& owner, vise_handle_t handle, bool active,
                                           bool restore_focus) noexcept;

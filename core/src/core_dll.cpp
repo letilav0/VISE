@@ -8045,6 +8045,11 @@ private:
                                 *static_cast<vise::core::GameUiRuntime*>(user), label, order,
                                 icon_kind, icon_index, icon_key, out_id);
                         },
+                        [](void* user, std::string_view label, int32_t order, uint32_t icon,
+                           uint32_t* out_id) noexcept {
+                            return vise::core::game_ui_pause_plugin_row_add_legacy(
+                                *static_cast<vise::core::GameUiRuntime*>(user), label, order, icon, out_id);
+                        },
                     };
                     core_ref.set_pause_menu_backend(&backend);
                     vise::core::game_ui_set_pause_callbacks(
