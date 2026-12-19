@@ -2191,9 +2191,9 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
         const bool legacy_only = backend.add_row_legacy && !backend.add_row_ordered &&
                                  !backend.add_row_ex && !backend.add_row;
         pause_menu = plugin.core_.pause_menu_enabled_;
-        pause_order = pause_menu && (synthetic || backend.add_row_ordered || backend.add_row_legacy);
-        pause_icon = pause_order;
-        pause_quit = pause_order && !legacy_only;
+        pause_icon = pause_menu && (synthetic || backend.add_row_ordered || backend.add_row_legacy);
+        pause_order = pause_icon && !legacy_only;
+        pause_quit = pause_order;
     }
 #if defined(_WIN32) || defined(__linux__)
     constexpr bool fibers_supported = true;
@@ -2593,24 +2593,23 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
         (desc->flags & ~(VISE_PAUSE_ENTRY_ORDERED | VISE_PAUSE_ENTRY_ICON)) != 0u ||
         !desc->on_select || !valid_pause_label(desc->label))
         return VISE_ERR_INVALID_ARG;
+    const bool has_icon_flag = (desc->flags & VISE_PAUSE_ENTRY_ICON) != 0u;
+    const bool legacy_layout = has_icon_flag ? desc->size == VISE_PAUSE_ENTRY_DESC_ICON_SIZE
+                                             : desc->size == 56u;
     int32_t order = 0;
     if (desc->flags & VISE_PAUSE_ENTRY_ORDERED) {
-        std::size_t offset = 0u;
-        if (desc->size >= offsetof(vise_pause_entry_ordered_desc_v1, order) + sizeof(order))
-            offset = offsetof(vise_pause_entry_ordered_desc_v1, order);
-        else if ((desc->size >= 56u && desc->size < VISE_PAUSE_ENTRY_DESC_ICON_SIZE) ||
-                 ((desc->flags & VISE_PAUSE_ENTRY_ICON) && desc->size >= VISE_PAUSE_ENTRY_DESC_ICON_SIZE))
-            offset = VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET;
-        else
+        const auto offset = legacy_layout ? VISE_PAUSE_ENTRY_LEGACY_ORDER_OFFSET
+                                          : offsetof(vise_pause_entry_ordered_desc_v1, order);
+        if (desc->size < offset + sizeof(order))
             return VISE_ERR_INVALID_ARG;
         std::memcpy(&order, reinterpret_cast<const uint8_t*>(desc) + offset, sizeof(order));
     }
     uint32_t icon_kind = VISE_PAUSE_ICON_DEFAULT, icon_index = 5u;
     uint64_t icon_key = 0u;
     uint32_t legacy_icon = 0u;
-    if (desc->flags & VISE_PAUSE_ENTRY_ICON) {
-        const auto offset = desc->size >= offsetof(vise_pause_entry_icon_desc_v1, icon) + sizeof(uint32_t)
-            ? offsetof(vise_pause_entry_icon_desc_v1, icon) : VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET;
+    if (has_icon_flag) {
+        const auto offset = legacy_layout ? VISE_PAUSE_ENTRY_LEGACY_ICON_OFFSET
+                                          : offsetof(vise_pause_entry_icon_desc_v1, icon);
         if (desc->size < offset + sizeof(uint32_t))
             return VISE_ERR_INVALID_ARG;
         uint32_t legacy = 0u;

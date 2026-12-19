@@ -4522,6 +4522,9 @@ bool test_pause_order_names_and_quit_icon()
     CHECK(read_u32_test(icons[7][0].data(), 0x190u) == 0xEEEF2841u);
     CHECK(read_u32_test(icons[8][0].data(), 0x190u) == 0x0BC80642u);
     CHECK(read_u32_test(icons[8][1].data(), 0x190u) == 0xBD1D2485u);
+    put32(panel.data(), 0x16cu, 6u);
+    game_ui_pause_attach(nullptr, panel.data(), 0u);
+    CHECK(!runtime.pause_rows[0].widget && !runtime.pause_rows[2].widget);
     set_fake_pause_trampolines(false);
     return true;
 }
@@ -4608,8 +4611,19 @@ bool test_pause_ordered_focus_fallback()
     CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
     CHECK(selected == 1);
     g_ps.pause_visible = true;
+    runtime.pause_on_command = [](void* user, uint32_t, uint32_t, uint64_t, void*, void*) noexcept -> int32_t {
+        ++*static_cast<int*>(user);
+        return 1;
+    };
+    CHECK(game_ui_pause_plugin_set_page_active(runtime, id, true, false) == VISE_OK);
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 7);
+    CHECK(selected == 1);
     runtime.pause_router = router.data();
     runtime.pause_router_counts = {};
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
+    CHECK(selected == 2);
+    CHECK(game_ui_pause_plugin_set_page_active(runtime, id, false, false) == VISE_OK);
+    selected = 1;
     alignas(8) std::array<uint8_t, 0x38> foreign{};
     CHECK(game_ui_pause_route(foreign.data(), accept.data()) == 7);
     CHECK(selected == 1 && runtime.pause_focused == 0);

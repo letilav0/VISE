@@ -2437,7 +2437,7 @@ bool abi_15_pause_menu()
         legacy_only.user = &state;
         legacy_only.add_row_legacy = mock_pause_add_legacy;
         core.set_pause_menu_backend(&legacy_only);
-        CHECK(api.has_capability("pause_menu_order"));
+        CHECK(!api.has_capability("pause_menu_order"));
         CHECK(api.has_capability("pause_menu_icon"));
         CHECK(!api.has_capability("pause_menu_quit_icon"));
         CHECK(api.register_pause_entry(&desc, &handle) == VISE_ERR_NOT_SUPPORTED);
@@ -2548,6 +2548,12 @@ bool abi_15_pause_menu()
         icon.ordered.entry.flags = VISE_PAUSE_ENTRY_ICON | VISE_PAUSE_ENTRY_ORDERED;
         icon.ordered.order = 9;
         icon.icon = VISE_PAUSE_ICON_GAME;
+        for (uint32_t size : {60u, 65u, 68u, 72u, 75u}) {
+            icon.ordered.entry.size = size;
+            CHECK(api.register_pause_entry(&icon.ordered.entry, &handle) == VISE_ERR_INVALID_ARG);
+            CHECK(!vise_handle_valid(handle));
+        }
+        icon.ordered.entry.size = sizeof(icon);
         CHECK(api.register_pause_entry(&icon.ordered.entry, &handle) == VISE_OK);
         CHECK(state.last_order == 9 && state.legacy_icon == VISE_PAUSE_ICON_GAME);
         CHECK(api.unregister_pause_entry(handle) == VISE_OK);

@@ -5107,6 +5107,9 @@ void attach_walk(AttachWalk& walk, void* node, std::size_t depth) noexcept
             {
                 std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
                 walk.runtime->pause_stock_settings_widget = rows[5];
+                // A rebuild replaces the tree, even if not all clones were inserted.
+                for (auto& entry : walk.runtime->pause_rows)
+                    entry.widget = nullptr;
                 pause_clear_focus(*walk.runtime, true);
             }
             std::size_t assigned = 0u;
@@ -18325,7 +18328,7 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
         uint32_t active_page_row_id = 0u;
         int32_t (*on_command)(void*, uint32_t, uint32_t, uint64_t, void*, void*) noexcept = nullptr;
         void* cmd_user = nullptr;
-        {
+        if (owns_router) {
             std::lock_guard<std::mutex> guard(runtime->pause_mutex);
             for (const auto& row : runtime->pause_rows) {
                 if (row.active && row.plugin_owned && row.custom_page_active) {
