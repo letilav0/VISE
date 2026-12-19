@@ -11172,23 +11172,10 @@ MenuPage Trainer::build_vehicle_page() {
                     notify("No empty vehicle within 75m");
                     return;
                 }
-                bool strip_trackers = true;
-                bool unlock_spawn = true;
-                {
-                    std::lock_guard<std::mutex> lk(state_mutex_);
-                    strip_trackers = vehicle_.remove_trackers_on_spawn;
-                    unlock_spawn = vehicle_.unlock_on_spawn;
-                }
-                if (strip_trackers) {
-                    (void)scarlett::remove_vehicle_trackers(inv_, veh);
-                    scarlett::clear_vehicle_theft_and_alarm_state(inv_, veh);
-                }
+                // This may be a street vehicle. Only spawn completion schedules tracker cleanup.
                 scarlett::unlock_and_clear_hotwire(inv_, veh);
                 inv_.call<void>(natives::hash::TASK_WARP_PED_INTO_VEHICLE, ped, veh, static_cast<int32_t>(-1));
                 inv_.call<void>(natives::hash::SET_VEHICLE_ENGINE_ON, veh, true, true, false);
-                if (strip_trackers || unlock_spawn) {
-                    tracker_strip_queue_.enqueue(veh, strip_trackers, unlock_spawn);
-                }
                 notify("Warped into nearest vehicle");
             });
         }));

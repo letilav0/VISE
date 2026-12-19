@@ -8781,6 +8781,22 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
 namespace vise_menu {
 
 struct TrainerTestAccess {
+    static void seed_nearest_candidate(Trainer& trainer, vise::NativeHandle vehicle, uint64_t model) {
+        trainer.addon_handle_ = vehicle;
+        trainer.addon_hash_ = model;
+    }
+
+    static void seed_spawn_result(Trainer& trainer, vise::NativeHandle owner, vise::NativeHandle vehicle) {
+        auto& pending = trainer.pending_spawn_;
+        pending = {};
+        pending.owner_ped = owner;
+        pending.result_vehicle = vehicle;
+        pending.phase = Trainer::SpawnPhase::WaitingTaskResult;
+        pending.timing.next_poll = 0.0;
+        pending.model_name = "tempesta";
+        pending.display_name = "Tempesta";
+    }
+
     static void seed_morphed_state(Trainer& trainer,
                                    vise::NativeHandle orig_ped,
                                    uint64_t orig_model_hash,
@@ -14297,7 +14313,7 @@ void test_menu_audit_fixes() {
     }
 }
 
-void test_vehicle_handling_no_per_frame_rescan() {
+void test_vehicle_handling_and_spawn_options() {
     using namespace vise_menu;
 
     struct CallRec {
@@ -14312,6 +14328,7 @@ void test_vehicle_handling_no_per_frame_rescan() {
         bool veh_b_exists = true;
         vise::NativeHandle veh_a{0x2222u, 2u};
         vise::NativeHandle veh_b{0x3333u, 3u};
+        uint64_t model = natives::model_hash64("tempesta");
         std::vector<CallRec> calls;
 
         static void VISE_CALL log_fn(void*, vise_log_level_t, vise_str_view_t) noexcept {}
@@ -14360,6 +14377,13 @@ void test_vehicle_handling_no_per_frame_rescan() {
                 else if (h.lo == st->veh_a.lo && h.hi == st->veh_a.hi) ret_bool(st->veh_a_exists);
                 else if (h.lo == st->veh_b.lo && h.hi == st->veh_b.hi) ret_bool(st->veh_b_exists);
                 else ret_bool(false);
+            } else if (hash == natives::hash::GET_ENTITY_MODEL) {
+                nc->returns[0] = st->model;
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::GET_CURRENT_MOD_ITEM_IN_SLOT &&
+                       nc->arg_count == 3u && nc->args[2] == scarlett::kTrackerSlotHash) {
+                nc->returns[0] = scarlett::kBasicTrackerHash;
+                nc->return_count = 1u;
             } else if (hash == natives::hash::GET_VEHICLE_ESTIMATED_MAX_SPEED) {
                 ret_f32(55.0f);
             }
@@ -14521,6 +14545,47 @@ void test_vehicle_handling_no_per_frame_rescan() {
 
     trainer.reset_vehicle_handling_to_stock();
     trainer.on_script_tick(0.016);
+
+    // Use the add-on candidate path to exercise nearest-vehicle selection without a live pool.
+    mock.active_veh = {};
+    TrainerTestAccess::seed_nearest_candidate(trainer, mock.veh_a, mock.model);
+    const auto opts = trainer.build_page("veh_spawn_opts");
+    const auto* strip = find_row(opts, "Remove Trackers on Spawn");
+    const auto* warp = find_row(veh_page, "Warp Into Nearest Vehicle");
+    const auto* seat = find_row(opts, "Auto-Warp Into Spawned Vehicle");
+    const bool have_actions = strip && strip->on_toggle && warp && warp->on_activate && seat && seat->on_toggle;
+    CHECK(have_actions);
+    if (have_actions) {
+        strip->on_toggle(true);
+        seat->on_toggle(false);
+        mock.calls.clear();
+        warp->on_activate();
+        trainer.on_script_tick(0.016);
+        CHECK(count_calls(natives::hash::TASK_WARP_PED_INTO_VEHICLE) == 1);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_DOORS_LOCKED) == 1);
+        mock.active_veh = mock.veh_a;
+        for (int i = 0; i < 50; ++i) trainer.on_script_tick(0.1);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_MOD_REMOVE) == 0);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER) == 0);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_IS_STOLEN) == 0);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_ALARM) == 0);
+
+        // Spawn B while still in A. Only B gets immediate and delayed cleanup.
+        mock.calls.clear();
+        TrainerTestAccess::seed_spawn_result(trainer, mock.ped, mock.veh_b);
+        trainer.on_script_tick(0.016);
+        const auto immediate = count_calls(natives::hash::SET_VEHICLE_MOD_REMOVE);
+        CHECK(immediate > 0);
+        for (int i = 0; i < 50; ++i) trainer.on_script_tick(0.1);
+        CHECK(count_calls(natives::hash::SET_VEHICLE_MOD_REMOVE) > immediate);
+        CHECK(count_calls(natives::hash::TASK_WARP_PED_INTO_VEHICLE) == 0);
+        for (const auto& c : mock.calls) {
+            if (c.hash == natives::hash::SET_VEHICLE_MOD_REMOVE ||
+                c.hash == natives::hash::SET_VEHICLE_IS_STOLEN) {
+                CHECK(c.args[0] == mock.veh_b.lo && c.args[1] == mock.veh_b.hi);
+            }
+        }
+    }
     trainer.detach_host();
 }
 
@@ -14910,7 +14975,7 @@ int main() {
     test_toggle_keys_do_not_collide();
     test_menu_layout_scales_with_ui_scale_and_resolution();
     test_handling_submenu_and_i18n_ui_rendering();
-    test_vehicle_handling_no_per_frame_rescan();
+    test_vehicle_handling_and_spawn_options();
     test_story_flow_page_gate_and_pass();
     test_playstation_hints_and_controller_diagnostics();
     test_row_key_bindings_menu_ui();
