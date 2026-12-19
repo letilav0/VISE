@@ -2188,10 +2188,12 @@ vise_status_t VISE_CALL Core::Plugin::query(void* ctx, vise_str_view_t name, int
         const auto& backend = plugin.core_.pause_backend_;
         const bool synthetic = !backend.add_row && !backend.add_row_ex &&
                                !backend.add_row_ordered && !backend.add_row_legacy;
+        const bool legacy_only = backend.add_row_legacy && !backend.add_row_ordered &&
+                                 !backend.add_row_ex && !backend.add_row;
         pause_menu = plugin.core_.pause_menu_enabled_;
         pause_order = pause_menu && (synthetic || backend.add_row_ordered || backend.add_row_legacy);
         pause_icon = pause_order;
-        pause_quit = pause_order;
+        pause_quit = pause_order && !legacy_only;
     }
 #if defined(_WIN32) || defined(__linux__)
     constexpr bool fibers_supported = true;

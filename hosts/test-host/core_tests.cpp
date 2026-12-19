@@ -2439,7 +2439,7 @@ bool abi_15_pause_menu()
         core.set_pause_menu_backend(&legacy_only);
         CHECK(api.has_capability("pause_menu_order"));
         CHECK(api.has_capability("pause_menu_icon"));
-        CHECK(api.has_capability("pause_menu_quit_icon"));
+        CHECK(!api.has_capability("pause_menu_quit_icon"));
         CHECK(api.register_pause_entry(&desc, &handle) == VISE_ERR_NOT_SUPPORTED);
         CHECK(!vise_handle_valid(handle));
         unsupported.order = -42;

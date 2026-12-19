@@ -4526,6 +4526,48 @@ bool test_pause_order_names_and_quit_icon()
     return true;
 }
 
+bool test_pause_empty_snapshot()
+{
+    reset_fake();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.pause_symbols_ok = true;
+    game_ui_set_pause_ready(runtime, true);
+    (void)make_game_ui_api(runtime);
+    set_fake_pause_trampolines(true);
+    alignas(8) std::array<uint8_t, 0x68> source{};
+    std::array<std::array<uint8_t, 0x68>, 7> children{};
+    std::array<std::array<std::array<uint8_t, 0x40>, 3>, 7> leaves{};
+    const auto putptr = [](void* base, std::size_t offset, void* value) {
+        std::memcpy(static_cast<uint8_t*>(base) + offset, &value, sizeof(value));
+    };
+    for (std::size_t i = 0u; i < children.size(); ++i) {
+        putptr(children[i].data(), 0x48u, leaves[i][0].data());
+        if (i + 1u < children.size())
+            putptr(children[i].data(), 0x30u, children[i + 1u].data());
+        for (std::size_t j = 0u; j + 1u < leaves[i].size(); ++j)
+            putptr(leaves[i][j].data(), 0x30u, leaves[i][j + 1u].data());
+    }
+    putptr(source.data(), 0x48u, children[0].data());
+    uint32_t id = 0u;
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "Removed", 0, VISE_PAUSE_ICON_DEFAULT,
+                                               5u, 0u, &id) == VISE_OK);
+    CHECK(game_ui_pause_plugin_row_remove(runtime, id) == VISE_OK);
+    // Simulate a removal between the parser's atomic gate and its mutex-protected snapshot.
+    runtime.pause_active_rows.store(1u, std::memory_order_release);
+    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_copies == 0 && g_ps.pause_inserts == 0);
+    CHECK(!runtime.pause_build.valid && runtime.pause_build.count == 0u);
+    runtime.pause_active_rows.store(0u, std::memory_order_release);
+    CHECK(game_ui_pause_plugin_row_add_ordered(runtime, "New", 0, VISE_PAUSE_ICON_DEFAULT,
+                                               5u, 0u, &id) == VISE_OK);
+    game_ui_pause_parse_array(nullptr, source.data(), nullptr);
+    CHECK(g_ps.pause_copies == 1 && g_ps.pause_inserts == 1);
+    CHECK(runtime.pause_build.valid && runtime.pause_build.count == 1u);
+    set_fake_pause_trampolines(false);
+    return true;
+}
+
 bool test_pause_ordered_focus_fallback()
 {
     reset_fake();
@@ -9801,7 +9843,7 @@ int main()
         !test_pause_parser_detour() || !test_pause_parser_other_arrays() ||
         !test_pause_visibility_predicate() || !test_pause_luau_router_gate() ||
         !test_pause_stock_icons() || !test_pause_order_names_and_quit_icon() ||
-        !test_pause_ordered_focus_fallback() ||
+        !test_pause_empty_snapshot() || !test_pause_ordered_focus_fallback() ||
         !test_mission_flag_get() ||
         !test_null_ctx_and_out_param_zeroing() ||
         !test_notice_seconds_and_text_bounds() || !test_notice_cancel_preserves_prompts_on_failure() ||

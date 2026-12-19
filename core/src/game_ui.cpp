@@ -5058,7 +5058,7 @@ GameUiRuntime::PauseBuild pause_build_snapshot(const GameUiRuntime& runtime) noe
         const auto& row = runtime.pause_rows[ordered.indices[i]];
         build.rows[i] = {row.id, row.label, row.icon_index, row.texture_icon};
     }
-    build.valid = true;
+    build.valid = ordered.count != 0u;
     return build;
 }
 
