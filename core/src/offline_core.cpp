@@ -821,8 +821,10 @@ vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v
         pause_backend_.add_row_ex || pause_backend_.add_row) {
         const bool legacy_only = pause_backend_.add_row_legacy && !pause_backend_.add_row_ordered &&
                                  !pause_backend_.add_row_ex && !pause_backend_.add_row;
+        if (legacy_only && !legacy_icon)
+            return VISE_ERR_NOT_SUPPORTED;
         const bool legacy_needed = pause_backend_.add_row_legacy &&
-            (legacy_icon != 0u || legacy_only ||
+            (legacy_icon != 0u ||
              (!pause_backend_.add_row_ordered &&
               (order != 0 || icon_kind == VISE_PAUSE_ICON_QUIT_TEXTURE ||
                (icon_kind == VISE_PAUSE_ICON_STOCK && icon_index != 5u &&
@@ -2613,7 +2615,7 @@ vise_status_t VISE_CALL Core::Plugin::register_pause_entry(
         std::memcpy(&legacy, reinterpret_cast<const uint8_t*>(desc) + offset, sizeof(legacy));
         if (legacy > VISE_PAUSE_ICON_QUIT)
             return VISE_ERR_INVALID_ARG;
-        legacy_icon = legacy;
+        legacy_icon = legacy ? legacy : VISE_PAUSE_ICON_SETTINGS;
         if (legacy >= VISE_PAUSE_ICON_MAP && legacy <= VISE_PAUSE_ICON_PHOTO) {
             icon_kind = VISE_PAUSE_ICON_STOCK;
             icon_index = legacy - VISE_PAUSE_ICON_MAP;

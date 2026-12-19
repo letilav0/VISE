@@ -5106,6 +5106,7 @@ void attach_walk(AttachWalk& walk, void* node, std::size_t depth) noexcept
             walk.found_pause_list = true;
             {
                 std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
+                walk.runtime->pause_stock_settings_widget = rows[5];
                 pause_clear_focus(*walk.runtime, true);
             }
             std::size_t assigned = 0u;
@@ -18232,7 +18233,8 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
             }
             if (focus_message && !ordered_widget &&
                 (offset != pause_focus_lost_rva || !pause_has_ordered_focus(*runtime) ||
-                 runtime->pause_rows[static_cast<std::size_t>(runtime->pause_focused)].widget == widget))
+                 runtime->pause_rows[static_cast<std::size_t>(runtime->pause_focused)].widget == widget ||
+                 (runtime->pause_stock_settings_widget && runtime->pause_stock_settings_widget == widget)))
                 pause_clear_focus(*runtime, true);
         } else if (focus_message) {
             runtime->pause_open = true;
@@ -19044,6 +19046,7 @@ bool init_game_ui(
         runtime.pause_sources.fill(nullptr);
         runtime.pause_source_next.store(0u, std::memory_order_release);
         runtime.pause_build = {};
+        runtime.pause_stock_settings_widget = nullptr;
         runtime.pause_focused = -1;
         runtime.pause_open = false;
         runtime.pause_focus_live = false;

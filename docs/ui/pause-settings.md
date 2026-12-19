@@ -72,10 +72,12 @@ internal backend reports unsupported when it cannot honor another stock template
 
 Focus transitions clear the cloned row's verified highlight bit `0x2000` at
 widget `+0x148`, under the fault guard and a row-vtable check. Stock-row focus
-also clears the custom focus index. Both native and Luau Accept routing require
-a visible PauseMenu and a router captured while its original dispatch delivers
-focus to an attached custom row. An Accept never establishes router ownership.
-Custom-page commands require the same router. The router's three binding-list
+also clears the custom focus index. Default-priority native and Luau Accept routing
+require a visible PauseMenu and a router captured while its original dispatch delivers
+focus to an attached custom row. Explicitly ordered native rows may dispatch Accept
+when their focused widget is known and router capture is unavailable; a known foreign
+router still follows the original path. An Accept never establishes router ownership.
+Custom-page commands require the captured router. The router's three binding-list
 counts must also match its focus-time stamp.
 Returning from a custom page restores the index but requires fresh focus to arm Accept.
 Closing Pause clears focus, router ownership, and cached widget pointers,

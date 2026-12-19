@@ -390,6 +390,7 @@ struct GameUiRuntime {
     std::array<void*, 8> pause_sources{};
     std::atomic<std::size_t> pause_source_next{0u};
     PauseBuild pause_build{};
+    void* pause_stock_settings_widget = nullptr;
     int32_t pause_focused = -1;
     bool pause_open = false;
     bool pause_focus_live = false;

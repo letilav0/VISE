@@ -4580,6 +4580,13 @@ bool test_pause_ordered_focus_fallback()
     game_ui_pause_send(widget.data(), focus.data());
     CHECK(game_ui_pause_route(router.data(), accept.data()) == 1);
     CHECK(selected == 3);
+    alignas(8) std::array<uint8_t, 0x200> stock{};
+    std::memcpy(stock.data(), &vtable, sizeof(vtable));
+    runtime.pause_stock_settings_widget = stock.data();
+    game_ui_pause_send(stock.data(), lost.data());
+    CHECK(runtime.pause_focused == -1 && !runtime.pause_focus_live);
+    CHECK(game_ui_pause_route(router.data(), accept.data()) == 7);
+    CHECK(selected == 3);
     set_fake_pause_trampolines(false);
     return true;
 }
