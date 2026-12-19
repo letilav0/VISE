@@ -5049,10 +5049,24 @@ OrderedPauseRows ordered_pause_rows(const GameUiRuntime& runtime) noexcept
     return ordered;
 }
 
+GameUiRuntime::PauseBuild pause_build_snapshot(const GameUiRuntime& runtime) noexcept
+{
+    GameUiRuntime::PauseBuild build{};
+    const auto ordered = ordered_pause_rows(runtime);
+    build.count = ordered.count;
+    for (std::size_t i = 0; i < ordered.count; ++i) {
+        const auto& row = runtime.pause_rows[ordered.indices[i]];
+        build.rows[i] = {row.id, row.label, row.icon_index, row.texture_icon};
+    }
+    build.valid = true;
+    return build;
+}
+
 struct AttachWalk {
     GameUiRuntime* runtime = nullptr;
     std::size_t nodes = 0u;
     bool found_pause_list = false;
+    std::array<uint32_t, pause_max_rows> ids{};
     std::array<uint32_t, pause_max_rows> labels{};
     std::array<uint32_t, pause_max_rows> icon_indexes{};
     std::array<uint32_t, pause_max_rows> texture_icons{};
@@ -5102,11 +5116,13 @@ void attach_walk(AttachWalk& walk, void* node, std::size_t depth) noexcept
                 set_text_hashes(*walk.runtime, row, walk.labels[assigned], 0u,
                                 rows[walk.icon_indexes[assigned]]);
                 pause_clear_highlight(*walk.runtime, row);
-                std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
-                for (auto& entry : walk.runtime->pause_rows) {
-                    if (entry.active && entry.label == walk.labels[assigned]) {
-                        entry.widget = row;
-                        break;
+                {
+                    std::lock_guard<std::mutex> guard(walk.runtime->pause_mutex);
+                    for (auto& entry : walk.runtime->pause_rows) {
+                        if (entry.active && entry.id == walk.ids[assigned]) {
+                            entry.widget = row;
+                            break;
+                        }
                     }
                 }
                 if (walk.texture_icons[assigned])
@@ -17938,7 +17954,7 @@ vise_status_t game_ui_pause_plugin_row_add_ordered(
     free_slot->id = id;
     free_slot->label = label_hash;
     free_slot->order = order;
-    free_slot->ordered_focus = order != 0 || texture_icon != 0;
+    free_slot->ordered_focus = order != 0;
     free_slot->button = 0u;
     free_slot->icon_index = icon_kind == VISE_PAUSE_ICON_STOCK ? icon_index : 5u;
     free_slot->texture_icon = texture_icon ? texture_icon :
@@ -18072,39 +18088,36 @@ extern "C" void VISE_CALL game_ui_pause_parse_array(
         return;
     }
 
-    std::size_t wanted = 0u;
-    std::array<uint32_t, pause_max_rows> ids{};
+    GameUiRuntime::PauseBuild build{};
+    bool insert_needed = false;
     {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         auto& sources = runtime->pause_sources;
         // The sizing and fill passes visit the same source. Insert only once per attach.
         if (std::find(sources.begin(), sources.end(), element) == sources.end()) {
-            const auto ordered = ordered_pause_rows(*runtime);
-            wanted = ordered.count;
-            for (std::size_t i = 0; i < wanted; ++i)
-                ids[i] = runtime->pause_rows[ordered.indices[i]].id;
-            if (wanted != 0u) {
+            if (!runtime->pause_build.valid)
+                runtime->pause_build = pause_build_snapshot(*runtime);
+            build = runtime->pause_build;
+            insert_needed = build.count != 0u;
+            if (insert_needed) {
                 const auto next = runtime->pause_source_next.load(std::memory_order_relaxed);
                 sources[next % sources.size()] = element;
                 runtime->pause_source_next.store(next + 1u, std::memory_order_release);
             }
         }
     }
-    if (wanted == 0u) {
+    if (!insert_needed) {
         original(parser, element, destination);
         return;
     }
     PauseInsertCall insert{};
     insert.runtime = runtime;
     insert.settings = probe.settings;
-    insert.wanted = wanted;
+    insert.wanted = build.count;
     insert.element = element;
-    insert.ids = ids;
-    {
-        std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        const auto ordered = ordered_pause_rows(*runtime);
-        for (std::size_t i = 0; i < ordered.count; ++i)
-            insert.icon_indexes[i] = runtime->pause_rows[ordered.indices[i]].icon_index;
+    for (std::size_t i = 0; i < build.count; ++i) {
+        insert.ids[i] = build.rows[i].id;
+        insert.icon_indexes[i] = build.rows[i].icon_index;
     }
     const auto insert_report = invoke_guarded(pause_insert_thunk, &insert);
     if (insert_report.faulted) {
@@ -18137,11 +18150,10 @@ extern "C" void VISE_CALL game_ui_pause_attach(
     walk.runtime = runtime;
     {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
-        runtime->pause_sources.fill(nullptr);
-        runtime->pause_source_next.store(0u, std::memory_order_release);
-        const auto ordered = ordered_pause_rows(*runtime);
-        for (std::size_t i = 0; i < ordered.count; ++i) {
-            const auto& row = runtime->pause_rows[ordered.indices[i]];
+        const auto build = runtime->pause_build.valid ? runtime->pause_build : pause_build_snapshot(*runtime);
+        for (std::size_t i = 0; i < build.count; ++i) {
+            const auto& row = build.rows[i];
+            walk.ids[walk.label_count] = row.id;
             walk.icon_indexes[walk.label_count] = row.icon_index;
             walk.texture_icons[walk.label_count] = row.texture_icon;
             walk.labels[walk.label_count++] = row.label;
@@ -18167,6 +18179,9 @@ extern "C" void VISE_CALL game_ui_pause_attach(
         void* rebuilt_user = nullptr;
         {
             std::lock_guard<std::mutex> guard(runtime->pause_mutex);
+            runtime->pause_sources.fill(nullptr);
+            runtime->pause_source_next.store(0u, std::memory_order_release);
+            runtime->pause_build = {};
             for (auto& row : runtime->pause_rows)
                 row.custom_page_active = false;
             on_rebuilt = runtime->pause_on_rebuilt;
@@ -18278,9 +18293,11 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
     const bool open = runtime && pause_is_open(*runtime);
     bool owns_router = false;
     bool ordered_focused = false;
+    bool fallback_accept = false;
     if (runtime) {
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         ordered_focused = pause_has_ordered_focus(*runtime);
+        fallback_accept = ordered_focused && !runtime->pause_router;
         if (!open && !ordered_focused) {
             pause_clear_focus(*runtime, true);
         } else if (open) {
@@ -18296,7 +18313,7 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
     const bool ready = runtime && runtime->pause_ready.load(std::memory_order_acquire) &&
                        runtime->pause_active_rows.load(std::memory_order_acquire) != 0u;
     const uintptr_t event_offset = ready && event ? pause_event_offset(*runtime, event) : ~uintptr_t{0};
-    const uintptr_t offset = owns_router || (ordered_focused && event_offset == pause_event_a_rva)
+    const uintptr_t offset = owns_router || (fallback_accept && event_offset == pause_event_a_rva)
         ? event_offset : ~uintptr_t{0};
     if (offset != ~uintptr_t{0}) {
 
@@ -19026,6 +19043,7 @@ bool init_game_ui(
         runtime.pause_active_rows.store(0u, std::memory_order_release);
         runtime.pause_sources.fill(nullptr);
         runtime.pause_source_next.store(0u, std::memory_order_release);
+        runtime.pause_build = {};
         runtime.pause_focused = -1;
         runtime.pause_open = false;
         runtime.pause_focus_live = false;

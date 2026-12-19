@@ -34,7 +34,8 @@ before the parser, and the attached widget tree is walked to map our copies.
   `0x619DBA0` image widget. Quit and Game were confirmed in-game with ViseTweaks.
 - **Focus.** Upstream focus tracking clears cloned highlights on focus loss and close, and
   gates Accept on visible pause state and the captured router. Explicitly ordered native rows
-  may dispatch Accept from a known focused widget even when router capture is unavailable.
+  may dispatch Accept from a known focused widget when router capture is unavailable; a known
+  foreign router still follows the original path.
 - **Attach walk.** Only a panel is allowed to expose children at `+0x16C`/`+0x170`; a text/leaf
   widget has arbitrary data there. The walk calls the title's own `pause.is_panel` (`0x593240`,
   entry bytes `56 57 48 83 EC 28 48 8D 7C 24 24 48 89 CE 48 89 F9`) and returns for every node it
@@ -50,9 +51,12 @@ before the parser, and the attached widget tree is walked to map our copies.
 
 `vise_pause_entry_desc_v1` retains its 48-byte ABI 1.5 prefix and appends a
 16-byte icon tail (64 bytes total). Sizes 48..63 use the default Settings
-template; sizes of at least 64 read `icon_kind`, `icon_index`, and `icon_key`.
-Larger future descriptors are accepted. ABI 1.11 adds the optional ordering flag; the legacy
-icon flag is retained for already-released fork plugins.
+template; without the legacy icon flag, sizes of at least 64 read `icon_kind`,
+`icon_index`, and `icon_key`. Larger future descriptors are accepted. ABI 1.11 adds
+the optional ordering flag. A 64-byte descriptor with `VISE_PAUSE_ENTRY_ICON`
+uses the legacy layout: order at offset 48 and legacy icon at offset 56. The
+current layout stores those fields after the 64-byte upstream descriptor at
+offsets 64 and 72; the legacy flag is retained for already-released fork plugins.
 
 - `VISE_PAUSE_ICON_DEFAULT` (0) clones Settings, stock child 5.
 - `VISE_PAUSE_ICON_NONE` (1) returns `VISE_ERR_NOT_SUPPORTED`: hiding a pause

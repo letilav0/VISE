@@ -364,6 +364,17 @@ struct GameUiRuntime {
         void* widget = nullptr; // the row widget found at attach
         uint64_t page = 0u;     // open alert page, 0 when closed
     };
+    struct PauseBuildRow {
+        uint32_t id = 0u;
+        uint32_t label = 0u;
+        uint32_t icon_index = 5u;
+        uint32_t texture_icon = 0u;
+    };
+    struct PauseBuild {
+        std::array<PauseBuildRow, 4> rows{};
+        std::size_t count = 0u;
+        bool valid = false;
+    };
     struct SettingsRowEntry {
         bool active = false;
         uint32_t id = 0u;
@@ -378,6 +389,7 @@ struct GameUiRuntime {
     std::atomic<uint32_t> pause_active_rows{0u};
     std::array<void*, 8> pause_sources{};
     std::atomic<std::size_t> pause_source_next{0u};
+    PauseBuild pause_build{};
     int32_t pause_focused = -1;
     bool pause_open = false;
     bool pause_focus_live = false;

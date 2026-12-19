@@ -161,7 +161,9 @@ public:
     // Native pause menu callback bridge (ABI 1.5, "pause_menu" capability).
     // Passing a non-null backend enables the "pause_menu" capability and binds
     // row lifecycle to the game UI; set_pause_menu_enabled(true) enables pure
-    // offline mode with synthetic row ids for tests.
+    // offline mode with synthetic row ids for tests. A backend must provide
+    // add_row, add_row_ex, add_row_ordered, or add_row_legacy for registration;
+    // only ordered/legacy callbacks can represent a nonzero order.
     void set_pause_menu_backend(const PauseMenuBackend* backend) noexcept;
     void set_pause_menu_enabled(bool enabled) noexcept;
     bool pause_menu_enabled() const noexcept;
