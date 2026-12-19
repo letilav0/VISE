@@ -4843,6 +4843,20 @@ bool test_phone_app_clone()
     CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == id);
     CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == 0u);
 
+    // Once the app has handled the notification, another Accept is new
+    // even if the script reuses the buffer without reporting an empty peek.
+    CHECK(game_ui_phone_event_peek(channel, accept) == 1u && accept[0] == 0xB841988Cu);
+    CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == id);
+
+    // A different input index in the same buffer is a distinct record.
+    accept[1] = 8u;
+    CHECK(game_ui_phone_event_peek(channel, accept) == 1u && accept[0] == 0xB841988Cu);
+    accept[1] = 9u;
+    CHECK(game_ui_phone_event_peek(channel, accept) == 1u && accept[0] == 0xB841988Cu);
+    CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == id);
+    CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == id);
+    CHECK(api->phone_app_poll(api->ctx, id, &opened) == VISE_OK && opened == 0u);
+
     // Leaving our tile gives the pill the script's last words back.
     uint32_t lost[6] = {0xDA4D50F6u, 2u, stock_id};
     CHECK(game_ui_phone_event_peek(channel, lost) == 1u);

@@ -445,6 +445,7 @@ struct GameUiRuntime {
     struct PhoneAccept {
         void* record = nullptr;
         uint32_t app_id = 0u;
+        uint32_t index = 0u;
     };
     PhoneAccept phone_accept{};
     // Accepts that mods take from the phone's script (phone_select_watch):

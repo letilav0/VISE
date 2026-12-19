@@ -6587,9 +6587,12 @@ void phone_event_checked(void* user)
                             const uint32_t ignored_type = 0u;
                             std::memcpy(call.event, &ignored_type, sizeof(ignored_type));
                         }
-                        if (!repeat) {
+                        // The script can reuse one buffer. A changed input index
+                        // or a fully polled app must be able to launch again.
+                        if (!repeat || runtime.phone_accept.index != event[1] ||
+                            app.pending_launches == 0u) {
                             phone_queue_launch(app);
-                            runtime.phone_accept = {call.event, app.id};
+                            runtime.phone_accept = {call.event, app.id, event[1]};
                         }
                         return;
                     }
