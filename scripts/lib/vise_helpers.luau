@@ -1263,6 +1263,21 @@ function ViseHelpers.get_bank_room(): (boolean, number)
     return true, room
 end
 
+-- Takes `amount` out of the player's BuckMe bank account through the game's own
+-- inventory transaction pipeline (BuckMe's stacks only). All or nothing.
+-- Returns (ok, taken) where taken is 0 when BuckMe holds less (nothing taken), or
+-- (false, -1) when unavailable, invalid, or the inventory is not ready.
+function ViseHelpers.debit_bank_account(amount: number): (boolean, number)
+    if not vise.native.available() or type(amount) ~= "number" or amount < 1 then
+        return false, -1
+    end
+    local ok, taken = pcall(vise.native.call, "VISE::_BANK_DEBIT", "i64->i64", math.floor(amount))
+    if not ok or type(taken) ~= "number" or taken < 0 then
+        return false, -1
+    end
+    return true, taken
+end
+
 -- ============================================================================
 -- Binary-Verified GTA VI 1.0.2.1 Weather, Clock & Ocean/Water Helpers
 -- ============================================================================

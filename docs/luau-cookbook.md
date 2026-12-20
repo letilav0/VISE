@@ -1734,6 +1734,29 @@ script state when available. The read returns `-1` when the inventory cannot
 be read. `VISE::_LX_BANK` accepts the same signature and remains available to
 existing Leonida Exchange scripts.
 
+### BuckMe through the game's own transactions
+
+`_ADD_CASH` writes BuckMe's stack directly. While that number differs from
+the game's own books, the game refuses BuckMe transactions (ATMs, purchases
+charged to BuckMe) until the next load. These go through the game's own
+transaction instead, so the books always agree:
+
+```luau
+local room = vise.native.call("VISE::_BANK_ROOM", "->i64")          -- what still fits
+local took = vise.native.call("VISE::_BANK_CREDIT", "i64->i64", 500) -- pays in
+local paid = vise.native.call("VISE::_BANK_DEBIT", "i64->i64", 200)  -- takes out
+```
+
+- `_BANK_CREDIT` books what fits under the cap and returns it (0 when full).
+- `_BANK_DEBIT` is all or nothing: it returns the amount, or 0 when BuckMe
+  holds less and nothing is taken. It only touches BuckMe, never the wallet
+  or family savings.
+- All three return -1 when they cannot run, such as while the inventory
+  loads; registered only on `1.0.2.1` after their code is checked byte for
+  byte.
+- A balance read straight after a debit or credit in the same call can still
+  show the old figure: the game books the transaction a moment later.
+
 ## Data in the Player's Saves
 
 `vise.storage` keeps one file for every playthrough. Data that belongs to one playthrough, such as a career's totals, goes into the player's story saves instead: `vise.gameui.save_get` and `save_set` keep up to 4096 bytes under a name of your own in every story save the player makes, and give them back when that save loads.

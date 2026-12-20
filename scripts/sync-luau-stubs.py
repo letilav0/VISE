@@ -84,6 +84,7 @@ VISE_BUILTIN_NATIVE_NAMES: frozenset[str] = frozenset(
         "VISE::_LX_BANK",
         "VISE::_BANK_CREDIT",
         "VISE::_BANK_ROOM",
+        "VISE::_BANK_DEBIT",
         "VISE::_FLOW_RUN",
         "VISE::_IS_MISSION_ACTIVE",
         "VISE::_FLOW_STATUS",

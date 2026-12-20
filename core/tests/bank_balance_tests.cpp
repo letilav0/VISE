@@ -323,5 +323,110 @@ int main()
     credit_ctx = {};
     credit_ctx.push_i64(500);
     CHECK(bank_credit_native(&unresolved, credit_ctx) == VISE_ERR_UNAVAILABLE);
+
+    // -----------------------------------------------------------------------
+    // VISE::_BANK_DEBIT (BuckMe withdrawal through the game's remove pipeline)
+    // -----------------------------------------------------------------------
+    struct FakeDebit {
+        int64_t stacks[2]{30000, 5000}; // what BuckMe's two stacks hold
+        int removals = 0;
+        int64_t removed = 0;
+        int commits = 0;
+        bool commit_ok = true;
+        const void* def_seen = nullptr;
+        bool removal_bad = false;
+    };
+    static FakeDebit fd{};
+    tx_native.bank_tx_faulted.store(false);
+    tx_native.game.bank_find_held = [](uint64_t query, uint32_t item, int64_t amount,
+                                       BankSlotList* out, const void* def, void*) -> uint8_t {
+        fd.def_seen = def;
+        if (query != 0x300000u || item != 0x7C407083u || !out)
+            return 0u;
+        out->count = 2u;
+        int64_t left = amount;
+        for (uint32_t k = 0u; k < 2u; ++k) {
+            uint8_t* entry = out->own + k * bank_slot_entry_size;
+            const int64_t part = left < fd.stacks[k] ? left : fd.stacks[k];
+            left -= part;
+            const uint64_t id = 0xA0u + k;
+            std::memcpy(entry + 0x10u, &id, sizeof(id));
+            std::memcpy(entry + 0x20u, &part, sizeof(part));
+        }
+        return 1u;
+    };
+    tx_native.game.bank_add_removal = [](uint64_t, BankRemoval* removal, uint8_t) {
+        ++fd.removals;
+        uint64_t id = 0u;
+        std::memcpy(&id, removal->instance, sizeof(id));
+        if (removal->item != 0x7C407083u || removal->reason != 0x3B8F078Au ||
+            (id != 0xA0u && id != 0xA1u)) {
+            fd.removal_bad = true;
+            return;
+        }
+        fd.stacks[id - 0xA0u] -= removal->amount;
+        fd.removed += removal->amount;
+    };
+    tx_native.game.bank_new_transaction = [](uint64_t query, uint32_t reason, uint8_t,
+                                             uint32_t) -> uint64_t {
+        if (query != 0x300000u || reason != 0x3B8F078Au)
+            return 0u;
+        ++bt.new_tx_calls;
+        return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(bt.tx_bytes));
+    };
+    tx_native.game.bank_commit = [](uint64_t, uint32_t* tx_id, uint64_t*) {
+        ++fd.commits;
+        if (fd.commit_ok)
+            *tx_id = 77u;
+    };
+    CHECK(tx_native.game.has_bank_debit());
+    CHECK(registry.register_native(bank_debit_native_hash, &bank_debit_native, &tx_native,
+                                   bank_debit_native_name) == VISE_OK);
+    CHECK(registry.find_hash_by_name(bank_debit_native_name) == bank_debit_native_hash);
+
+    NativeCallContext bad_debit{};
+    CHECK(registry.invoke(bank_debit_native_hash, bad_debit) == VISE_ERR_INVALID_ARG);
+
+    // Taken from BuckMe's stacks only (its definition given to the search), across both.
+    NativeCallContext debit_ctx{};
+    debit_ctx.push_i64(32000);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK);
+    CHECK(debit_ctx.return_i64() == 32000);
+    CHECK(fd.def_seen == &bt.def_sentinel);
+    CHECK(fd.removals == 2 && fd.removed == 32000 && fd.commits == 1 && !fd.removal_bad);
+    CHECK(fd.stacks[0] == 0 && fd.stacks[1] == 3000);
+
+    // Not enough: nothing taken, no transaction.
+    const int tx_before = bt.new_tx_calls;
+    debit_ctx = {};
+    debit_ctx.push_i64(3001);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 0);
+    CHECK(fd.removals == 2 && fd.commits == 1 && bt.new_tx_calls == tx_before);
+
+    // A commit the game refuses: -1.
+    fd.commit_ok = false;
+    debit_ctx = {};
+    debit_ctx.push_i64(1000);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    fd.commit_ok = true;
+
+    // Invalid amounts, not ready, the fault latch.
+    for (const int64_t amount : {int64_t{0}, int64_t{-5}, cash_max_balance + 1}) {
+        debit_ctx = {};
+        debit_ctx.push_i64(amount);
+        CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    }
+    bt.inv_ready = false;
+    debit_ctx = {};
+    debit_ctx.push_i64(100);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    bt.inv_ready = true;
+    tx_native.bank_tx_faulted.store(true);
+    debit_ctx = {};
+    debit_ctx.push_i64(100);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    debit_ctx = {};
+    debit_ctx.push_i64(100);
+    CHECK(bank_debit_native(&unresolved, debit_ctx) == VISE_ERR_UNAVAILABLE);
     return 0;
 }

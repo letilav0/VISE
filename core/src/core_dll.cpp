@@ -8353,6 +8353,11 @@ private:
                                                             &bank_room_native, &cash_state,
                                                             bank_room_native_name) == VISE_OK)
                             log(VISE_LOG_INFO, std::string(bank_room_native_name) + " ready");
+                        if (cash_state.game.has_bank_debit() &&
+                            native_registry.register_native(bank_debit_native_hash,
+                                                            &bank_debit_native, &cash_state,
+                                                            bank_debit_native_name) == VISE_OK)
+                            log(VISE_LOG_INFO, std::string(bank_debit_native_name) + " ready");
                     } else {
                         log(VISE_LOG_WARN, "VISE::_BANK_CREDIT and VISE::_BANK_ROOM unavailable: bank transaction prologues differ from 1.0.2.1");
                     }

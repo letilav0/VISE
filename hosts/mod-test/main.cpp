@@ -465,6 +465,7 @@ constexpr std::pair<uint64_t, const char*> vise_builtin_natives[] = {
     {vise::core::lx_bank_native_hash, vise::core::lx_bank_native_name},
     {vise::core::bank_credit_native_hash, vise::core::bank_credit_native_name},
     {vise::core::bank_room_native_hash, vise::core::bank_room_native_name},
+    {vise::core::bank_debit_native_hash, vise::core::bank_debit_native_name},
     {vise::core::gps_route_native_hash, vise::core::gps_route_native_name},
     {vise::core::hud_hint_native_hash, vise::core::hud_hint_native_name},
     {vise::core::interaction_text_native_hash, vise::core::interaction_text_native_name},
