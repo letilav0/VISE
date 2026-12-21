@@ -340,6 +340,8 @@ int main()
         int commits = 0;
         bool commit_ok = true;
         bool add_ok = true;              // false: the game's add takes nothing
+        bool book_later = false;         // true: a commit only queues, book() books it
+        int64_t queued[2]{};
         const void* def_seen = nullptr;
         bool removal_bad = false;
     };
@@ -388,13 +390,20 @@ int main()
         ++fd.commits;
         if (fd.commit_ok) {
             for (int k = 0; k < 2; ++k) {
-                fd.stacks[k] -= fd.pending[k];
+                if (fd.book_later)
+                    fd.queued[k] += fd.pending[k];
+                else
+                    fd.stacks[k] -= fd.pending[k];
                 fd.removed += fd.pending[k];
             }
             *tx_id = 77u;
         }
         fd.pending[0] = fd.pending[1] = 0; // a refused commit takes nothing
     };
+    static int64_t fake_ms = 1000;
+    tx_native.clock_ms = [] { return fake_ms; };
+    // What BuckMe shows: only what is booked (the lookup does not see queued debits either).
+    tx_native.game.get_bank_total = [] { return fd.stacks[0] + fd.stacks[1]; };
     CHECK(tx_native.game.has_bank_debit());
     CHECK(registry.register_native(bank_debit_native_hash, &bank_debit_native, &tx_native,
                                    bank_debit_native_name) == VISE_OK);
@@ -437,6 +446,7 @@ int main()
 
     // An add the game refuses: no commit, the transaction aborted and deleted, -1, nothing taken.
     fd.stacks[0] = 500;
+    tx_native.debit_pending = false; // the 500 put in by hand would read as the last debit not booked
     fd.add_ok = false;
     const int aborts_before = bt.abort_tx_calls, deletes_before = bt.delete_tx_calls;
     debit_ctx = {};
@@ -447,6 +457,49 @@ int main()
     fd.pending[0] = fd.pending[1] = 0; // what the aborted transaction held
     CHECK(fd.stacks[0] == 500 && fd.stacks[1] == 2000);
     fd.add_ok = true;
+
+    // Back to back, booked a moment later: the second debit must not pick the same money.
+    auto book = [] {
+        for (int k = 0; k < 2; ++k) {
+            fd.stacks[k] -= fd.queued[k];
+            fd.queued[k] = 0;
+        }
+    };
+    fd.stacks[0] = 0;
+    fd.stacks[1] = 3000;
+    fd.book_later = true;
+    debit_ctx = {};
+    debit_ctx.push_i64(2000);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 2000);
+    const int commits_b2b = fd.commits;
+    debit_ctx = {};
+    debit_ctx.push_i64(2000);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    CHECK(fd.commits == commits_b2b); // refused before any transaction
+    // Held until BuckMe's total is down to 3000 - 2000.
+    CHECK(tx_native.debit_pending && tx_native.debit_booked_at == 1000);
+    book();
+    CHECK(fd.stacks[1] == 1000);
+    debit_ctx = {};
+    debit_ctx.push_i64(2000);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 0);
+    CHECK(!tx_native.debit_pending);
+
+    // Never seen booked: the hold runs out and debits are taken again.
+    debit_ctx = {};
+    debit_ctx.push_i64(400);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 400);
+    debit_ctx = {};
+    debit_ctx.push_i64(100);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    fake_ms += tx_native.debit_hold_ms;
+    debit_ctx = {};
+    debit_ctx.push_i64(100);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 100);
+    book();
+    CHECK(fd.stacks[1] == 500);
+    fd.book_later = false;
+    tx_native.debit_pending = false;
 
     // Invalid amounts, not ready, the fault latch.
     for (const int64_t amount : {int64_t{0}, int64_t{-5}, cash_max_balance + 1}) {

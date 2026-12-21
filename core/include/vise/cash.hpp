@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 
 namespace vise::core {
 
@@ -165,6 +166,16 @@ struct CashNative {
     CashLog log = nullptr;
     std::atomic<uint64_t> money_field{0u}; // the display's bank field, once found
     std::atomic<bool> bank_tx_faulted{false};
+
+    // The game books a committed debit a moment later. Until BuckMe's total shows it booked
+    // (at or below debit_booked_at) or debit_hold_ms have passed, a second debit could pick
+    // the same money, so it is refused (-1, try again).
+    std::mutex debit_mx;
+    bool debit_pending = false;
+    int64_t debit_booked_at = 0;
+    int64_t debit_until_ms = 0;
+    int64_t debit_hold_ms = 2000;
+    int64_t (*clock_ms)() = nullptr; // tests set it; else the steady clock
 };
 
 vise_status_t cash_native(void* user, NativeCallContext& ctx) noexcept;
@@ -175,7 +186,7 @@ vise_status_t bank_credit_native(void* user, NativeCallContext& ctx) noexcept;
 // () -> i64 remaining BuckMe room (0 when full, -1 when unavailable/not ready/faulted).
 vise_status_t bank_room_native(void* user, NativeCallContext& ctx) noexcept;
 // i64 amount -> i64 taken: all of it, 0 when BuckMe holds less (nothing taken), -1 when
-// unavailable/not ready/invalid/faulted.
+// unavailable/not ready/invalid/faulted, or while the previous debit is not booked yet.
 vise_status_t bank_debit_native(void* user, NativeCallContext& ctx) noexcept;
 
 } // namespace vise::core

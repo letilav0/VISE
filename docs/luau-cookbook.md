@@ -1756,6 +1756,9 @@ local paid = vise.native.call("VISE::_BANK_DEBIT", "i64->i64", 200)  -- takes ou
   byte.
 - A balance read straight after a debit or credit in the same call can still
   show the old figure: the game books the transaction a moment later.
+- So a second `_BANK_DEBIT` returns -1 until the first one is booked (or two
+  seconds have passed), rather than spend the same money twice. Try it again
+  on a later frame.
 
 ## Data in the Player's Saves
 

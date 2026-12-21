@@ -3,6 +3,7 @@
 #include <vise/fault_guard.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -1023,7 +1024,21 @@ struct BankDebitCall {
     const CashGame* game = nullptr;
     int64_t amount = 0;
     int64_t result = -1;
+    bool pending = false;       // a debit before this one may not be booked yet
+    int64_t booked_at = 0;      // BuckMe's total once it is
+    bool busy = false;          // it is not: this one was refused
+    bool have_total = false;
+    int64_t total_before = 0;   // BuckMe's total before this debit
 };
+
+int64_t now_ms(const CashNative& native)
+{
+    if (native.clock_ms)
+        return native.clock_ms();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // Drops a transaction that is not going to be committed, the way the game drops one whose
 // commit it refused: its abort (vtable slot 9), then its deleting destructor (slot 3).
@@ -1047,6 +1062,16 @@ void bank_debit_thunk(void* user)
 {
     auto& call = *static_cast<BankDebitCall*>(user);
     const auto& game = *call.game;
+
+    if (game.get_bank_total) {
+        call.total_before = game.get_bank_total();
+        call.have_total = true;
+    }
+    // Without the total, a pending debit holds until its time runs out.
+    if (call.pending && (!call.have_total || call.total_before > call.booked_at)) {
+        call.busy = true;
+        return;
+    }
 
     void* const inv = game.local_inventory();
     if (!inv)
@@ -1140,6 +1165,12 @@ vise_status_t bank_credit_native(void* user, NativeCallContext& ctx) noexcept
         ctx.set_return_i64(-1);
         return VISE_OK;
     }
+    if (call.result > 0) {
+        // Paid in while a debit waits to be booked: the total it is booked at is that much higher.
+        std::lock_guard<std::mutex> lock(native->debit_mx);
+        if (native->debit_pending)
+            native->debit_booked_at += call.result;
+    }
     ctx.set_return_i64(call.result);
     return VISE_OK;
 }
@@ -1180,13 +1211,26 @@ vise_status_t bank_debit_native(void* user, NativeCallContext& ctx) noexcept
         ctx.set_return_i64(-1);
         return VISE_OK;
     }
+    std::lock_guard<std::mutex> lock(native->debit_mx);
+    const int64_t now = now_ms(*native);
+    if (native->debit_pending && now >= native->debit_until_ms)
+        native->debit_pending = false;
     BankDebitCall call{&native->game, amount, -1};
+    call.pending = native->debit_pending;
+    call.booked_at = native->debit_booked_at;
     if (invoke_guarded(bank_debit_thunk, &call).faulted) {
         native->bank_tx_faulted.store(true, std::memory_order_release);
         if (native->log)
             native->log(true, "VISE::_BANK_DEBIT: transaction faulted; bank natives disabled for session");
         ctx.set_return_i64(-1);
         return VISE_OK;
+    }
+    if (!call.busy)
+        native->debit_pending = false; // the one before is booked (or there was none)
+    if (call.result == amount) {
+        native->debit_pending = true;
+        native->debit_booked_at = call.have_total ? call.total_before - amount : 0;
+        native->debit_until_ms = now + native->debit_hold_ms;
     }
     ctx.set_return_i64(call.result);
     return VISE_OK;
