@@ -132,6 +132,8 @@ private:
     std::size_t used_ = 0u;
 };
 
+using TextLabelsLog = void (*)(bool warn, const char* line);
+
 // What the natives need at run time; `user` of both natives.
 struct TextLabelsNative {
     explicit TextLabelsNative(uint32_t max_overrides = text_label_default_overrides,
@@ -145,6 +147,8 @@ struct TextLabelsNative {
     // Optional.
     void (*on_fault)(const char* step, const void* target, const FaultReport& report) noexcept =
         nullptr;
+    // Told once per run when the override pool or word store stays full. Optional.
+    TextLabelsLog log = nullptr;
     // Set after any fault: the natives then refuse every call.
     std::atomic<bool> disabled{false};
 
@@ -158,6 +162,8 @@ struct TextLabelsNative {
     TextLabelWords words;
     std::chrono::steady_clock::time_point last_keep{};
     bool kept_once = false;
+    bool logged_overrides_full = false;
+    bool logged_store_full = false;
 
     std::span<Override> overrides() noexcept { return {slots_.data(), max_overrides_}; }
 

@@ -380,7 +380,7 @@ class ViseManageTests(unittest.TestCase):
         spec.loader.exec_module(mod)
 
         default = mod.parse_vise_ini_text("[vise]\n")
-        self.assertEqual(default.config["text_label_max_overrides"], 256)
+        self.assertEqual(default.config["text_label_max_overrides"], 1024)
         self.assertEqual(default.config["text_label_store_kib"], 256)
         custom = mod.parse_vise_ini_text(
             "[vise]\ntext_label_max_overrides = 512\ntext_label_store_kib = 128\n"

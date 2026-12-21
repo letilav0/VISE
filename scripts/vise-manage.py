@@ -70,7 +70,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "stop_game_watchdog": False,
     "hide_cursor": False,
     "auto_skip_intro": False,
-    "text_label_max_overrides": 256,
+    "text_label_max_overrides": 1024,
     "text_label_store_kib": 256,
     "profiles_dir": "profiles",
     "plugins_dir": "plugins",

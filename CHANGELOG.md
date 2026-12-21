@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Menu profile keeps Criminal Profile Lock across a restart:** the lock, key, value, condition, and character are stored in `vise-menu-settings.json`. Settings next to a symlink install directory save, a cut-off file keeps the last complete section, and a case-different filename is picked up on load.
 
 - **Script watch: settled `require()` modules no longer resolved on every 250 ms poll (`plugins/luau/src/plugin.cpp`):** the module fingerprint cache keeps each module's resolved path and the size and write time one `GetFileAttributesExW` (`lstat` elsewhere) returns; a settled module whose attributes still match reuses its version, and a link, reparse point, missing file or any change takes the full resolve and read as before. A script with 64 modules spent 19-24 ms of the game thread on each poll (about 0.3 ms a module for the per-folder link checks on Windows), four times a second; measured 24.3 ms to 1.8 ms a poll in the offline host.
+- **Text label limits and exhaustion logging (#412):** raises the default `text_label_max_overrides` from `256` to `1024` (upper limit `1024`, `text_label_store_kib` stays `256`), and `VISE::_SET_TEXT_LABEL` logs one line per run when the override pool or word store is full, naming the `vise.ini` key to raise so exhaustion is distinguishable from a missing label.
 
 ## [0.9.5] - 2026-12-21
 

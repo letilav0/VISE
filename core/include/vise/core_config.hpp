@@ -23,7 +23,7 @@ enum class GameTick : uint8_t {
     fixed,
 };
 
-inline constexpr uint32_t text_label_default_overrides = 256u;
+inline constexpr uint32_t text_label_default_overrides = 1024u;
 inline constexpr uint32_t text_label_min_overrides = 1u;
 inline constexpr uint32_t text_label_max_overrides_upper = 1024u;
 inline constexpr uint32_t text_label_default_store_kib = 256u;

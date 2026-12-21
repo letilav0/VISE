@@ -1663,6 +1663,9 @@ std::string offer_text_labels(const vise::core::TextLabelsHook& hook,
     }
     state.thread_ready = &has_valid_title_thread_tls;
     state.on_fault = &log_text_labels_fault;
+    state.log = [](bool warn, const char* line) {
+        log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
+    };
     if (registry.contains(vise::core::text_label_set_native_hash) ||
         registry.contains(vise::core::text_label_clear_native_hash) ||
         registry.register_native(vise::core::text_label_set_native_hash,

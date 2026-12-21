@@ -383,26 +383,42 @@ vise_status_t text_label_set_native(void* user, NativeCallContext& ctx) noexcept
     if (!native->thread_ready())
         return VISE_ERR_UNAVAILABLE;
 
-    std::lock_guard<std::mutex> guard(native->mutex);
-    if (native->disabled.load(std::memory_order_acquire))
-        return VISE_ERR_UNAVAILABLE;
-    if (!slot_of(*native, label) && !free_slot(*native)) {
-        ctx.set_return_u64(0u); // no free override slot
-        return VISE_OK;
+    const char* notice = nullptr;
+    vise_status_t status = VISE_OK;
+    {
+        std::lock_guard<std::mutex> guard(native->mutex);
+        if (native->disabled.load(std::memory_order_acquire))
+            return VISE_ERR_UNAVAILABLE;
+        if (!slot_of(*native, label) && !free_slot(*native)) {
+            if (native->log && !native->logged_overrides_full) {
+                native->logged_overrides_full = true;
+                notice = "VISE::_SET_TEXT_LABEL: override slots are full; "
+                         "raise text_label_max_overrides in vise.ini";
+            }
+            ctx.set_return_u64(0u); // no free override slot
+        } else {
+            const std::size_t used_before = native->words.used();
+            Work work{native, Op::set, label, nullptr, false};
+            work.ours = native->words.keep(std::string_view(text.bytes.data(), text.length));
+            if (!work.ours) {
+                if (native->log && !native->logged_store_full) {
+                    native->logged_store_full = true;
+                    notice = "VISE::_SET_TEXT_LABEL: word store is full; "
+                             "raise text_label_store_kib in vise.ini";
+                }
+                ctx.set_return_u64(0u); // no room for more words
+            } else {
+                status = run_locked(*native, work);
+                if (status == VISE_OK) {
+                    if (!work.result)
+                        native->words.rewind(used_before);
+                    ctx.set_return_u64(work.result ? 1u : 0u);
+                }
+            }
+        }
     }
-    const std::size_t used_before = native->words.used();
-    Work work{native, Op::set, label, nullptr, false};
-    work.ours = native->words.keep(std::string_view(text.bytes.data(), text.length));
-    if (!work.ours) {
-        ctx.set_return_u64(0u); // no room for more words
-        return VISE_OK;
-    }
-    const vise_status_t status = run_locked(*native, work);
-    if (status == VISE_OK) {
-        if (!work.result)
-            native->words.rewind(used_before);
-        ctx.set_return_u64(work.result ? 1u : 0u);
-    }
+    if (notice)
+        native->log(true, notice);
     return status;
 }
 
