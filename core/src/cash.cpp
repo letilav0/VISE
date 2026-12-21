@@ -795,7 +795,7 @@ const char* resolve_cash(uintptr_t image_base, CashGame& out) noexcept
         out.bank_find_held =
             reinterpret_cast<uint8_t (*)(uint64_t, uint32_t, int64_t, BankSlotList*, const void*,
                                          void*)>(image_base + bank_find_held_rva);
-        out.bank_add_removal = reinterpret_cast<void (*)(uint64_t, BankRemoval*, uint8_t)>(
+        out.bank_add_removal = reinterpret_cast<uint8_t (*)(uint64_t, BankRemoval*, uint8_t)>(
             image_base + bank_add_removal_rva);
     }
     return nullptr;
@@ -1025,18 +1025,24 @@ struct BankDebitCall {
     int64_t result = -1;
 };
 
-// The transaction's own destructor (vtable slot 3), for one that was never committed.
-void delete_transaction(uint64_t tx)
+// Drops a transaction that is not going to be committed, the way the game drops one whose
+// commit it refused: its abort (vtable slot 9), then its deleting destructor (slot 3).
+void discard_transaction(uint64_t tx)
 {
+    using AbortTxFn = void (*)(uint64_t);
     using DeleteTxFn = void (*)(uint64_t, uint32_t);
-    const DeleteTxFn* vtable = nullptr;
+    const void* const* vtable = nullptr;
     std::memcpy(&vtable, reinterpret_cast<const void*>(static_cast<uintptr_t>(tx)), sizeof(vtable));
-    if (vtable && vtable[3])
-        vtable[3](tx, 1u);
+    if (!vtable)
+        return;
+    if (vtable[9])
+        reinterpret_cast<AbortTxFn>(const_cast<void*>(vtable[9]))(tx);
+    if (vtable[3])
+        reinterpret_cast<DeleteTxFn>(const_cast<void*>(vtable[3]))(tx, 1u);
 }
 
 // All or nothing: the stacks are asked for the whole amount first, and nothing is booked
-// unless together they give all of it.
+// unless together they give all of it, and every removal was taken.
 void bank_debit_thunk(void* user)
 {
     auto& call = *static_cast<BankDebitCall*>(user);
@@ -1080,7 +1086,8 @@ void bank_debit_thunk(void* user)
         uint64_t tx = game.bank_new_transaction(query, remove_reason, 0u, 0u);
         if (tx >= 0x10000u) {
             uint32_t added = 0u;
-            for (uint32_t k = 0u; k < slots.count && k < 64u; ++k) {
+            bool refused = false;
+            for (uint32_t k = 0u; !refused && k < slots.count && k < 64u; ++k) {
                 const uint8_t* const slot =
                     slots.data + static_cast<std::size_t>(k) * bank_slot_entry_size;
                 BankRemoval removal{};
@@ -1090,13 +1097,15 @@ void bank_debit_thunk(void* user)
                 std::memcpy(&removal.amount, slot + 0x20u, sizeof(removal.amount));
                 if (removal.amount <= 0)
                     continue;
-                game.bank_add_removal(tx, &removal, 0u);
-                ++added;
+                if (game.bank_add_removal(tx, &removal, 0u) == 0u)
+                    refused = true;
+                else
+                    ++added;
             }
-            if (added != 0u)
+            if (!refused && added != 0u)
                 game.bank_commit(query, &tx_id, &tx);
             else
-                delete_transaction(tx);
+                discard_transaction(tx);
         }
         if (tx_id != none_tx)
             call.result = call.amount;

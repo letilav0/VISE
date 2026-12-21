@@ -126,10 +126,11 @@ struct CashGame {
     void (*bank_free)(void* ptr) = nullptr;
     const uint8_t* bank_no_item_id = nullptr;
     // The stacks holding an item, and how much of `amount` each one gives (slot list as
-    // bank_find_slots), and the add for one removal (BankRemoval).
+    // bank_find_slots), and the add for one removal (BankRemoval). The add answers 0 when it
+    // took nothing (its record pool was full or the transaction refused it).
     uint8_t (*bank_find_held)(uint64_t query, uint32_t item, int64_t amount, BankSlotList* out,
                               const void* def, void* snapshot) = nullptr;
-    void (*bank_add_removal)(uint64_t tx, BankRemoval* removal, uint8_t flags) = nullptr;
+    uint8_t (*bank_add_removal)(uint64_t tx, BankRemoval* removal, uint8_t flags) = nullptr;
 
     [[nodiscard]] bool has_bank_room() const noexcept
     {

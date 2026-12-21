@@ -129,7 +129,9 @@ int main()
         alignas(16) uint8_t inv_bytes[0x200]{};
         alignas(16) uint8_t tx_bytes[0x200]{};
         using DeleteFn = void (*)(uint64_t, uint32_t);
-        DeleteFn vtable[4]{};
+        using AbortFn = void (*)(uint64_t);
+        void* vtable[10]{}; // slot 3 deletes, slot 9 aborts (the game's transaction vtable)
+        int abort_tx_calls = 0;
         uint32_t no_tx = 0xFFFFFFFFu;
         uint8_t no_item_id[16]{};
         int def_sentinel = 1;
@@ -153,8 +155,11 @@ int main()
     std::memcpy(bt.inv_bytes + 0x0Cu, &fake_inv_id, sizeof(fake_inv_id));
     std::memcpy(bt.inv_bytes + 0x10u, &fake_storage, sizeof(fake_storage));
     std::memcpy(bt.inv_bytes + 0x198u, &fake_query, sizeof(fake_query));
-    bt.vtable[3] = [](uint64_t, uint32_t) { ++bt.delete_tx_calls; };
-    const FakeBankTx::DeleteFn* vt_ptr = bt.vtable;
+    bt.vtable[3] = reinterpret_cast<void*>(
+        static_cast<FakeBankTx::DeleteFn>([](uint64_t, uint32_t) { ++bt.delete_tx_calls; }));
+    bt.vtable[9] = reinterpret_cast<void*>(
+        static_cast<FakeBankTx::AbortFn>([](uint64_t) { ++bt.abort_tx_calls; }));
+    void* const* vt_ptr = bt.vtable;
     std::memcpy(bt.tx_bytes, &vt_ptr, sizeof(vt_ptr));
 
     CashNative tx_native;
@@ -329,10 +334,12 @@ int main()
     // -----------------------------------------------------------------------
     struct FakeDebit {
         int64_t stacks[2]{30000, 5000}; // what BuckMe's two stacks hold
+        int64_t pending[2]{};            // staged by add_removal, applied only by a commit
         int removals = 0;
         int64_t removed = 0;
         int commits = 0;
         bool commit_ok = true;
+        bool add_ok = true;              // false: the game's add takes nothing
         const void* def_seen = nullptr;
         bool removal_bad = false;
     };
@@ -355,17 +362,20 @@ int main()
         }
         return 1u;
     };
-    tx_native.game.bank_add_removal = [](uint64_t, BankRemoval* removal, uint8_t) {
+    tx_native.game.bank_add_removal = [](uint64_t, BankRemoval* removal, uint8_t) -> uint8_t {
         ++fd.removals;
         uint64_t id = 0u;
         std::memcpy(&id, removal->instance, sizeof(id));
         if (removal->item != 0x7C407083u || removal->reason != 0x3B8F078Au ||
             (id != 0xA0u && id != 0xA1u)) {
             fd.removal_bad = true;
-            return;
+            return 0u;
         }
-        fd.stacks[id - 0xA0u] -= removal->amount;
-        fd.removed += removal->amount;
+        // The second add fails when add_ok is off, so a debit over both stacks is half added.
+        if (!fd.add_ok && id == 0xA1u)
+            return 0u;
+        fd.pending[id - 0xA0u] += removal->amount;
+        return 1u;
     };
     tx_native.game.bank_new_transaction = [](uint64_t query, uint32_t reason, uint8_t,
                                              uint32_t) -> uint64_t {
@@ -376,8 +386,14 @@ int main()
     };
     tx_native.game.bank_commit = [](uint64_t, uint32_t* tx_id, uint64_t*) {
         ++fd.commits;
-        if (fd.commit_ok)
+        if (fd.commit_ok) {
+            for (int k = 0; k < 2; ++k) {
+                fd.stacks[k] -= fd.pending[k];
+                fd.removed += fd.pending[k];
+            }
             *tx_id = 77u;
+        }
+        fd.pending[0] = fd.pending[1] = 0; // a refused commit takes nothing
     };
     CHECK(tx_native.game.has_bank_debit());
     CHECK(registry.register_native(bank_debit_native_hash, &bank_debit_native, &tx_native,
@@ -403,12 +419,34 @@ int main()
     CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 0);
     CHECK(fd.removals == 2 && fd.commits == 1 && bt.new_tx_calls == tx_before);
 
-    // A commit the game refuses: -1.
+    // A commit the game refuses: -1, and nothing is taken.
     fd.commit_ok = false;
     debit_ctx = {};
     debit_ctx.push_i64(1000);
     CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    CHECK(fd.commits == 2 && fd.removed == 32000);
+    CHECK(fd.stacks[0] == 0 && fd.stacks[1] == 3000);
     fd.commit_ok = true;
+
+    // The same debit again once the game accepts it.
+    debit_ctx = {};
+    debit_ctx.push_i64(1000);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == 1000);
+    CHECK(fd.commits == 3 && fd.removed == 33000 && !fd.removal_bad);
+    CHECK(fd.stacks[0] == 0 && fd.stacks[1] == 2000);
+
+    // An add the game refuses: no commit, the transaction aborted and deleted, -1, nothing taken.
+    fd.stacks[0] = 500;
+    fd.add_ok = false;
+    const int aborts_before = bt.abort_tx_calls, deletes_before = bt.delete_tx_calls;
+    debit_ctx = {};
+    debit_ctx.push_i64(1500);
+    CHECK(registry.invoke(bank_debit_native_hash, debit_ctx) == VISE_OK && debit_ctx.return_i64() == -1);
+    CHECK(fd.commits == 3 && fd.removed == 33000);
+    CHECK(bt.abort_tx_calls == aborts_before + 1 && bt.delete_tx_calls == deletes_before + 1);
+    fd.pending[0] = fd.pending[1] = 0; // what the aborted transaction held
+    CHECK(fd.stacks[0] == 500 && fd.stacks[1] == 2000);
+    fd.add_ok = true;
 
     // Invalid amounts, not ready, the fault latch.
     for (const int64_t amount : {int64_t{0}, int64_t{-5}, cash_max_balance + 1}) {
