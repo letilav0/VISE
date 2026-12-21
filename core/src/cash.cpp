@@ -1157,6 +1157,9 @@ vise_status_t bank_credit_native(void* user, NativeCallContext& ctx) noexcept
         ctx.set_return_i64(-1);
         return VISE_OK;
     }
+    // Reason: held across the credit too, so a debit never reads a total that already has this
+    // credit in it before the pending debit's mark is moved up for it.
+    std::lock_guard<std::mutex> lock(native->debit_mx);
     BankTxCall call{&native->game, amount, true, -1};
     if (invoke_guarded(bank_tx_thunk, &call).faulted) {
         native->bank_tx_faulted.store(true, std::memory_order_release);
@@ -1165,12 +1168,9 @@ vise_status_t bank_credit_native(void* user, NativeCallContext& ctx) noexcept
         ctx.set_return_i64(-1);
         return VISE_OK;
     }
-    if (call.result > 0) {
-        // Paid in while a debit waits to be booked: the total it is booked at is that much higher.
-        std::lock_guard<std::mutex> lock(native->debit_mx);
-        if (native->debit_pending)
-            native->debit_booked_at += call.result;
-    }
+    // Paid in while a debit waits to be booked: the total it is booked at is that much higher.
+    if (call.result > 0 && native->debit_pending)
+        native->debit_booked_at += call.result;
     ctx.set_return_i64(call.result);
     return VISE_OK;
 }
