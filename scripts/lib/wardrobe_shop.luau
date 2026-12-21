@@ -1141,8 +1141,19 @@ local function read_balance(pathset: number): number?
     return balance
 end
 
+-- BuckMe goes through the game's own transactions when VISE offers them:
+-- after _ADD_CASH writes BuckMe's stack, the game refuses BuckMe transactions
+-- (ATMs, purchases) until the next load.
+local function bank_tx(): boolean
+    return native_present("VISE::_BANK_DEBIT") and native_present("VISE::_BANK_CREDIT")
+end
+
 local function credit(pathset: number, amount: number)
     if amount <= 0 then
+        return
+    end
+    if pathset == BANK and bank_tx() then
+        call_native("VISE::_BANK_CREDIT", "i64->i64", amount)
         return
     end
     call_native("VISE::_ADD_CASH", "u32,i64->i64", pathset, amount)
@@ -1189,6 +1200,17 @@ local function debit(mode: string, price: number): (boolean, number?, number?, s
         elseif mode == "wallet" then
             return false, nil, nil, "not enough cash"
         end
+    end
+    if (mode == "bank" or mode == "auto") and bank_tx() then
+        -- All or nothing: the price, or 0 when BuckMe holds less.
+        local ok, took = call_native("VISE::_BANK_DEBIT", "i64->i64", price)
+        if not ok or type(took) ~= "number" or took < 0 then
+            return false, nil, nil, "bank unavailable"
+        end
+        if took < price then
+            return false, nil, nil, "not enough cash"
+        end
+        return true, BANK, took, nil
     end
     if mode == "bank" or mode == "auto" then
         local before = read_balance(BANK)
