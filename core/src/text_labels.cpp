@@ -129,7 +129,7 @@ void lock_thunk(void* user)
     call.fn(call.lock);
 }
 
-enum class Op { set, clear, keep, get };
+enum class Op { set, clear, keep, get, exists };
 
 struct Work {
     TextLabelsNative* native = nullptr;
@@ -244,6 +244,9 @@ void work_thunk(void* user)
                 write_words(entry, slot.ours);
             }
         }
+        return;
+    case Op::exists:
+        work.result = find(game, work.label) != nullptr;
         return;
     }
 }
@@ -389,31 +392,53 @@ vise_status_t text_label_set_native(void* user, NativeCallContext& ctx) noexcept
         std::lock_guard<std::mutex> guard(native->mutex);
         if (native->disabled.load(std::memory_order_acquire))
             return VISE_ERR_UNAVAILABLE;
-        if (!slot_of(*native, label) && !free_slot(*native)) {
-            if (native->log && !native->logged_overrides_full) {
-                native->logged_overrides_full = true;
-                notice = "VISE::_SET_TEXT_LABEL: override slots are full; "
-                         "raise text_label_max_overrides in vise.ini";
-            }
-            ctx.set_return_u64(0u); // no free override slot
-        } else {
-            const std::size_t used_before = native->words.used();
-            Work work{native, Op::set, label, nullptr, false};
+
+        const bool overrides_full = !slot_of(*native, label) && !free_slot(*native);
+        const std::size_t used_before = native->words.used();
+        Work work{native, Op::set, label, nullptr, false};
+        bool store_full = false;
+        if (!overrides_full) {
             work.ours = native->words.keep(std::string_view(text.bytes.data(), text.length));
             if (!work.ours) {
-                if (native->log && !native->logged_store_full) {
-                    native->logged_store_full = true;
-                    notice = "VISE::_SET_TEXT_LABEL: word store is full; "
-                             "raise text_label_store_kib in vise.ini";
+                // Valid words fail keep() either because the store is full or
+                // because its first allocation failed; only the former is full.
+                store_full = text.length + 1u > native->words.capacity() - native->words.used();
+            }
+        }
+        if (overrides_full || store_full) {
+            // Only a label that is really loaded warns, and only once per run.
+            Work lookup{native, Op::exists, label, nullptr, false};
+            status = run_locked(*native, lookup);
+            if (status == VISE_OK) {
+                if (lookup.result) {
+                    if (overrides_full) {
+                        if (native->log && !native->logged_overrides_full) {
+                            native->logged_overrides_full = true;
+                            notice = native->overrides().size() >= text_label_max_overrides_upper
+                                         ? "VISE::_SET_TEXT_LABEL: text_label_max_overrides is at "
+                                           "its maximum; use fewer overrides"
+                                         : "VISE::_SET_TEXT_LABEL: override slots are full; "
+                                           "raise text_label_max_overrides in vise.ini";
+                        }
+                    } else if (native->log && !native->logged_store_full) {
+                        native->logged_store_full = true;
+                        notice = native->words.capacity() / 1024u >= text_label_max_store_kib
+                                     ? "VISE::_SET_TEXT_LABEL: text_label_store_kib is at its "
+                                       "maximum; use fewer words"
+                                     : "VISE::_SET_TEXT_LABEL: word store is full; "
+                                       "raise text_label_store_kib in vise.ini";
+                    }
                 }
-                ctx.set_return_u64(0u); // no room for more words
-            } else {
-                status = run_locked(*native, work);
-                if (status == VISE_OK) {
-                    if (!work.result)
-                        native->words.rewind(used_before);
-                    ctx.set_return_u64(work.result ? 1u : 0u);
-                }
+                ctx.set_return_u64(0u);
+            }
+        } else if (!work.ours) {
+            ctx.set_return_u64(0u); // first allocation failed: not a full store
+        } else {
+            status = run_locked(*native, work);
+            if (status == VISE_OK) {
+                if (!work.result)
+                    native->words.rewind(used_before);
+                ctx.set_return_u64(work.result ? 1u : 0u);
             }
         }
     }
