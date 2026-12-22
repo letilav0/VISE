@@ -1,5 +1,5 @@
-// VISE::_START_GPS_ROUTE against fake PATH natives that read the params the way
-// the game's handlers do: through a reference to a cell holding the struct.
+// VISE::_START_GPS_ROUTE and VISE::_START_GPS_ROUTE_TO_BLIP against fake PATH
+// natives that read the params the way the game's handlers do: through a reference to a cell holding the struct.
 
 #include <vise/gps_route.hpp>
 
@@ -31,6 +31,8 @@ struct Seen {
     bool point_aligned = false;
     float x = 0.0f, y = 0.0f, z = 0.0f;
     uint64_t entity_lo = 0u, entity_hi = 0u;
+    int32_t blip = 0;
+    uint32_t blip_flags = 0u;
 };
 
 Seen g_seen;
@@ -73,6 +75,12 @@ vise_status_t fake_start(void*, NativeCallContext& ctx) noexcept
     const auto* header =
         reinterpret_cast<const unsigned char*>(static_cast<std::uintptr_t>(read_at<uint64_t>(target, 0)));
     g_seen.type_hash = read_at<uint64_t>(header, 0x10);
+    // Each target kind has its own size: only its own fields are read.
+    if (g_seen.type_hash == gps_route_target_blip_type) {
+        g_seen.blip = read_at<int32_t>(target, 0x08);
+        g_seen.blip_flags = read_at<uint32_t>(target, 0x0C);
+        return VISE_OK;
+    }
     g_seen.point_aligned = (reinterpret_cast<std::uintptr_t>(target + 8) % 16u) == 0u;
     g_seen.x = read_at<float>(target, 0x08);
     g_seen.y = read_at<float>(target, 0x0C);
@@ -94,6 +102,16 @@ NativeCallContext route_call(int32_t slot, uint32_t colour, uint32_t flags, floa
     ctx.push_u64(std::bit_cast<uint32_t>(z));
     ctx.push_u64(lo);
     ctx.push_u64(hi);
+    return ctx;
+}
+
+NativeCallContext blip_call(int32_t slot, uint32_t colour, uint32_t flags, int32_t blip)
+{
+    NativeCallContext ctx{};
+    ctx.push_i32(slot);
+    ctx.push_u64(colour);
+    ctx.push_u64(flags);
+    ctx.push_i32(blip);
     return ctx;
 }
 
@@ -183,6 +201,70 @@ bool test_missing_game_natives()
     return true;
 }
 
+bool test_blip_fills_params_and_target()
+{
+    NativeRegistry registry{};
+    GpsRouteNative native{};
+    CHECK(setup(registry, native));
+    NativeCallContext ctx = blip_call(1, 0x0490DEB3u, 9u, 0x00120034);
+    CHECK(gps_route_to_blip_native(&native, ctx) == VISE_OK);
+    CHECK(ctx.return_i32() == 1);
+    CHECK(g_seen.inits == 1 && g_seen.starts == 1);
+    CHECK(g_seen.slot == 1u);
+    CHECK(g_seen.colour == 0x0490DEB3u);
+    CHECK(g_seen.flags == 9u);
+    CHECK(g_seen.settings == 0u);
+    CHECK(g_seen.type_hash == 0x9AC0DF4C4726D556ull);
+    CHECK(g_seen.blip == 0x00120034);
+    CHECK(g_seen.blip_flags == 5u);
+    return true;
+}
+
+bool test_blip_zero_keeps_defaults()
+{
+    NativeRegistry registry{};
+    GpsRouteNative native{};
+    CHECK(setup(registry, native));
+    NativeCallContext ctx = blip_call(1, 0u, 0u, -7);
+    CHECK(gps_route_to_blip_native(&native, ctx) == VISE_OK);
+    CHECK(g_seen.colour == 0x333FC632u);
+    CHECK(g_seen.flags == 4u);
+    CHECK(g_seen.blip == -7);
+    return true;
+}
+
+bool test_blip_bad_arguments_touch_nothing()
+{
+    NativeRegistry registry{};
+    GpsRouteNative native{};
+    CHECK(setup(registry, native));
+    NativeCallContext none = blip_call(1, 0u, 0u, 0);
+    CHECK(gps_route_to_blip_native(&native, none) == VISE_ERR_INVALID_ARG);
+    NativeCallContext high = blip_call(256, 0u, 0u, 7);
+    CHECK(gps_route_to_blip_native(&native, high) == VISE_ERR_INVALID_ARG);
+    NativeCallContext low = blip_call(-1, 0u, 0u, 7);
+    CHECK(gps_route_to_blip_native(&native, low) == VISE_ERR_INVALID_ARG);
+    NativeCallContext few{};
+    few.push_i32(1);
+    CHECK(gps_route_to_blip_native(&native, few) == VISE_ERR_INVALID_ARG);
+    GpsRouteNative bare{};
+    NativeCallContext ctx = blip_call(1, 0u, 0u, 7);
+    CHECK(gps_route_to_blip_native(&bare, ctx) == VISE_ERR_UNAVAILABLE);
+    CHECK(g_seen.inits == 0 && g_seen.starts == 0);
+    return true;
+}
+
+bool test_blip_missing_game_natives()
+{
+    NativeRegistry registry{};
+    GpsRouteNative native{&registry};
+    g_seen = {};
+    NativeCallContext ctx = blip_call(1, 0u, 0u, 7);
+    CHECK(gps_route_to_blip_native(&native, ctx) == VISE_OK);
+    CHECK(ctx.return_i32() == 0);
+    return true;
+}
+
 } // namespace
 
 int main()
@@ -197,6 +279,10 @@ int main()
         {"bad_slot_touches_nothing", test_bad_slot_touches_nothing},
         {"missing_game_natives", test_missing_game_natives},
         {"failed_start_reports_incomplete_dispatch", test_failed_start_reports_incomplete_dispatch},
+        {"blip_fills_params_and_target", test_blip_fills_params_and_target},
+        {"blip_zero_keeps_defaults", test_blip_zero_keeps_defaults},
+        {"blip_bad_arguments_touch_nothing", test_blip_bad_arguments_touch_nothing},
+        {"blip_missing_game_natives", test_blip_missing_game_natives},
     };
     int failed = 0;
     for (const auto& test : tests) {

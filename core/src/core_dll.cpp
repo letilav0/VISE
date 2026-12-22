@@ -8554,9 +8554,14 @@ private:
                                                     &gps_route_state,
                                                     vise::core::gps_route_native_name) == VISE_OK)
                     log(VISE_LOG_INFO, std::string(vise::core::gps_route_native_name) + " ready");
+                if (native_registry.register_native(vise::core::gps_route_to_blip_native_hash,
+                                                    &vise::core::gps_route_to_blip_native,
+                                                    &gps_route_state,
+                                                    vise::core::gps_route_to_blip_native_name) == VISE_OK)
+                    log(VISE_LOG_INFO, std::string(vise::core::gps_route_to_blip_native_name) + " ready");
             } else {
-                log(VISE_LOG_INFO, std::string(vise::core::gps_route_native_name) +
-                                       " not offered");
+                log(VISE_LOG_INFO, std::string(vise::core::gps_route_native_name) + " and " +
+                                       vise::core::gps_route_to_blip_native_name + " not offered");
             }
 
             // VISE::_SET_ENTITY_CAN_BREAK: 1.0.2.1 only, the fragment code checked byte for byte.

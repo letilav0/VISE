@@ -7142,6 +7142,7 @@ type ViseBuiltinNativeName =
     | "VISE::_SHOW_OBJECTIVE"
     | "VISE::_CLEAR_OBJECTIVE"
     | "VISE::_START_GPS_ROUTE"
+    | "VISE::_START_GPS_ROUTE_TO_BLIP"
     | "VISE::_SET_ENTITY_CAN_BREAK"
     | "VISE::_ADD_CASH"
     | "VISE::_GET_BANK_BALANCE"

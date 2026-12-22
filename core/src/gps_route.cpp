@@ -34,7 +34,16 @@ static_assert(offsetof(TargetStorage, header) % 16u == 8u);
 static_assert(offsetof(TargetStorage, point_lo) - offsetof(TargetStorage, header) == 0x08u);
 static_assert(offsetof(TargetStorage, entity_lo) - offsetof(TargetStorage, header) == 0x18u);
 
+struct BlipTarget {
+    const TypeDescriptor* header = nullptr;
+    int32_t blip = 0;
+    uint32_t flags = 0u;
+};
+static_assert(offsetof(BlipTarget, blip) == 0x08u);
+static_assert(offsetof(BlipTarget, flags) == 0x0Cu);
+
 constexpr TypeDescriptor kPointOrEntity{{0u, 0u}, gps_route_target_point_or_entity_type};
+constexpr TypeDescriptor kBlip{{0u, 0u}, gps_route_target_blip_type};
 
 void put_u32(unsigned char* base, std::size_t offset, uint32_t value) noexcept
 {
@@ -53,6 +62,41 @@ bool call_with_struct(NativeRegistry& natives, uint64_t hash, const uint64_t* ce
     return natives.invoke(hash, inner) == VISE_OK;
 }
 
+// Fills the params from the call's slot, colour and flags and starts the route
+// to `target`, a typed script object.
+void start_route(NativeRegistry& natives, NativeCallContext& ctx, const void* target) noexcept
+{
+    const uint32_t slot = static_cast<uint32_t>(ctx.arg_i32(0));
+    const uint32_t colour = static_cast<uint32_t>(ctx.arg_u64(1));
+    const uint32_t flags = static_cast<uint32_t>(ctx.arg_u64(2));
+
+    alignas(16) unsigned char params[0x40]{};
+    const uint64_t cell = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(params));
+
+    // The init ORs flag bits into a zeroed struct and resets the slot to 0.
+    if (!call_with_struct(natives, gps_route_init_params_hash, &cell)) {
+        ctx.set_return_i32(0);
+        return;
+    }
+    put_u32(params, kParamsSlot, slot);
+    if (colour != 0u)
+        put_u32(params, kParamsColour, colour);
+    if (flags != 0u)
+        put_u32(params, kParamsFlags, flags);
+    put_ptr(params, kParamsSettings, nullptr);
+    put_ptr(params, kParamsTarget, target);
+
+    // The game's start native is void. Only the dispatch status is observable.
+    const bool dispatched = call_with_struct(natives, gps_route_start_hash, &cell);
+    ctx.set_return_i32(dispatched ? 1 : 0);
+}
+
+bool slot_in_range(const NativeCallContext& ctx) noexcept
+{
+    const int32_t slot = ctx.arg_i32(0);
+    return slot >= 0 && slot <= 255;
+}
+
 } // namespace
 
 vise_status_t gps_route_native(void* user, NativeCallContext& ctx) noexcept
@@ -62,37 +106,32 @@ vise_status_t gps_route_native(void* user, NativeCallContext& ctx) noexcept
         return VISE_ERR_UNAVAILABLE;
     if (ctx.arg_count < gps_route_native_args)
         return VISE_ERR_INVALID_ARG;
-    const int32_t slot = ctx.arg_i32(0);
-    if (slot < 0 || slot > 255)
+    if (!slot_in_range(ctx))
         return VISE_ERR_INVALID_ARG;
-    const uint32_t colour = static_cast<uint32_t>(ctx.arg_u64(1));
-    const uint32_t flags = static_cast<uint32_t>(ctx.arg_u64(2));
 
-    alignas(16) unsigned char params[0x40]{};
     TargetStorage target{};
     target.header = &kPointOrEntity;
     target.point_lo = ctx.arg_u64(3);
     target.point_hi = ctx.arg_u64(4) & 0xFFFFFFFFull;
     target.entity_lo = ctx.arg_u64(5);
     target.entity_hi = ctx.arg_u64(6);
-    const uint64_t cell = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(params));
+    start_route(*native.natives, ctx, &target.header);
+    return VISE_OK;
+}
 
-    // The init ORs flag bits into a zeroed struct and resets the slot to 0.
-    if (!call_with_struct(*native.natives, gps_route_init_params_hash, &cell)) {
-        ctx.set_return_i32(0);
-        return VISE_OK;
-    }
-    put_u32(params, kParamsSlot, static_cast<uint32_t>(slot));
-    if (colour != 0u)
-        put_u32(params, kParamsColour, colour);
-    if (flags != 0u)
-        put_u32(params, kParamsFlags, flags);
-    put_ptr(params, kParamsSettings, nullptr);
-    put_ptr(params, kParamsTarget, &target.header);
+vise_status_t gps_route_to_blip_native(void* user, NativeCallContext& ctx) noexcept
+{
+    auto& native = *static_cast<GpsRouteNative*>(user);
+    if (!native.natives)
+        return VISE_ERR_UNAVAILABLE;
+    if (ctx.arg_count < gps_route_to_blip_native_args)
+        return VISE_ERR_INVALID_ARG;
+    const int32_t blip = ctx.arg_i32(3);
+    if (!slot_in_range(ctx) || blip == 0)
+        return VISE_ERR_INVALID_ARG;
 
-    // The game's start native is void. Only the dispatch status is observable.
-    const bool dispatched = call_with_struct(*native.natives, gps_route_start_hash, &cell);
-    ctx.set_return_i32(dispatched ? 1 : 0);
+    const BlipTarget target{&kBlip, blip, gps_route_target_blip_flags};
+    start_route(*native.natives, ctx, &target);
     return VISE_OK;
 }
 

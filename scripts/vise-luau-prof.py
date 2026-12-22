@@ -144,6 +144,11 @@ VISE_BUILTIN_NATIVES: dict[str, dict[str, str]] = {
         "hash": "0x5649534547505331",
         "signature": "i32,u32,u32,v3,h->i32",
     },
+    "VISE::_START_GPS_ROUTE_TO_BLIP": {
+        "name": "VISE::_START_GPS_ROUTE_TO_BLIP",
+        "hash": "0x5649534547505332",
+        "signature": "i32,u32,u32,i32->i32",
+    },
     "VISE::_SET_ENTITY_CAN_BREAK": {
         "name": "VISE::_SET_ENTITY_CAN_BREAK",
         "hash": "0x5649534546524731",

@@ -1,6 +1,6 @@
 # GTA VI Xbox Series `1.0.2.1` - Coordinate Blips, Blip Styles That Draw, Robbery Cash Props & Item-Count Credit (In-Game Observations)
 
-What was seen when map blips were created from a mod and when the game's own store and NPC robberies were recorded: build `1.0.2.1` (`game_scarlett_master.exe`, Xbox Series package), offline single player, observations from 2026-12-06 to 2026-12-11. The blip work is calls made in the running game and what was visible on the map; the cash work is a native-call recording of live robberies plus reads of the object pool before and after a pick-up. RVAs are title-image RVAs (image base `0x140000000`). This is a short report: the blip styles tested are few, and one result changed between two test rounds (section 2). It complements the static map/blip entries in [natives-verified-1.0.2.1.md](../natives-verified-1.0.2.1.md).
+What was seen when map blips were created from a mod and when the game's own store and NPC robberies were recorded: build `1.0.2.1` (`game_scarlett_master.exe`, Xbox Series package), offline single player, observations from 2026-12-06 to 2026-12-11, the distance at a blip (section 2.1) from 2026-12-22. The blip work is calls made in the running game and what was visible on the map; the cash work is a native-call recording of live robberies plus reads of the object pool before and after a pick-up. RVAs are title-image RVAs (image base `0x140000000`). This is a short report: the blip styles tested are few, and one result changed between two test rounds (section 2). It complements the static map/blip entries in [natives-verified-1.0.2.1.md](../natives-verified-1.0.2.1.md).
 
 ---
 
@@ -10,6 +10,7 @@ What was seen when map blips were created from a mod and when the game's own sto
 | :--- | :--- |
 | A **coordinate blip** (`BLIP_ADD_FOR_COORDS(style, pos)`) needs no entity, follows a moving target when moved with `SET_BLIP_COORDS`, and is removed with `REMOVE_BLIP(&handle)`. | made, moved, removed in game, 2026-12-06..08 and 2026-12-11 |
 | **Style `1`** with a position drew on the map (seen on screen). An earlier test of other styles found only `blip_style_objective` (`0x1857A152`) drawing; six others returned a handle and drew nothing. | seen on screen, 2026-12-11; style test 2026-12-06..08 |
+| The game draws the **distance at a blip** when the blip is the target of the route in GPS slot 1 (section 2.1). | seen on screen, 2026-12-22 |
 | In a **store robbery** the cash bundles on the counter are ordinary **object-pool props**, made by engine code; no pickup-creation native is called. | native-call recording, 2026-12-10 |
 | Picking a bundle up comes with a `_SET_ITEM_COUNT_FOR_PED` call on the player and frees the prop's pool slot. That this call is what pays the money is not established (section 4). | same recording, pool read before/after |
 | In an **NPC robbery** (the NPC throws cash with an animation) the recording shows the same `_SET_ITEM_COUNT_FOR_PED` call and no object-creating native. Whether an object exists was not checked. | recording, 2026-12-10 |
@@ -45,6 +46,19 @@ How the calls were made: from a native hook on the game thread with a script thr
 The first seven rows are from the early round (made, moved and removed in game, 2026-12-06..08). The last row is newer, seen by the person at the screen. **These two results are not reconciled**: a literal `1` may simply be another style value that works (a handle is returned for any style, so a returned handle proves nothing; judge by the map). A style-`1` blip drew with no colour set, so a specific style plus a colour is not required.
 
 Practical rule from these rounds: after creating a blip, **look at the map**; do not assume a returned handle means it is drawn.
+
+### 2.1 The distance at a blip
+
+Seen on screen on 2026-12-22, in a car, with the Compass HUD setting on: a coordinate blip in the objective style, and a scripted route in GPS slot 1 whose target is that blip (`VISE::_START_GPS_ROUTE_TO_BLIP`, see [gps-route.md](../gps-route.md)).
+
+| Finding | Verified |
+| :--- | :--- |
+| The distance stands at the blip on the compass, and near the target under its mark in the world. | seen on screen |
+| It shows only once the game has a route. With the blip made where the player stood it came as the player drove off. | seen on screen |
+| The mark moves from the compass into the world between 90 and 80 m. The style's own ranges in the game's `blip_data.xml` say the same. | seen on screen, data |
+| `MAP::BLIP_ADD_MODIFIER(blip, 0x11FE3AE6)` keeps the distance under the mark in the world. Without it the objective style shows none there. | seen on screen; without it on the same route started from structs built in Luau |
+| After `SET_BLIP_COORDS` (150 m away) the route and the distance follow the blip without a new start. | seen on screen |
+| The test compares the blip with the target of slot 1 only. | static, RVA `0x0224C980` |
 
 ---
 
