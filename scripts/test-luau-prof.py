@@ -200,6 +200,26 @@ class TestNativeAndHotspotPass(unittest.TestCase):
             self.assertIn("hot-resolve", warn_checks)
             self.assertIn("hot-alloc", warn_checks)
 
+    def test_cached_native_name_keeps_its_underscores(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "cached.luau"
+            p.write_text(
+                """
+                local ROUTE = vise.native.resolve("VISE::_START_GPS_ROUTE")
+                local STOP: string = vise.native.resolve("PATH::_STOP_ROUTE_IN_GPS_SLOT")
+                pcall(vise.native.call, ROUTE, "i32,u32,u32,v3,h->i32", 0, 0, 0, 0, 0, 0, nil)
+                pcall(vise.native.call, STOP, "i32->", 0)
+                """,
+                encoding="utf-8",
+            )
+            report = prof.profile_paths([p], natives_path=NATIVES_PATH)
+            by_raw = {c.raw_target: c for c in report.scripts[0].native_calls}
+            self.assertEqual(by_raw["ROUTE"].resolution, "vise_builtin")
+            self.assertEqual(by_raw["ROUTE"].resolved_name, "VISE::_START_GPS_ROUTE")
+            self.assertEqual(by_raw["STOP"].resolution, "profile")
+            self.assertEqual(by_raw["STOP"].resolved_name, "PATH::_STOP_ROUTE_IN_GPS_SLOT")
+            self.assertEqual(report.errors, [])
+
 
 class TestDependencyGraphAndCycles(unittest.TestCase):
     def test_cycle_and_missing_module_detection(self) -> None:

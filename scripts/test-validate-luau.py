@@ -144,6 +144,21 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertEqual({d.hash for d in errors}, {"0xDEADBEEF12345678", "0xCAFEBABE00112233"})
 
+    def test_unquoted_native_hash_is_error(self) -> None:
+        src = """
+        vise.on_tick(function()
+            vise.native.call(0x3D4E6E6637D30DF7, "->i32")
+            pcall(vise.native.call, 0x3D4E6E6637D30DF7, "->i32")
+            pcall(vise.native.call, "0x3D4E6E6637D30DF7", "->i32")
+        end)
+        """
+        diags, hashes_checked, _ = self._validate(src)
+        self.assertEqual(hashes_checked, 3)
+        errors = [d for d in diags if d.severity == "error"]
+        self.assertEqual([d.rule for d in errors], ["unquoted-native-hash"] * 2)
+        self.assertEqual([d.line for d in errors], [3, 4])
+        self.assertIn('"0x3D4E6E6637D30DF7"', errors[0].message)
+
     def test_unknown_canonical_native_name_is_error_with_suggestion(self) -> None:
         src = """
         vise.on_tick(function()

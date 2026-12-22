@@ -3695,6 +3695,21 @@ def validate_source(
             hashes_checked += 1
             checked_call_targets.add((m.start("target"), m.end("target")))
             h_key = unquoted.upper()
+            if fn == "call" and unquoted == target_raw:
+                diagnostics.append(
+                    Diagnostic(
+                        file=file_label,
+                        line=line,
+                        column=col,
+                        severity="error",
+                        rule="unquoted-native-hash",
+                        hash=normalize_hex64(h_key),
+                        message=(
+                            f'vise.native.call takes a hash as a string. Write "{normalize_hex64(h_key)}": '
+                            "a Luau number does not hold all 64 bits, and the call fails."
+                        ),
+                    )
+                )
             vise_name = VISE_BUILTIN_NATIVE_HASHES.get(h_key)
             entry = catalog.by_hash.get(h_key)
             if vise_name is not None:
