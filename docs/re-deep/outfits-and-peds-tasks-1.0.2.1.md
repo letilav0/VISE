@@ -34,6 +34,17 @@ A collection is a script-side set of `(kit, state)` items. Handle layout: **gene
 
 Result **[called] early sessions:** a ped was dressed in a 40-item outfit, body and head included, about 1.1 s after it appeared, with the items listed as in step 2. **Sending only clothes (a flag-0 list) replaced the whole outfit** (a shirt and shorts with no body): list with flag 1 so the managed kits go in too.
 
+### NPC outfit readback after request release (2026-12-22)
+
+**[called]** VISE 0.9.5, VODKA 0.8.1, build 1.0.2.1, offline. In each trial we requested a source outfit with `VISE::_REQUEST_MODEL_OUTFIT`, rebuilt and applied its collection once to a new NPC of the same model, then released the temporary collection. Each sample used `MISC::_COPY_PED_OUTFIT_TO_COLLECTION` with a fresh collection and `VISE::_GET_OUTFIT_COLLECTION_ITEM` to compare full item/variant pairs.
+
+| Model | Request held | Released at 0 s | Released at 0 s and requested again just after the 1 s sample |
+| :--- | :--- | :--- | :--- |
+| A | 29 / 29 / 29 / 29 | 29 / 17 / 17 / 17 | 29 / 17 / 29 / 29 |
+| B | 33 / 33 / 33 / 33 | 33 / 16 / 16 / 16 | 33 / 16 / 33 / 33 |
+
+Counts at 0, 1, 2 and 3 seconds. Each cell was tested once per session across two game starts, reversing the trial order. Both sessions gave the same results. After a second request, all four readbacks matched the source by 2 s without reapplying the outfit. In an earlier session, delayed counts after release were 19 and 17 respectively. The exact counts can vary. Visual appearance and the underlying cause were not tested.
+
 ## 2. Async tasks and type tokens
 
 The create and outfit natives return a pointer to a script-heap **task object** and take a **type token** as their last argument: the index of the result type in the calling script program's type table (43,802 of 46,527 for the ped task). Layout of the task: `u8` status at `+0x12` (5 = done), error cell at `+0x20` (non-zero = refused), result entity reference (2 cells) at `+0x28`. Type hashes: ped `0x50C400F33D4A0D55`, vehicle `0xB160382E3F59FF92`, outfit `0xAF22FD63D109E336`.
