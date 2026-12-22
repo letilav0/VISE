@@ -181,6 +181,7 @@ struct StreamHookState {
     StreamHook* owner = nullptr;
     bool bind_at_mount = true;
     bool early_addons = false;
+    bool bounds_ready = false;
     EarlyAddonRetry early_retry{};
 };
 
@@ -757,7 +758,6 @@ bool seh_find_existing_slot(GetStreamingModuleFn fn_get_module,
     }
 #endif
 }
-
 bool seh_check_is_loaded(IsLoadedFn fn_is_loaded,
                          uint32_t str_index,
                          bool* out_loaded) noexcept {
@@ -887,6 +887,101 @@ void emit_stream_log(StreamLogFn log_fn,
     }
 }
 
+// The primary placement call takes an interior proxy index, the source
+// StaticBoundsStore slot and a separate spatial metadata slot. Only substitute
+// the source. Keep the engine's generated placement key, transform and metadata.
+using PlaceInteriorBoundFn = uint32_t* (*)(uint32_t*, uint64_t, uint32_t, uint32_t, uint32_t);
+vise::core::CallHook g_interior_hook;
+std::atomic<void*> g_place_bound{nullptr};
+
+struct InteriorPool {
+    uintptr_t records = 0u;
+    uintptr_t flags = 0u;
+    uint32_t mask = 0u;
+    uint32_t stride = 0u;
+    uint32_t count = 0u;
+
+    bool read(uintptr_t image) noexcept {
+        uintptr_t pool = 0u;
+        return safe_read_ptr(image + VISE_INTERIOR_POOL_RVA, pool) && pool != 0u &&
+               safe_read_ptr(pool, records) && records != 0u &&
+               safe_read_u32(pool + 8u, stride) &&
+               stride >= VISE_INTERIOR_DICTIONARY_OFFSET + sizeof(uint64_t) && stride <= 4096u &&
+               safe_read_u32(pool + 12u, count) && count <= 65536u &&
+               safe_read_ptr(pool + 0x28u, flags) && flags != 0u &&
+               safe_read_u32(pool + 0x30u, mask);
+    }
+
+    bool placement(uint32_t i, InteriorBound& placement) const noexcept {
+        const auto row = records + static_cast<uintptr_t>(i) * stride;
+        return safe_read_bytes(row + VISE_INTERIOR_ORIGIN_OFFSET, placement.origin.data(),
+                               sizeof(placement.origin)) &&
+               safe_read_bytes(row + VISE_INTERIOR_MODEL_OFFSET, &placement.model,
+                               sizeof(placement.model));
+    }
+
+    // Different map tiles can overlap. A rule must identify one live proxy.
+    bool unique(uint32_t proxy, const InteriorBound& rule) const noexcept {
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t tag = 0u;
+            if (!safe_read_u32(flags + i * sizeof(tag), tag)) return false;
+            if ((tag & mask) != mask) {
+                if (i == proxy) return false;
+                continue;
+            }
+            if (i == proxy) continue;
+            InteriorBound other{};
+            if (!placement(i, other) || rule.matches(other.model, other.origin)) return false;
+        }
+        return true;
+    }
+};
+
+uint32_t interior_source(const StreamIndex& index, uint32_t proxy, uint32_t source) {
+    InteriorPool pool{};
+    InteriorBound location{};
+    if (!pool.read(g_stream_hook.game_base) || proxy >= pool.count ||
+        !pool.placement(proxy, location)) return source;
+    const auto generation = index.generation();
+    const auto entry = index.interior_bound(location.model, location.origin);
+    if (!entry) return source;
+    const auto rule = parse_interior_bound(entry->stem);
+    uint64_t dictionary = 0u;
+    const auto row = pool.records + static_cast<uintptr_t>(proxy) * pool.stride;
+    if (!rule || !safe_read_bytes(row + VISE_INTERIOR_DICTIONARY_OFFSET,
+                                  &dictionary, sizeof(dictionary)) ||
+        location.model != dictionary || !pool.unique(proxy, *rule)) return source;
+
+    const auto resolve = [](uint32_t short_key, uint64_t word, uint32_t& slot, uint32_t& id) {
+        return seh_find_existing_slot(g_stream_hook.fn_get_module, g_stream_hook.fn_make_str_index,
+                                      kStaticBoundsFileTypeId, short_key, word, &slot, &id) &&
+               (slot & kInvalidLocalSlot) != kInvalidLocalSlot && valid_stream_index(id);
+    };
+    uint32_t stock = 0u, stock_index = 0u, local = 0u, assigned = 0u;
+    if (!resolve(0u, dictionary, stock, stock_index) || stock != source ||
+        !resolve(entry->hash32, entry->hash64, local, assigned) || assigned != entry->str_index ||
+        source == local || stock_index == assigned || generation != index.generation()) return source;
+    emit_stream_log(g_stream_hook.log_fn, g_stream_hook.log_user, StreamEventKind::InterceptedAtMount,
+                    entry->local_utf8_path.c_str(), "using private bounds for one interior placement");
+    return local;
+}
+
+uint32_t* place_interior_bound(uint32_t* out, uint64_t key, uint32_t proxy,
+                               uint32_t source, uint32_t spatial) noexcept {
+    const auto original = addr_to_fn<PlaceInteriorBoundFn>(
+        reinterpret_cast<uintptr_t>(g_place_bound.load(std::memory_order_acquire)));
+    if (!original) return out;
+    const StreamCall call;
+    if (call && g_stream_hook.index && g_stream_hook.index->enabled()) {
+        try {
+            source = interior_source(*g_stream_hook.index, proxy, source);
+        } catch (...) {
+            // Keep the stock slot on lookup failure.
+        }
+    }
+    return original(out, key, proxy, source, spatial);
+}
+
 std::size_t bind_pending_entries_live(StreamIndex* index,
                                       uintptr_t game_base,
                                       StreamLogFn log_fn,
@@ -1005,6 +1100,13 @@ uint32_t* register_streaming_file_detour(uint32_t* out_str_index, uint32_t handl
         const auto sync = index->try_sync();
         if (sync) {
             if (g_stream_hook.early_addons) {
+                if (!g_stream_hook.bounds_ready) {
+                    StreamAssetMeta incoming{};
+                    if (seh_query_collection_asset(fn_get_collection, game_base, handle, &incoming) &&
+                        incoming.file_type_id == kStaticBoundsFileTypeId) {
+                        g_stream_hook.bounds_ready = true;
+                    }
+                }
                 const auto summary = sync_stream_entries(*index, original, &g_stream_hook.early_retry);
                 g_stream_hook.early_addons = summary.not_ready != 0u;
             } else if (g_stream_hook.bind_at_mount) {
@@ -1252,7 +1354,7 @@ StreamHookInstallResult StreamHook::install(StreamIndex* index,
     if (g_stream_hook.installed.load(std::memory_order_relaxed)) {
         return StreamHookInstallResult::AlreadyInstalled;
     }
-    if (g_stream_hook.patch_addr != nullptr ||
+    if (g_stream_hook.patch_addr != nullptr || g_interior_hook.installed() ||
         g_stream_hook.in_flight.load(std::memory_order_acquire) != 0u) {
         set_detail_msg(out_detail, "previous stream hook has not retired");
         return StreamHookInstallResult::PatchBusy;
@@ -1298,12 +1400,28 @@ StreamHookInstallResult StreamHook::install(StreamIndex* index,
         g_original_get_handle,
         &dep_error);
 
+    if (index->has_interior_bounds()) {
+        constexpr uintptr_t site = VISE_INTERIOR_CALL_RVA;
+        constexpr int32_t delta = static_cast<int32_t>(VISE_INTERIOR_TARGET_RVA - site - 5u);
+        std::array<uint8_t, 5> expected{0xE8u};
+        std::memcpy(expected.data() + 1u, &delta, sizeof(delta));
+        if (!g_interior_hook.install(reinterpret_cast<void*>(base + site),
+                                     reinterpret_cast<void*>(&place_interior_bound), expected,
+                                     g_place_bound)) {
+            if (dep_hook_installed) (void)g_dependency_hook.uninstall();
+            (void)RtlDeleteFunctionTable(&code->function);
+            set_detail_msg(out_detail, "could not verify or install the interior bounds call");
+            return StreamHookInstallResult::PrologueMismatch;
+        }
+    }
+
     std::array<uint8_t, kStreamJumpSize> jump{0xE9u};
     std::memcpy(jump.data() + 1u, &displacement, sizeof(displacement));
     auto* const target = reinterpret_cast<uint8_t*>(target_addr);
     const auto patch = hook_memory::patch_code(
         target, kExpectedRegisterPrologue, 0u, jump, &g_stream_hook.trampoline, code->original.data());
     if (!patch.committed) {
+        if (g_interior_hook.installed()) (void)g_interior_hook.uninstall();
         if (dep_hook_installed) {
             (void)g_dependency_hook.uninstall();
         }
@@ -1330,6 +1448,7 @@ StreamHookInstallResult StreamHook::install(StreamIndex* index,
     g_stream_hook.owner = this;
     g_stream_hook.bind_at_mount = true;
     g_stream_hook.early_addons = early_addons_requested_;
+    g_stream_hook.bounds_ready = false;
     g_stream_hook.early_retry = {};
     g_stream_hook.installed.store(true, std::memory_order_release);
 
@@ -1358,10 +1477,16 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
     // Step 2: reconcile BoundToRaw entries safely on the title/mount thread
     try {
         const auto reconcile = [&](uint64_t gen, std::size_t i, const StreamEntry& entry) {
-            if (entry.state != StreamEntryState::BoundToRaw ||
-                entry.raw_entry_idx == kInvalidRawEntryIndex ||
-                entry.file_type_id >= kInvalidFileTypeId ||
-                is_mount_only_stream_type(entry.file_type_id)) {
+            // The module can answer lookups before it can register resources.
+            // Wait for the first stock bounds mount. Never retry a failed mutation.
+            if (early_addons_only && private_bounds(entry) && !g_stream_hook.bounds_ready) {
+                ++summary.not_ready;
+                return true;
+            }
+            if (!can_sync_entry(entry, early_addons_only, [](uint32_t handle, StreamAssetMeta& loose) {
+                    return seh_query_collection_asset(g_stream_hook.fn_get_collection,
+                                                      g_stream_hook.game_base, handle, &loose, true);
+                })) {
                 return false;
             }
             uint32_t local_idx = kInvalidLocalSlot;
@@ -1513,6 +1638,7 @@ bool StreamHook::uninstall() noexcept {
         return true;
     }
     g_stream_hook.installed.store(false, std::memory_order_release);
+    if (g_interior_hook.installed()) (void)g_interior_hook.uninstall();
     if (g_dependency_hook.installed()) {
         (void)g_dependency_hook.uninstall();
     }
@@ -1527,7 +1653,7 @@ bool StreamHook::uninstall() noexcept {
             g_stream_hook.patch_addr = nullptr;
         }
     }
-    const bool restored = g_stream_hook.patch_addr == nullptr;
+    const bool restored = g_stream_hook.patch_addr == nullptr && !g_interior_hook.installed();
     if (restored) {
         g_stream_hook.owner = nullptr;
     }

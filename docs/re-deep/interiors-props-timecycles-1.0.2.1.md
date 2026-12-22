@@ -189,6 +189,10 @@ All 39 stack hashes are directly passed to `AnimPostFX::Start` / `Stop` / `Force
 
 Engine pool: `CInteriorProxy` pool @ `0x149E576C8` (`+0x20` packed 16B world position, `+0xC1` ready byte `> 3`, `+0xFC/+0x100` active entity-set `u32` array, `+0x110` 64-bit `MM3-64` MLO archetype hash, `+0x128/+0x130` disabled entity-set `u32` Swiss table).
 
+| Date | Live check | Result and scope |
+|---|---|---|
+| 2026-12-22 | Offline 1.0.2.1, primary interior bounds call at RVA `0x01744BB8` to `0x023DA050` | Read the proxy index, origin at `+0x20`, model at `+0x110` and dictionary at `+0x120`. Verified the fourth argument against the original bounds lookup, then passed a separately registered source slot for one location. Kept the placement key and spatial metadata argument. Compared fixed views and two sets of 15 vertical and 3 horizontal probes per visit. The selected display table cleared at the target and on return. All five other placements retained the table collision. No invalid probe results. |
+
 | Native | Hash | Stub RVA | Impl RVA | Status | 1.0.2.1 Script Cell Layout & Return |
 | :--- | :--- | :--- | :--- | :---: | :--- |
 | `INTERIOR::GET_INTERIOR_AT_COORDS` | `0xA3B96F8F322C9361` | `0x03E85D40` | `0x01B824C0` | **live** | (`+0x00..+0x0F` Vector3_packed_16B `pos`) -> `i32` |

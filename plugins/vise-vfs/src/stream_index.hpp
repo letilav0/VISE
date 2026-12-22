@@ -3,6 +3,10 @@
 #include <vise/atomic_shared_ptr.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <charconv>
+#include <optional>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -293,7 +297,7 @@ struct StreamScanStats {
     std::uintmax_t total_bytes = 0u;
     bool root_exists = false;
     bool hit_file_limit = false;
-    // "stem.ext kept 'winner' skipped 'loser'" — first sorted path wins.
+    // "stem.ext kept 'winner' skipped 'loser'" â€” first sorted path wins.
     std::vector<std::string> stem_collisions;
 };
 
@@ -507,6 +511,48 @@ inline void add_bytes_saturating(std::uintmax_t& total, std::uintmax_t delta) no
            });
 }
 
+// A private bound belongs to a single placement of a stock interior.
+// The name carries the complete model key and three exact IEEE-754 words.
+struct InteriorBound {
+    uint64_t model = 0u;
+    std::array<float, 3> origin{};
+
+    [[nodiscard]] bool matches(uint64_t word, const std::array<float, 3>& point) const noexcept {
+        if (word != model) return false;
+        float distance_sq = 0.0f;
+        for (std::size_t i = 0; i < point.size(); ++i) {
+            const float delta = point[i] - origin[i];
+            distance_sq += delta * delta;
+        }
+        return distance_sq <= 0.01f * 0.01f;
+    }
+};
+
+[[nodiscard]] inline std::optional<InteriorBound> parse_interior_bound(std::string_view stem) noexcept {
+    if (stem.size() != 47u || !stem.starts_with("mlo_")) return std::nullopt;
+    const auto parse = [](std::string_view token, auto& value) {
+        const auto end = token.data() + token.size();
+        const auto result = std::from_chars(token.data(), end, value, 16);
+        return result.ec == std::errc{} && result.ptr == end;
+    };
+    InteriorBound result{};
+    if (!parse(stem.substr(4u, 16u), result.model) || !result.model) return std::nullopt;
+    for (std::size_t i = 0; i < result.origin.size(); ++i) {
+        const auto off = 20u + i * 9u;
+        uint32_t bits = 0;
+        if (stem[off] != '_' || !parse(stem.substr(off + 1u, 8u), bits)) return std::nullopt;
+        const float coord = std::bit_cast<float>(bits);
+        if (!std::isfinite(coord) || std::abs(coord) >= (i == 2 ? 4000.f : 100000.f)) return std::nullopt;
+        result.origin[i] = coord;
+    }
+    return result;
+}
+
+[[nodiscard]] inline bool private_bounds(const StreamEntry& entry) noexcept {
+    return entry.ext == "zbn" && is_early_addon_path(entry.local_utf8_path) &&
+           parse_interior_bound(entry.stem).has_value();
+}
+
 // Validates a relative filesystem path inside `mods/stream/` and extracts
 // lowercase ASCII `out_stem` and `out_ext` (without leading dot).
 // Rejects `..` traversal, control characters, empty stems, and extensionless files.
@@ -607,6 +653,7 @@ public:
             !std::filesystem::is_directory(scan_root, ec) || ec) {
             std::unique_lock lock(mutex_);
             entries_.clear();
+            interiors_.clear();
             hash32_map_.clear();
             hash64_map_.clear();
             bound_count_.store(0u, std::memory_order_release);
@@ -760,10 +807,17 @@ public:
         }
 
         stats.file_count = next_entries.size();
+        std::vector<std::pair<InteriorBound, std::size_t>> interiors;
+        for (std::size_t i = 0; i < next_entries.size(); ++i) {
+            const auto& file = next_entries[i];
+            if (file.ext != "zbn" || !is_early_addon_path(file.local_utf8_path)) continue;
+            if (const auto rule = parse_interior_bound(file.stem)) interiors.emplace_back(*rule, i);
+        }
 
         {
             std::unique_lock lock(mutex_);
             entries_.swap(next_entries);
+            interiors_.swap(interiors);
             hash32_map_.clear();
             hash64_map_.clear();
             bound_count_.store(0u, std::memory_order_release);
@@ -830,6 +884,9 @@ public:
         std::unique_lock lock(mutex_);
         const std::size_t idx = entries_.size();
         entries_.push_back(std::move(item));
+        if (private_bounds(entries_.back())) {
+            interiors_.emplace_back(*parse_interior_bound(entries_.back().stem), idx);
+        }
         last_stats_.file_count = entries_.size();
         stream_detail::add_bytes_saturating(last_stats_.total_bytes, file_size);
         if (out_entry_idx != nullptr) {
@@ -989,7 +1046,7 @@ public:
         }
 
         const auto& entry = entries_[matched_idx];
-        if (entry.raw_entry_idx == kInvalidRawEntryIndex) {
+        if (entry.raw_entry_idx == kInvalidRawEntryIndex || private_bounds(entry)) {
             return false;
         }
         if (out_raw_entry_idx != nullptr) {
@@ -1005,6 +1062,28 @@ public:
             *out_generation = generation_.load(std::memory_order_acquire);
         }
         return true;
+    }
+
+    [[nodiscard]] bool has_interior_bounds() const {
+        std::shared_lock lock(mutex_);
+        return !interiors_.empty();
+    }
+
+    [[nodiscard]] std::optional<StreamEntry> interior_bound(
+        uint64_t word, const std::array<float, 3>& point) const {
+        std::shared_lock lock(mutex_);
+        const StreamEntry* match = nullptr;
+        for (const auto& [rule, i] : interiors_) {
+            if (!rule.matches(word, point)) continue;
+            const auto& entry = entries_[i];
+            if (match || entry.state != StreamEntryState::RegisteredAddon ||
+                entry.file_type_id != kStaticBoundsFileTypeId || !valid_stream_index(entry.str_index)) {
+                return std::nullopt;
+            }
+            match = &entry;
+        }
+        if (!match) return std::nullopt;
+        return *match;
     }
 
     [[nodiscard]] std::vector<StreamEntry> snapshot_entries(uint64_t* out_generation = nullptr) const {
@@ -1161,6 +1240,7 @@ private:
     std::atomic_flag syncing_{};
     mutable std::shared_mutex mutex_{};
     std::vector<StreamEntry> entries_{};
+    std::vector<std::pair<InteriorBound, std::size_t>> interiors_{};
     std::unordered_map<StreamHash32Key, std::size_t, StreamHash32KeyHash> hash32_map_{};
     std::unordered_map<StreamHash64Key, std::size_t, StreamHash64KeyHash> hash64_map_{};
     StreamScanStats last_stats_{};
@@ -1223,6 +1303,24 @@ struct StreamAssetMeta {
     bool is_resource = false;
     uint32_t resource_version = 0x100u; // Outside the two-nibble RSC8 version.
 };
+
+// Re-query the live descriptor after the disk preflight. Reject an unknown
+// version, a different resource, or a stale raw handle before slot lookup.
+template <typename Query>
+[[nodiscard]] inline bool can_sync_entry(const StreamEntry& entry, bool early, Query query) {
+    if (entry.state != StreamEntryState::BoundToRaw ||
+        entry.raw_entry_idx == kInvalidRawEntryIndex || entry.file_type_id >= kInvalidFileTypeId) {
+        return false;
+    }
+    if (!private_bounds(entry)) {
+        return !is_mount_only_stream_type(entry.file_type_id);
+    }
+    StreamAssetMeta loose{};
+    return early && entry.file_type_id == kStaticBoundsFileTypeId && entry.is_resource &&
+           entry.hash64 != 0u && query(entry.raw_entry_idx, loose) &&
+           loose.file_type_id == entry.file_type_id && loose.hash64 == entry.hash64 &&
+           loose.is_resource && loose.resource_version == kStaticBoundsResourceVersion;
+}
 
 [[nodiscard]] inline bool matches_map_override(const StreamAssetMeta& stock,
                                                const StreamAssetMeta& loose) noexcept {
@@ -1444,6 +1542,9 @@ public:
 
         if ((handle >> 16u) != 0u && index_ != nullptr && index_->enabled() &&
             early_addons_.exchange(false, std::memory_order_acq_rel)) {
+            StreamAssetMeta incoming{};
+            if (!bounds_ready_ && backend_->query_collection_asset(handle, incoming) &&
+                incoming.file_type_id == kStaticBoundsFileTypeId) bounds_ready_ = true;
             const StreamSyncSummary s = sync_pending(true);
             if (s.not_ready > 0u) {
                 early_addons_.store(true, std::memory_order_release);
@@ -1522,10 +1623,13 @@ public:
 
         const auto reconcile = [&](uint64_t gen, std::size_t i, const StreamEntry& entry) {
 
-            if (entry.state != StreamEntryState::BoundToRaw ||
-                entry.raw_entry_idx == kInvalidRawEntryIndex ||
-                entry.file_type_id >= kInvalidFileTypeId ||
-                is_mount_only_stream_type(entry.file_type_id)) {
+            if (early_addons_only && private_bounds(entry) && !bounds_ready_) {
+                ++summary.not_ready;
+                return true;
+            }
+            if (!can_sync_entry(entry, early_addons_only, [&](uint32_t handle, StreamAssetMeta& loose) {
+                    return backend_->query_collection_asset(handle, loose);
+                })) {
                 return false;
             }
             uint32_t local_idx = kInvalidLocalSlot;
@@ -1619,6 +1723,7 @@ private:
     StreamLogFn log_fn_ = nullptr;
     void* log_user_ = nullptr;
     std::atomic<bool> early_addons_{false};
+    bool bounds_ready_ = false;
     EarlyAddonRetry early_addon_retry_{};
 };
 

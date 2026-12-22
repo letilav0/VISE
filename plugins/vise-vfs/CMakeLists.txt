@@ -21,6 +21,20 @@ if(WIN32)
     )
     vise_attach_win32_version(vise_vfs_asi DESCRIPTION "VISE virtual filesystem plugin")
 
+    # VFS installs before scripts run. Keep the supported build's call site,
+    # verified destination and proxy layout together in its build profile.
+    set(_profile "${PROJECT_SOURCE_DIR}/profiles/vfs/1.0.2.1.json")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_profile}")
+    file(READ "${_profile}" _profile_json)
+    foreach(_field call_rva target_rva pool_rva origin_offset model_offset dictionary_offset)
+        string(JSON _value GET "${_profile_json}" vfs_interior_bounds "${_field}")
+        if(NOT _value MATCHES "^0x[0-9A-Fa-f]+$")
+            message(FATAL_ERROR "Invalid vfs_interior_bounds.${_field}")
+        endif()
+        string(TOUPPER "${_field}" _key)
+        target_compile_definitions(vise_vfs_asi PRIVATE "VISE_INTERIOR_${_key}=${_value}u")
+    endforeach()
+
     target_include_directories(vise_vfs_asi PRIVATE
         "${PROJECT_SOURCE_DIR}/core/include"
         "${PROJECT_SOURCE_DIR}/core/src"

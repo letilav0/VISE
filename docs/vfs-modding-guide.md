@@ -53,6 +53,20 @@
   - **Brand-new add-ons:** If no stock streaming slot exists for that `(fileTypeId, hash)`, `vise-vfs` registers it automatically into the matching RAGE9 streaming module (`registered_addon`). For add-on `.ztyp` resources, it then requests a permanent MapTypesStore reference on the title thread (`requested_map_types`).
   - **Loaded-asset safety guard:** If an asset is already loaded in memory when you hot-rescan mid-session, `vise-vfs` checks `strStreamingInfoManager::IsLoaded` and safely skips it (`skipped_loaded`) rather than mutating a live slot and triggering an engine `int3` crash. Restart the game to swap assets that are already resident in memory.
 
+### Collision for one interior placement
+
+Several buildings can use the same MLO archetype. A stock-name `.zbn` replacement changes the shared source. To supply different static collision for one placement in offline build 1.0.2.1, put a complete, locally authored RSC8 v47 bounds resource directly under an `addon` directory. Enable stream overrides before startup.
+
+```text
+mods/stream/MyInterior/addon/mlo_<model>_<x>_<y>_<z>.zbn
+```
+
+Use the 16 hexadecimal digits of the original 64-bit MLO name hash for `model`. Each coordinate is eight hexadecimal digits representing the IEEE-754 binary32 bits of the original world-space interior origin in X, Y, Z order. Use the original local coordinate frame for the geometry. For example, a synthetic model at (-12.5, 25.25, 1.5) would use `mlo_abcdef0123456789_c1480000_41ca0000_3fc00000.zbn`.
+
+The loader waits for the first stock bounds registration before registering new bounds. When the game constructs an interior, VFS checks the model, position within 1 cm, live source dictionary and both streaming slots. It leaves the stock source in place on an ambiguous match or a failed check. The feature covers primary interior bounds whose dictionary matches the model key. A `registered_addon` message alone only confirms registration. Check for `using private bounds for one interior placement` and test the location, a second instance and a return visit.
+
+The resource changes physics. Pair it with a placement-specific script for any visual changes. Keep both parts together, avoid simultaneous stock overrides of the same bounds, and restart after installing or removing the files. A hot rescan cannot rebuild existing interior physics. Keep game-derived resources local.
+
 ### Custom Engine & Audio Banks (`.awc` + `.dat151`)
 
 `vise-vfs` streams custom audio banks through the same Layer 2 hook — do not place `.awc` files under Layer 1 (`mods/<mount>/...`):

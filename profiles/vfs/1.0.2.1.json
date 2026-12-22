@@ -1,0 +1,10 @@
+{
+  "vfs_interior_bounds": {
+    "call_rva": "0x01744BB8",
+    "target_rva": "0x023DA050",
+    "pool_rva": "0x09E576C8",
+    "origin_offset": "0x20",
+    "model_offset": "0x110",
+    "dictionary_offset": "0x120"
+  }
+}

@@ -567,6 +567,7 @@ public:
     std::size_t registrations_at_request = 0u;
     vise_vfs::MapTypesRequestResult map_types_result = vise_vfs::MapTypesRequestResult::Requested;
     std::vector<uint64_t> slot_lookups{};
+    std::vector<uint64_t> slot_hashes64{};
     std::vector<ReplaceCall> replace_calls{};
     uint32_t next_str_index = 5000u;
     bool fail_next_register = false;
@@ -611,11 +612,12 @@ public:
 
     bool find_existing_slot(uint32_t file_type_id,
                             uint32_t hash32,
-                            uint64_t /*hash64*/,
+                            uint64_t hash64,
                             uint32_t& out_local_idx,
                             uint32_t& out_str_index) override {
         const auto key = slot_key(file_type_id, hash32);
         slot_lookups.push_back(key);
+        slot_hashes64.push_back(hash64);
         const auto it = existing_slots.find(key);
         if (it == existing_slots.end()) {
             out_local_idx = vise_vfs::kInvalidLocalSlot;
@@ -908,6 +910,180 @@ void test_map_and_static_bounds_overrides() {
               "failed registration does not report a successful map override");
         std::filesystem::remove_all(tmp, ec);
     }
+}
+
+constexpr char kInteriorStem[] = "mlo_abcdef0123456789_c1480000_41ca0000_3fc00000";
+constexpr vise_vfs::StreamAssetMeta kStockBounds{
+    vise_vfs::kStaticBoundsFileTypeId, 0xAA55u, 0xABCD123456780000ULL, true, vise_vfs::kStaticBoundsResourceVersion};
+
+void test_private_interior_bounds_identity() {
+    using vise_vfs::parse_interior_bound;
+    constexpr uint64_t model = 0xABCDEF0123456789ULL;
+    constexpr std::array<float, 3> origin{-12.5f, 25.25f, 1.5f};
+    const auto rule = parse_interior_bound(kInteriorStem);
+    check(rule && rule->model == model && rule->origin == origin,
+          "interior bounds decode a 64-bit model and three ordered IEEE 754 coordinates");
+    if (rule) {
+        check(rule->matches(model, origin) && rule->matches(model, {-12.491f, 25.25f, 1.5f}),
+              "interior bounds tolerate sub-centimeter placement drift");
+        check(!rule->matches(model ^ (1ULL << 48u), origin),
+              "the same position with a different high model word is unrelated");
+        check(!rule->matches(model, {-12.511f, 25.25f, 1.5f}) &&
+                  !rule->matches(model, {-12.5f, 25.261f, 1.5f}) &&
+                  !rule->matches(model, {-12.5f, 25.25f, 1.489f}),
+              "each coordinate matters outside the one-centimeter tolerance");
+        check(!rule->matches(model, {180.0f, -250.0f, 1.5f}) &&
+                  !rule->matches(model, {-12.5f, 25.25f, 6.5f}),
+              "another branch and another floor of the same model keep stock bounds");
+        check(!rule->matches(model, {std::numeric_limits<float>::quiet_NaN(), 25.25f, 1.5f}),
+              "a nonfinite runtime position cannot select a private bound");
+    }
+
+    check(!parse_interior_bound("mlo_0000000000000000_c1480000_41ca0000_3fc00000"),
+          "a zero model is not a wildcard");
+    check(!parse_interior_bound("mlo_abcdef0123456789_7f800000_41ca0000_3fc00000") &&
+              !parse_interior_bound("mlo_abcdef0123456789_c1480000_ff800000_3fc00000") &&
+              !parse_interior_bound("mlo_abcdef0123456789_c1480000_41ca0000_7fc00000"),
+          "encoded infinities and NaNs are not valid origins");
+    check(!parse_interior_bound("mlo_abcdef012345678_c1480000_41ca0000_3fc00000") &&
+              !parse_interior_bound("mlo_abcdef0123456789_c1480000_41ca0000_3fc0000") &&
+              !parse_interior_bound("mlo_abcdef0123456789_c1480000_41ca0000_3fc000000"),
+          "the model and all coordinates must have exact widths");
+    check(!parse_interior_bound("mlo_abcdef012345678g_c1480000_41ca0000_3fc00000") &&
+              !parse_interior_bound("mlo_abcdef0123456789_c1480000_41ca0000_3fc0000g") &&
+              !parse_interior_bound("mlo_abcdef0123456789-c1480000_41ca0000_3fc00000") &&
+              !parse_interior_bound("abc_abcdef0123456789_c1480000_41ca0000_3fc00000"),
+          "interior bound rule rejects junk, wrong separators and other prefixes");
+}
+
+void test_private_interior_bounds_registration() {
+    using namespace vise_vfs;
+    constexpr uint16_t raw = 42u;
+    constexpr uint32_t mount = 0x30010u;
+    constexpr StreamAssetMeta bounds{kStaticBoundsFileTypeId, 0x1234u, 0x1122334455667788ULL,
+                                     true, kStaticBoundsResourceVersion};
+    const auto key = MockStreamBackend::slot_key(bounds.file_type_id, bounds.hash32);
+    const auto bind = [&](StreamIndex& index, const StreamAssetMeta& meta, const char* dir,
+                          const char* stem) {
+        const auto path = std::string("pack/") + dir + "/" + stem + ".zbn";
+        index.set_enabled(true);
+        check(index.add_entry(path, stem, "zbn", 48u) &&
+                  index.bind_entry(0u, raw, meta.file_type_id, meta.hash32, meta.hash64, meta.is_resource),
+              "private bounds fixture binds a raw entry");
+    };
+
+    // The slot check must use the live descriptor, even if a different descriptor
+    // was valid when the scanner first bound this raw handle.
+    const auto rejected = [&](StreamAssetMeta bound, std::optional<StreamAssetMeta> live,
+                              const char* dir = "addon", const char* stem = kInteriorStem) {
+        StreamIndex index;
+        bind(index, bound, dir, stem);
+        MockStreamBackend backend;
+        backend.rpf_assets[mount] = kStockBounds;
+        if (live) backend.rpf_assets[raw] = *live;
+        StreamRouter router(&index, &backend);
+        router.register_addons_at_next_mount();
+        uint32_t out = kInvalidStrIndex;
+        return router.on_register_streaming_file(mount, out) && !router.early_addons_armed() &&
+               router.sync_pending().addons_registered == 0u && backend.slot_lookups.empty() &&
+               backend.registered_handles == std::vector<uint32_t>{mount} && backend.replace_calls.empty();
+    };
+    check(rejected(bounds, bounds, "packA"), "mlo_ bounds outside addon stay mount-only");
+    check(rejected(bounds, bounds, "addon", "mlo_"), "an empty mlo_ suffix is not an opt-in");
+    check(rejected(bounds, bounds, "addon", "mlo_room"), "an arbitrary mlo_ prefix is not an opt-in");
+    check(rejected(bounds, std::nullopt), "private bounds require a live collection descriptor");
+    auto other = bounds;
+    other.hash64 ^= 1ULL << 48u;
+    check(rejected(bounds, other), "private bounds reject a stale high half of the name hash");
+    other.hash64 = 0u;
+    check(rejected(other, other), "private bounds cannot register using only a 32-bit hash");
+    other = bounds;
+    other.is_resource = false;
+    check(rejected(bounds, other) && rejected(other, bounds), "both descriptors must be resources");
+    other = bounds;
+    other.file_type_id = kMapTypesFileTypeId;
+    check(rejected(bounds, other) && rejected(other, bounds), "both descriptors must be static bounds");
+    other = bounds;
+    other.resource_version = 0x100u;
+    check(rejected(bounds, other), "private bounds reject an unknown RSC8 version");
+    other.resource_version = 0x30u;
+    check(rejected(bounds, other), "private bounds require RSC8 version 47");
+
+    for (const bool loaded : {false, true}) {
+        StreamIndex index;
+        bind(index, bounds, "addon", kInteriorStem);
+        MockStreamBackend backend;
+        backend.rpf_assets[mount] = kStockBounds;
+        backend.rpf_assets[raw] = bounds;
+        backend.existing_slots[key] = {true, 2u, 664u, loaded};
+        StreamRouter router(&index, &backend);
+        router.register_addons_at_next_mount();
+        uint32_t out = kInvalidStrIndex;
+        check(router.on_register_streaming_file(mount, out) && !router.early_addons_armed() &&
+                  backend.slot_hashes64 == std::vector<uint64_t>{bounds.hash64} &&
+                  backend.registered_handles == std::vector<uint32_t>{mount},
+              "private bounds cannot take an existing slot, loaded or unloaded");
+        backend.rpf_assets[mount + 1u] = bounds;
+        check(router.on_register_streaming_file(mount + 1u, out) &&
+                  backend.registered_handles == std::vector<uint32_t>{mount, mount + 1u} &&
+                  index.counters().mount_intercepts == 0u,
+              "private bounds never replace a matching stock asset at a later mount");
+        check(router.sync_pending().late_replacements == 0u && backend.replace_calls.empty(),
+              "private bounds never rebind an existing slot on a tick");
+        backend.existing_slots.clear();
+        const auto late = router.sync_pending();
+        check(late.addons_registered == 0u && late.late_replacements == 0u &&
+                  backend.slot_lookups.size() == 1u && backend.registered_handles.size() == 2u &&
+                  backend.replace_calls.empty(),
+              "a slot disappearing after mount does not permit late registration");
+    }
+
+    StreamIndex index;
+    bind(index, bounds, "Addon", kInteriorStem);
+    MockStreamBackend backend;
+    backend.rpf_assets[raw] = bounds;
+    backend.rpf_assets[mount] = kStockBounds;
+    backend.rpf_assets[mount + 1u] = kStockBounds;
+    StreamRouter router(&index, &backend);
+    check(router.sync_pending().addons_registered == 0u && backend.slot_lookups.empty() &&
+              backend.registered_handles.empty(), "an unarmed tick cannot register private bounds");
+    backend.existing_slots[key] = {false, kInvalidLocalSlot, kInvalidStrIndex, false};
+    router.register_addons_at_next_mount();
+    uint32_t out = kInvalidStrIndex;
+    StreamEntry entry{};
+    check(router.on_register_streaming_file(mount, out) && router.early_addons_armed() &&
+              backend.registered_handles == std::vector<uint32_t>{mount} &&
+              index.get_entry(0u, entry) && entry.state == StreamEntryState::BoundToRaw,
+          "unavailable bounds store defers registration to another mount");
+    backend.existing_slots.clear();
+    check(router.sync_pending().addons_registered == 0u && backend.slot_lookups.size() == 1u,
+          "a tick cannot consume an armed private bounds retry");
+    check(router.on_register_streaming_file(mount + 1u, out) && !router.early_addons_armed() &&
+              backend.registered_handles == std::vector<uint32_t>{mount, raw, mount + 1u} &&
+              index.get_entry(0u, entry) && entry.state == StreamEntryState::RegisteredAddon &&
+              valid_stream_index(entry.str_index) && index.counters().addons_registered == 1u,
+          "a missing slot registers the private resource before the next stock handle");
+    backend.rpf_assets[mount + 2u] = bounds;
+    check(router.on_register_streaming_file(mount + 2u, out) && index.counters().mount_intercepts == 0u &&
+              router.sync_pending().addons_registered == 0u && backend.replace_calls.empty() &&
+              backend.registered_handles == std::vector<uint32_t>{mount, raw, mount + 1u, mount + 2u},
+          "later mounts and ticks do not register private bounds twice");
+    const auto target = parse_interior_bound(kInteriorStem);
+    if (!target) {
+        check(false, "private bound test placement must parse");
+        return;
+    }
+    const auto found = index.interior_bound(target->model, target->origin);
+    check(index.has_interior_bounds() && found && found->str_index == entry.str_index &&
+              !index.interior_bound(target->model, {0.f, 0.f, 0.f}),
+          "only the selected placement has an active private slot");
+    constexpr char next[] = "mlo_abcdef0123456789_c1480001_41ca0000_3fc00000";
+    check(index.add_entry(std::string("pack/addon/") + next + ".zbn", next, "zbn", 48u) &&
+              !index.interior_bound(target->model, target->origin),
+          "two overlapping placement rules leave the original source alone");
+    (void)index.scan({});
+    check(!index.has_interior_bounds() && !index.interior_bound(target->model, target->origin),
+          "dropping the stream root clears stale placement indexes");
 }
 
 void test_addon_map_types_requests() {
@@ -3091,6 +3267,42 @@ void test_stream_path_and_map_guardrails() {
               !events.empty() && events.front() == StreamEventKind::BindFailed,
           "corrupt zmap is marked Failed and logs BindFailed");
 
+    std::filesystem::create_directories(root / "addon", ec);
+    constexpr char other[] = "mlo_abcdef0123456789_c1480000_41ca0000_40000000";
+    const auto good = root / "addon" / (std::string(kInteriorStem) + ".zbn");
+    const auto bad = root / "addon" / (std::string(other) + ".zbn");
+    write_rsc(good, kStaticBoundsResourceVersion, 0x20u, 0u, 48u);
+    write_rsc(bad, 0x30u, 0x20u, 0u, 48u);
+    StreamIndex private_index;
+    private_index.set_enabled(true);
+    check(private_index.add_entry(u8(good), kInteriorStem, "zbn", 48u) &&
+              private_index.add_entry(u8(bad), other, "zbn", 48u),
+          "private bounds fixtures enter the pending queue");
+    MockStreamBackend private_backend;
+    for (const uint16_t raw : {uint16_t{40}, uint16_t{41}}) {
+        const StreamAssetMeta meta{kStaticBoundsFileTypeId, 0u, 0x1234000000000000ULL + raw,
+                                   true, kStaticBoundsResourceVersion};
+        private_backend.raw_files[u8(raw == 40u ? good : bad)] = {raw, meta};
+        private_backend.rpf_assets[raw] = meta;
+    }
+    private_backend.rpf_assets[0x20001u] = {kMapTypesFileTypeId, 0xBEEFu, 0xFFEE11ULL, true, 3u};
+    private_backend.rpf_assets[0x20002u] = kStockBounds;
+    StreamRouter private_router(&private_index, &private_backend);
+    private_router.register_addons_at_next_mount();
+    uint32_t str_index = kInvalidStrIndex;
+    check(private_router.on_register_streaming_file(0x20001u, str_index) &&
+              private_backend.registered_handles == std::vector<uint32_t>{0x20001u} &&
+              private_backend.slot_lookups.empty() && private_router.early_addons_armed(),
+          "a map-types mount cannot initialize the private static bounds store");
+    check(private_router.sync_pending().addons_registered == 0u &&
+              private_backend.slot_lookups.empty() && private_backend.replace_calls.empty() &&
+              private_backend.registered_handles == std::vector<uint32_t>{0x20001u},
+          "a title tick between map types and bounds must not consume the bounds registration");
+    check(private_router.on_register_streaming_file(0x20002u, str_index) &&
+              private_backend.registered_handles == std::vector<uint32_t>{0x20001u, 40u, 0x20002u} &&
+              private_index.get_entry(1u, failed) && failed.state == StreamEntryState::Failed,
+          "only preflighted private bounds register at the first stock bounds mount");
+
     std::filesystem::remove_all(root, ec);
 }
 
@@ -3607,6 +3819,8 @@ int main() {
     test_stream_index_scan_and_lookup();
     test_stream_router_scenarios();
     test_map_and_static_bounds_overrides();
+    test_private_interior_bounds_identity();
+    test_private_interior_bounds_registration();
     test_addon_map_types_requests();
     test_rescan_keeps_pending_map_types_request();
     test_early_addon_registration_and_not_ready_retry();

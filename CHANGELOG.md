@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Per-placement interior collision in VISE VFS.** A specially named add-on `.zbn` can supply static collision for one interior while other placements continue to use their original bounds. See the [placement format](docs/vfs-modding-guide.md#collision-for-one-interior-placement).
+
 ## [0.9.7] - 2026-12-22
 
 Full release notes: [`docs/releases/v0.9.7.md`](docs/releases/v0.9.7.md).
