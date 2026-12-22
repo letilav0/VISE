@@ -985,7 +985,7 @@ def _collect_local_constants(tokens: Sequence[Token]) -> dict[str, str]:
                         elif tok.kind == "NUMBER" and HEX64_RE.fullmatch(tok.value.replace("_", "")):
                             consts[var_name] = tok.value.replace("_", "")
                         elif (
-                            val_idx + 6 < n
+                            val_idx + 7 < n
                             and tokens[val_idx].value == "vise"
                             and tokens[val_idx + 1].value == "."
                             and tokens[val_idx + 2].value == "native"
@@ -993,6 +993,7 @@ def _collect_local_constants(tokens: Sequence[Token]) -> dict[str, str]:
                             and tokens[val_idx + 4].value == "resolve"
                             and tokens[val_idx + 5].value == "("
                             and tokens[val_idx + 6].kind in ("STRING", "NUMBER")
+                            and tokens[val_idx + 7].value == ")"
                         ):
                             arg = tokens[val_idx + 6]
                             # The underscores of a number are separators, those of a name belong to it.

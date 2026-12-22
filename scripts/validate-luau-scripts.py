@@ -3695,7 +3695,8 @@ def validate_source(
             hashes_checked += 1
             checked_call_targets.add((m.start("target"), m.end("target")))
             h_key = unquoted.upper()
-            if fn == "call" and unquoted == target_raw:
+            in_string = masked_code[m.start()] != code[m.start()]
+            if fn == "call" and unquoted == target_raw and not in_string:
                 diagnostics.append(
                     Diagnostic(
                         file=file_label,

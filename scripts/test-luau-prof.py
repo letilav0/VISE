@@ -220,6 +220,21 @@ class TestNativeAndHotspotPass(unittest.TestCase):
             self.assertEqual(by_raw["STOP"].resolved_name, "PATH::_STOP_ROUTE_IN_GPS_SLOT")
             self.assertEqual(report.errors, [])
 
+    def test_native_name_put_together_at_run_time_is_dynamic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "joined.luau"
+            p.write_text(
+                """
+                local JOINED = vise.native.resolve("PATH::_STOP_ROUTE_IN_GPS_SLOT" .. suffix)
+                pcall(vise.native.call, JOINED, "i32->", 0)
+                """,
+                encoding="utf-8",
+            )
+            report = prof.profile_paths([p], natives_path=NATIVES_PATH)
+            by_raw = {c.raw_target: c for c in report.scripts[0].native_calls}
+            self.assertEqual(by_raw["JOINED"].resolution, "dynamic")
+            self.assertIsNone(by_raw["JOINED"].resolved_name)
+
 
 class TestDependencyGraphAndCycles(unittest.TestCase):
     def test_cycle_and_missing_module_detection(self) -> None:

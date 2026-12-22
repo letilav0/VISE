@@ -159,6 +159,15 @@ class ValidateLuauScriptsTests(unittest.TestCase):
         self.assertEqual([d.line for d in errors], [3, 4])
         self.assertIn('"0x3D4E6E6637D30DF7"', errors[0].message)
 
+    def test_unquoted_native_hash_inside_a_string_is_no_call(self) -> None:
+        src = """
+        local example = [[vise.native.call(0x3D4E6E6637D30DF7, "->i32")]]
+        local short = 'vise.native.call(0x3D4E6E6637D30DF7, "->i32")'
+        vise.log(example, short)
+        """
+        diags, _, _ = self._validate(src)
+        self.assertEqual([d.rule for d in diags if d.severity == "error"], [])
+
     def test_unknown_canonical_native_name_is_error_with_suggestion(self) -> None:
         src = """
         vise.on_tick(function()
