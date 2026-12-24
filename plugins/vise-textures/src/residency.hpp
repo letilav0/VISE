@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 
 namespace vise_textures {
@@ -13,6 +14,19 @@ struct TextureKeys {
     std::uint32_t count;
 };
 static_assert(offsetof(TextureKeys, count) == 8);
+
+// The start of TextureSetApi::find. Its thread-block load (`mov rax, gs:[0x58]`) becomes
+// `call thunk; nop4` on runners that map the game as a library, such as VODKA.
+inline constexpr std::size_t kFindEntryBytes = 23;
+inline bool is_find_entry(const std::uint8_t* code) {
+    constexpr std::uint8_t stock[kFindEntryBytes]{0x56, 0x48, 0x83, 0xEC, 0x20,
+                                                  0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00,  // the load
+                                                  0x48, 0x89, 0xCE, 0x48, 0x8B, 0x00, 0x83, 0xB8, 0x20};
+    constexpr std::uint8_t nop4[]{0x0F, 0x1F, 0x40, 0x00};
+    const bool redirected = code[5] == 0xE8 && std::memcmp(code + 10, nop4, 4) == 0;
+    return std::memcmp(code, stock, 5) == 0 && (redirected || std::memcmp(code + 5, stock + 5, 9) == 0) &&
+           std::memcmp(code + 14, stock + 14, 9) == 0;
+}
 
 struct TextureSetApi {
     const void* (*find)(std::uint64_t);

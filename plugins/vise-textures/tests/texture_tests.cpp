@@ -155,6 +155,22 @@ void test_parse_valid_and_invalid() {
     check(!parse_dgtex(bad, "x", parsed).empty(), "empty pool path rejected");
 }
 
+void test_find_entry() {
+    const std::uint8_t stock[kFindEntryBytes]{0x56, 0x48, 0x83, 0xEC, 0x20, 0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00,
+                                              0x00, 0x00, 0x48, 0x89, 0xCE, 0x48, 0x8B, 0x00, 0x83, 0xB8, 0x20};
+    std::uint8_t code[kFindEntryBytes]{};
+    std::memcpy(code, stock, sizeof(code));
+    check(is_find_entry(code), "stock texture lookup accepted");
+    const std::uint8_t redirect[]{0xE8, 0x12, 0x34, 0x56, 0xFF, 0x0F, 0x1F, 0x40, 0x00};
+    std::memcpy(code + 5, redirect, sizeof(redirect));
+    check(is_find_entry(code), "lookup with a redirected thread-block load accepted");
+    code[10] = 0x90;
+    check(!is_find_entry(code), "unknown redirect rejected");
+    std::memcpy(code, stock, sizeof(code));
+    code[14] = 0xCC;
+    check(!is_find_entry(code), "different lookup code rejected");
+}
+
 void test_plan_pool_add() {
     const StockPool stock = make_stock();
     const DgtexItem item = make_item(DgtexAction::Add, 0x3000u, 8192);
@@ -588,6 +604,7 @@ void test_pool_io_roundtrip() {
 
 int main() {
     test_parse_valid_and_invalid();
+    test_find_entry();
     test_plan_pool_add();
     test_added_base_and_tail();
     test_added_single_mip_residency();

@@ -174,8 +174,13 @@ bool bind_sets() {
         fn = reinterpret_cast<Fn>(g_game + rva);
         return true;
     };
-    return bind(g_sets.find, 0x4F66960, 0x8B486520EC834856ull) &&
-           bind(g_sets.request, 0x2EAEB0, 0x8348535557565641ull) &&
+    const std::uintptr_t find = g_game + 0x4F66960;
+    const auto* code = reinterpret_cast<const std::uint8_t*>(find);
+    if (!readable_ptr(code, kFindEntryBytes, true) || !is_find_entry(code)) {
+        return false;
+    }
+    g_sets.find = reinterpret_cast<decltype(g_sets.find)>(find);
+    return bind(g_sets.request, 0x2EAEB0, 0x8348535557565641ull) &&
            bind(g_sets.loaded, 0x4E3EE00, 0x4804A8D4C1058B48ull) &&
            bind(g_sets.release, 0x4E3AF50, 0x4C118B20EC834856ull);
 }

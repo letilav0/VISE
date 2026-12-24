@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Added textures missing in game (`plugins/vise-textures/`, `core/src/core_dll.cpp`):** the game opens its texture pools right after it starts, seconds before VISE loads its plugins, so `vise-textures` never saw them being opened (`index not read yet, table NOT swapped`). Any plugin can now export `vise_plugin_start_early` to be called as soon as the game is mapped ([`docs/abi.md`](docs/abi.md)), and `vise-textures` does. Not with `enable_plugin_watch` on.
+- **Base mips of added textures (`plugins/vise-textures/`):** the check of the game's texture lookup did not know the thread-block redirect of runners that map the game as a library, so `vise-textures` never asked for the base mips there (`texture-set entry points differ`).
 - **Pixelated BC3/BC5/BC7 textures (`scripts/stream-texture/ttpf.py`):** the 64 KiB tile order for 16-byte blocks was wrong, so textures made with `stream_texture.py` looked scrambled in small squares. Existing `.dgtex` files in these formats need to be made again.
 - **Weapon wheel restore (`core/src/item_catalog.cpp`):** after VISE has put the wheel's tables back once, weapons added later are taken out to the tables the game has then, not to the first ones.
 - **Item table copies are freed (`core/src/native_items.cpp`):** VISE frees its old copies of the game's item UI, tint and cost tables about ten seconds after a newer copy replaces them.
