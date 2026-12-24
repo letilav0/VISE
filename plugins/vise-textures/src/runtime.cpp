@@ -578,8 +578,9 @@ bool g_before_game = false;
 void hook_early(const char* when) {
     std::call_once(g_early_once, [when] {
         // install_ds_hooks calls through the import slot, so the original goes back first.
-        patch_slot(factory_slot(), reinterpret_cast<void*>(g_real_factory.load()));
-        g_early_error = install_ds_hooks();
+        g_early_error = patch_slot(factory_slot(), reinterpret_cast<void*>(g_real_factory.load()))
+                            ? install_ds_hooks()
+                            : "cannot restore the game's DirectStorage import";
         log_line(format("DirectStorage hooks set %s, at %.2f s", when, secs()));
         g_early_done.store(true, std::memory_order_release);
     });
@@ -977,7 +978,11 @@ void stage_dgtex(const std::vector<std::filesystem::path>& paths, StockPoolReade
 }  // namespace
 
 void start(const std::filesystem::path& base_dir, const TargetImage& target, bool before_game) {
-    if (g_before_game && !g_stop.load(std::memory_order_acquire)) {
+    const bool stopped = g_stop.load(std::memory_order_acquire);
+    if (before_game && stopped) {
+        return;  // VISE restarted, the game is running already: the plain start() does it
+    }
+    if (g_before_game && !stopped) {
         return;  // running since before the game
     }
     g_before_game = before_game;
@@ -1089,6 +1094,8 @@ void stop() {
         if (g_thread.joinable()) {
             g_thread.join();
         }
+        // Waits for a game thread that is still in hook_early, and lets none begin after this.
+        std::call_once(g_early_once, [] {});
     } catch (...) {
     }
     remove_ds_hooks();

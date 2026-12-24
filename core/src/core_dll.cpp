@@ -5504,7 +5504,7 @@ void start_plugins_early(const std::filesystem::path& root_path, const vise::cor
         if (_wcsicmp(path.extension().c_str(), L".asi") != 0 ||
             !std::filesystem::is_regular_file(it->symlink_status(status_ec)) ||
             !vise::offline::detail::exports_start_early(path) ||
-            vise::offline::detail::directly_imports_vicehook(path)) {
+            vise::offline::detail::imports_vicehook(path, path)) {
             continue;
         }
         const auto name = path_to_utf8(path.filename());

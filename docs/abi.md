@@ -49,7 +49,7 @@ VISE calls it once, as soon as it has found the game in memory. That is seconds 
 `vise_plugin_init`, which still runs as usual. There is no host table yet, so the plugin
 cannot log or register anything, and it must keep what it needs until init. The game does
 not wait for the call, so keep it short. `image` is valid during the call only. VISE skips
-it for plugins in package folders, for plugins that import `ViceHook.dll`, and when
+it for plugins in package folders, for plugins that import `ViceHook.dll` (also through another DLL), and when
 `enable_plugin_watch` is on, because plugins then run from copies. An older VISE ignores the
 export, so `vise_plugin_init` must also work without it.
 

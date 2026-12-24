@@ -81,6 +81,12 @@ int main(int argc, char** argv)
             *slot != reinterpret_cast<void*>(&factory))
             ++failures;
     }
+    // An early start after a stop() is a VISE restart in the running game: it does nothing.
+    vise_textures::start(runner, target, true);
+    std::vector<std::string> restart_logs;
+    vise_textures::drain_logs(restart_logs);
+    if (!restart_logs.empty() || *slot != reinterpret_cast<void*>(&factory))
+        ++failures;
     VirtualFree(image, 0, MEM_RELEASE);
     fs::remove_all(root);
     if (failures != 0)
