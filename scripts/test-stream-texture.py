@@ -368,6 +368,13 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(_tail_overlaps(wide), 0)
         self.assertEqual(_unique_addresses(wide, wide.tail - 1), wide.levels[wide.tail - 1].across * wide.levels[wide.tail - 1].down)
 
+    def test_64k_tile_order_of_16_byte_blocks(self):
+        # The order the game's own BC7 pools use: x0 y0 x1 y1, then y2 x2 y3 x3 and so on.
+        layout = ttpf.Layout(1024, 1024, 1, 99, 65536)
+        blocks = [_address(layout, layout.levels[0], x, y) // 16
+                  for x, y in ((1, 0), (0, 1), (2, 0), (0, 2), (0, 4), (4, 0), (0, 8), (8, 0))]
+        self.assertEqual(blocks, [1, 2, 4, 8, 16, 32, 64, 128])
+
     def test_tiled_128_and_tail_roundtrip(self):
         layout = ttpf.Layout(1024, 1024, 9, 72, 4096)
         levels = []

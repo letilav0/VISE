@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Pixelated BC3/BC5/BC7 textures (`scripts/stream-texture/ttpf.py`):** the 64 KiB tile order for 16-byte blocks was wrong, so textures made with `stream_texture.py` looked scrambled in small squares. Existing `.dgtex` files in these formats need to be made again.
 - **Weapon wheel restore (`core/src/item_catalog.cpp`):** after VISE has put the wheel's tables back once, weapons added later are taken out to the tables the game has then, not to the first ones.
 - **Item table copies are freed (`core/src/native_items.cpp`):** VISE frees its old copies of the game's item UI, tint and cost tables about ten seconds after a newer copy replaces them.
 - **ViceHook reload unload handlers on the script thread (`core/src/core_dll.cpp`, `core/include/vise/offline_core.hpp`, `compat/vicehook/src/vicehook_dll.cpp`, #466):** runs ViceHook plugin reloads inside the game's script-thread tick when the script hook is active and allows `nativeInit`/`nativePush64`/`nativeCall` inside `unloadHandlerRegister` callbacks executing on the script thread (while continuing to refuse off-thread natives on fallback/shutdown).
