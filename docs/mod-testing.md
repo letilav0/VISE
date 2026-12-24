@@ -24,6 +24,8 @@ FAIL tests/warp.test.luau > keeps the car
 
 The exit code is 0 when every test passed, 1 when one failed, and 2 when the run could not start (no tests, no runner).
 
+A [one-folder package](modding-guide.md#one-folder-packages-packagesid) works the same way: give the folder that holds `vise.mod.json`, named like its `id`, with the tests in `<id>/tests/`. The entry runs as in the game, with `require("@/x")`, `vise.mod` and `@/assets/`. A test reaches the package's modules as `require("<id>/x")`, its own copy of the module. `T.reload` only reloads flat scripts.
+
 ## Writing tests
 
 A mod made with `vise-manage new-mod <name> --lang luau` starts with `tests/<name>.test.luau`, two passing tests to build on.

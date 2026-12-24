@@ -78,6 +78,14 @@ expect(passing "did not finish within 0.5 seconds of game time")
 run_sample(passing 2 --tick 1e-300)
 expect(passing "--tick needs")
 
+# A one-folder package (vise.mod.json) runs as the game runs it; a trailing slash is the same folder.
+foreach(folder packaged packaged/)
+    run_sample("${folder}" 0)
+    expect(packaged "PASS tests/packaged.test.luau > runs the entry with its @/ modules")
+    expect(packaged "PASS tests/packaged.test.luau > tests a package module directly")
+    expect(packaged "2 passed, 0 failed (1 file)")
+endforeach()
+
 run_sample(empty 2)
 expect(empty "no tests found")
 

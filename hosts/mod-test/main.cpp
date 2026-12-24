@@ -1415,7 +1415,9 @@ Options parse_options(const std::vector<std::string>& args)
     if (o.mod.empty())
         usage("give the mod's scripts folder");
     std::error_code ec;
-    o.mod = fs::absolute(o.mod, ec);
+    o.mod = fs::absolute(o.mod, ec).lexically_normal();
+    if (o.mod.filename().empty())
+        o.mod = o.mod.parent_path();
     if (!fs::is_directory(o.mod, ec))
         usage("'" + utf8(o.mod) + "' is not a folder");
     if (o.tests.empty())
@@ -1441,10 +1443,20 @@ Options parse_options(const std::vector<std::string>& args)
     return o;
 }
 
+// A mod folder with a vise.mod.json is a one-folder package: it runs from
+// `<root>/packages/<id>/` beside the `<root>/scripts/` folder the runtime watches.
+bool is_package(const Options& o)
+{
+    std::error_code ec;
+    return fs::is_regular_file(o.mod / "vise.mod.json", ec);
+}
+
 // Copies the mod into the workspace: its files and folders, without dot-folders and the tests.
 void copy_mod(const Options& o, const fs::path& workspace)
 {
     std::error_code ec;
+    const fs::path into = is_package(o) ? workspace.parent_path() / "packages" / o.mod.filename() : workspace;
+    fs::create_directories(into, ec);
     for (const auto& entry : fs::directory_iterator(o.mod, ec)) {
         const auto name = entry.path().filename();
         const auto text = utf8(name);
@@ -1452,15 +1464,22 @@ void copy_mod(const Options& o, const fs::path& workspace)
             continue;
         ec.clear();
         if (entry.is_directory(ec)) {
-            fs::copy(entry.path(), workspace / name, fs::copy_options::recursive, ec);
+            fs::copy(entry.path(), into / name, fs::copy_options::recursive, ec);
         } else if (entry.is_regular_file(ec)) {
-            fs::copy_file(entry.path(), workspace / name, ec);
+            fs::copy_file(entry.path(), into / name, ec);
         }
         if (ec)
             throw std::runtime_error("could not copy '" + utf8(entry.path()) + "': " + ec.message());
     }
     // VISE's own modules, unless the mod brings its own copy.
     fs::create_directories(workspace / "lib", ec);
+    // Tests are flat scripts, where require("@/x") is not available: they reach the package's
+    // modules as require("<id>/x"). The package itself still only resolves "@/x".
+    if (is_package(o) && fs::is_directory(o.mod / "scripts" / "lib", ec)) {
+        fs::copy(o.mod / "scripts" / "lib", workspace / "lib" / o.mod.filename(), fs::copy_options::recursive, ec);
+        if (ec)
+            throw std::runtime_error("could not copy the package modules: " + ec.message());
+    }
     for (const auto& entry : fs::directory_iterator(o.lib, ec)) {
         if (entry.path().extension() != ".luau" || !entry.is_regular_file())
             continue;
@@ -1716,8 +1735,9 @@ FileOutcome run_file(const Options& o, const std::vector<vise::core::NativeMapEn
 #else
     const auto pid = static_cast<unsigned long>(getpid());
 #endif
-    const fs::path workspace =
+    const fs::path root =
         fs::temp_directory_path() / ("vise-mod-test-" + std::to_string(pid) + "-" + std::to_string(nonce));
+    const fs::path workspace = is_package(o) ? root / "scripts" : root;
     std::error_code ec;
     if (!fs::create_directories(workspace, ec)) {
         fail_file("could not make a workspace: " + ec.message());
@@ -1734,7 +1754,7 @@ FileOutcome run_file(const Options& o, const std::vector<vise::core::NativeMapEn
             else
                 fs::remove_all(path, ignored);
         }
-    } cleanup{workspace, o.keep};
+    } cleanup{root, o.keep};
 
     const auto stem = script_stem_for(test_file);
     try {
