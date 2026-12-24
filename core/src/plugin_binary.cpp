@@ -495,6 +495,16 @@ ViceHookBinary inspect_vicehook_binary(const std::filesystem::path& path)
     return ViceHookBinary::other;
 }
 
+bool exports_start_early(const std::filesystem::path& plugin)
+{
+    BinaryFile file(plugin);
+    if (!file.open())
+        return false;
+    const PeFile pe(file);
+    constexpr char name[] = "vise_plugin_start_early";
+    return pe.is_dll() && pe.find_export(name, sizeof(name)) == 1;
+}
+
 bool directly_imports_vicehook(const std::filesystem::path& plugin)
 {
     BinaryFile file(plugin);

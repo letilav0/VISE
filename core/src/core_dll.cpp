@@ -5485,6 +5485,58 @@ std::filesystem::path utf8_to_path(std::string_view utf8)
     return std::filesystem::path(u8);
 }
 
+// Calls the vise_plugin_start_early export of the plugins that have one. Only
+// the files' export tables are read for the others.
+void start_plugins_early(const std::filesystem::path& root_path, const vise::core::CoreConfig& config,
+                         const vise::core::MappedImageMatch& match, std::string_view build)
+{
+    struct Call {
+        vise_plugin_start_early_fn start = nullptr;
+        vise_target_image_info_v1 image{};
+    };
+    const auto declared = vise::mod_package::declared_package_plugins(vise::mod_package::scan_packages(
+        vise::mod_package::packages_root_for_scripts(root_path, config.scripts_dir)));
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(root_path / utf8_to_path(config.plugins_dir), ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const auto& path = it->path();
+        std::error_code status_ec;
+        if (_wcsicmp(path.extension().c_str(), L".asi") != 0 ||
+            !std::filesystem::is_regular_file(it->symlink_status(status_ec)) ||
+            !vise::offline::detail::exports_start_early(path) ||
+            vise::offline::detail::directly_imports_vicehook(path)) {
+            continue;
+        }
+        const auto name = path_to_utf8(path.filename());
+        // The normal load takes the package's file instead of this one.
+        if (std::any_of(declared.begin(), declared.end(), [&](const auto& item) {
+                return vise::mod_package::same_plugin_filename(item.filename, name);
+            })) {
+            continue;
+        }
+        const HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (!module)
+            continue; // the normal load reports why
+        Call call{reinterpret_cast<vise_plugin_start_early_fn>(
+            GetProcAddress(module, "vise_plugin_start_early"))};
+        call.image.size = sizeof(call.image);
+        call.image.coff_timestamp = match.identity.coff_timestamp;
+        call.image.base_address = static_cast<uint64_t>(match.base_address);
+        call.image.image_size = match.identity.image_size;
+        call.image.build = {build.data(), build.size()};
+        const auto fault = vise::core::invoke_guarded(
+            [](void* user) {
+                const auto& c = *static_cast<const Call*>(user);
+                c.start(&c.image);
+            },
+            &call);
+        if (fault.faulted)
+            log_runtime_fault("vise_plugin_start_early of '" + name + "' faulted: ", nullptr, fault);
+        else
+            log_runtime_message(VISE_LOG_INFO, "plugin '" + name + "' started before the game");
+    }
+}
+
 std::string format_hex_u32(uint32_t value)
 {
     static constexpr char digits[] = "0123456789ABCDEF";
@@ -7912,6 +7964,11 @@ private:
                                                             : create_plain_error));
                 }
             }
+
+            // The normal load below finds the same modules. With the plugin watch
+            // on, plugins run from copies, so there it isn't possible.
+            if (!config.enable_plugin_watch)
+                start_plugins_early(root_path, config, *match, matched_profile->build);
 
             // Declared before the registry so they outlive it: VISE::_SHOW_HINT's,
             // VISE::_SET_INTERACTION_PROMPT_TEXT's, VISE::_SET_TEXT_LABEL's and

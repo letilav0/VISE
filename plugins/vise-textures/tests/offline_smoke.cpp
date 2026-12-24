@@ -58,6 +58,10 @@ int main(int argc, char** argv) {
         FreeLibrary(mod);
         return fail("missing vise_plugin_init or vise_plugin_shutdown export");
     }
+    if (GetProcAddress(mod, "vise_plugin_start_early") == nullptr) {
+        FreeLibrary(mod);
+        return fail("missing vise_plugin_start_early export");
+    }
 
     SmokeLogState logs{};
     {

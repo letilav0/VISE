@@ -514,8 +514,10 @@ bool patch_slot(void** slot, void* fn) {
     return true;
 }
 
+void** factory_slot() { return reinterpret_cast<void**>(g_game + kGetFactoryIatRva); }
+
 std::string install_ds_hooks() {
-    auto* const iat = reinterpret_cast<void**>(g_game + kGetFactoryIatRva);
+    void** const iat = factory_slot();
     if (!readable_ptr(iat, sizeof(void*), false)) {
         return "the game's DirectStorage import is not readable";
     }
@@ -558,6 +560,69 @@ std::string install_ds_hooks() {
     }
     g_enqueue_slot = &qm[kEnqueueSlot];
     return {};
+}
+
+// ---- start before the game ----------------------------------------------------------------------
+using GetFactoryRaw = HRESULT (*)(const GUID*, void**);
+std::atomic<GetFactoryRaw> g_real_factory{nullptr};
+std::atomic<bool> g_early_done{false};
+std::once_flag g_early_once;
+std::string g_early_error;
+bool g_before_game = false;
+
+void hook_early(const char* when) {
+    std::call_once(g_early_once, [when] {
+        // install_ds_hooks calls through the import slot, so the original goes back first.
+        patch_slot(factory_slot(), reinterpret_cast<void*>(g_real_factory.load()));
+        g_early_error = install_ds_hooks();
+        log_line(format("DirectStorage hooks set %s, at %.2f s", when, secs()));
+        g_early_done.store(true, std::memory_order_release);
+    });
+}
+
+HRESULT first_get_factory(const GUID* iid, void** out) noexcept {
+    try {
+        if (!g_stop.load(std::memory_order_acquire)) {
+            hook_early("on the game's first DirectStorage call");
+        }
+    } catch (...) {
+    }
+    return g_real_factory.load()(iid, out);
+}
+
+std::string install_before_game() {
+    const auto wait = [](int ms) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        return !g_stop.load(std::memory_order_acquire);
+    };
+    // The runner may still be binding the imports.
+    void** const slot = factory_slot();
+    const ULONGLONG begin = GetTickCount64();
+    while (!readable_ptr(slot, sizeof(void*), false) ||
+           !readable_ptr(reinterpret_cast<const void*>(word_at(slot)), 1, true)) {
+        if (GetTickCount64() - begin > 60000u) {
+            return "the game's DirectStorage import was never bound";
+        }
+        if (!wait(1)) {
+            return "stopped";
+        }
+    }
+    g_real_factory.store(reinterpret_cast<GetFactoryRaw>(word_at(slot)));
+    if (!patch_slot(slot, reinterpret_cast<void*>(&first_get_factory))) {
+        return "cannot change the game's DirectStorage import";
+    }
+    log_line(format("ready before the game's first DirectStorage call, at %.2f s", secs()));
+    for (int i = 0; i < 6000 && !g_early_done.load(std::memory_order_acquire); ++i) {
+        if (!wait(5)) {
+            // Only if it is still ours: hook_early may be putting it back too, with the same value.
+            if (word_at(slot) == reinterpret_cast<std::uint64_t>(&first_get_factory)) {
+                patch_slot(slot, reinterpret_cast<void*>(g_real_factory.load()));
+            }
+            return "stopped";
+        }
+    }
+    hook_early("late: the game made no call for 30 s");
+    return g_early_error;
 }
 
 void remove_ds_hooks() {
@@ -671,13 +736,17 @@ void worker() {
  try {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     std::string error = "not tried";
-    for (int tries = 0; !g_stop.load(std::memory_order_relaxed) && tries < 120; ++tries) {
-        error = install_ds_hooks();
-        if (error.empty()) {
-            break;
-        }
-        for (int i = 0; i < 10 && !g_stop.load(std::memory_order_relaxed); ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (g_before_game) {
+        error = install_before_game();
+    } else {
+        for (int tries = 0; !g_stop.load(std::memory_order_relaxed) && tries < 120; ++tries) {
+            error = install_ds_hooks();
+            if (error.empty()) {
+                break;
+            }
+            for (int i = 0; i < 10 && !g_stop.load(std::memory_order_relaxed); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
         }
     }
     if (!error.empty()) {
@@ -902,7 +971,11 @@ void stage_dgtex(const std::vector<std::filesystem::path>& paths, StockPoolReade
 
 }  // namespace
 
-void start(const std::filesystem::path& base_dir, const TargetImage& target) {
+void start(const std::filesystem::path& base_dir, const TargetImage& target, bool before_game) {
+    if (g_before_game && !g_stop.load(std::memory_order_acquire)) {
+        return;  // running since before the game
+    }
+    g_before_game = before_game;
     g_t0 = GetTickCount64();
     g_sets = {};
     g_set_owner = 0;

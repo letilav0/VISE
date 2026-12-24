@@ -59,12 +59,32 @@ void flush_logs(const vise_host_api_v1* host) {
     }
 }
 
+vise_textures::TargetImage target_from(const vise_target_image_info_v1& image) {
+    vise_textures::TargetImage target{};
+    target.available = true;
+    target.base = static_cast<std::uintptr_t>(image.base_address);
+    target.image_size = image.image_size;
+    target.timestamp = image.coff_timestamp;
+    if (image.build.data != nullptr) {
+        target.build = std::string(vise::view(image.build));
+    }
+    return target;
+}
+
 void VISE_CALL on_tick(void* /*user*/, double /*dt_seconds*/) {
     vise_textures::tick();
     flush_logs(g_host);
 }
 
 }  // namespace
+
+// The game opens its texture pools before vise_plugin_init, which then only adds the tick.
+VISE_PLUGIN_START_EARLY(const vise_target_image_info_v1* image) {
+    try {
+        vise_textures::start(resolve_base_dir(current_module_dir()), target_from(*image), true);
+    } catch (...) {
+    }
+}
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     const vise::Host api(host);
@@ -87,13 +107,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     vise_target_image_info_v1 image{};
     image.size = sizeof(image);
     if (api.target_image(&image) == VISE_OK) {
-        target.available = true;
-        target.base = static_cast<std::uintptr_t>(image.base_address);
-        target.image_size = image.image_size;
-        target.timestamp = image.coff_timestamp;
-        if (image.build.data != nullptr) {
-            target.build = std::string(vise::view(image.build));
-        }
+        target = target_from(image);
     }
 
     try {

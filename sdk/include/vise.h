@@ -702,6 +702,13 @@ typedef vise_status_t (VISE_CALL *vise_plugin_entry_fn)(
  * after init has returned VISE_OK, before the session or module is destroyed. */
 typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
 
+/* Optional vise_plugin_start_early export, for hooks that must be in place
+ * before the game reads its startup files. Called once, as soon as VISE has
+ * found the game in memory and seconds before vise_plugin_init. There is no
+ * host table yet: only the image is known. Keep it short; the game does not
+ * wait for it. *image and its build view are valid during the call only. */
+typedef void (VISE_CALL *vise_plugin_start_early_fn)(const vise_target_image_info_v1 *image);
+
 #ifdef __cplusplus
 #define VISE_PLUGIN_ENTRY_LINKAGE extern "C"
 #else
@@ -713,6 +720,9 @@ typedef void (VISE_CALL *vise_plugin_shutdown_fn)(const vise_host_api_v1 *host);
 
 #define VISE_PLUGIN_SHUTDOWN \
     VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_shutdown
+
+#define VISE_PLUGIN_START_EARLY \
+    VISE_PLUGIN_ENTRY_LINKAGE VISE_PLUGIN_EXPORT void VISE_CALL vise_plugin_start_early
 
 static inline int vise_handle_valid(vise_handle_t handle)
 {

@@ -15,6 +15,7 @@ enum class ViceHookBinary { other, external, vise_bridge };
 
 ViceHookBinary inspect_vicehook_binary(const std::filesystem::path& path);
 bool directly_imports_vicehook(const std::filesystem::path& plugin);
+bool exports_start_early(const std::filesystem::path& plugin);
 // With upstream_error, also validate every reachable ViceHook import against
 // the provider retained by the host. The first unsafe import sets the error.
 bool imports_vicehook(const std::filesystem::path& plugin,

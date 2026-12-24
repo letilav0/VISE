@@ -37,6 +37,22 @@ through shutdown. Dispatch is paused. The callback can log and unregister
 but cannot register new ticks. A failed init must release any resources it
 owns before returning.
 
+A plugin may also export `vise_plugin_start_early` with the `VISE_PLUGIN_START_EARLY`
+macro (Windows only), for hooks that must be in place before the game reads its startup
+files:
+
+```c
+VISE_PLUGIN_START_EARLY(const vise_target_image_info_v1 *image);
+```
+
+VISE calls it once, as soon as it has found the game in memory. That is seconds before
+`vise_plugin_init`, which still runs as usual. There is no host table yet, so the plugin
+cannot log or register anything, and it must keep what it needs until init. The game does
+not wait for the call, so keep it short. `image` is valid during the call only. VISE skips
+it for plugins in package folders, for plugins that import `ViceHook.dll`, and when
+`enable_plugin_watch` is on, because plugins then run from copies. An older VISE ignores the
+export, so `vise_plugin_init` must also work without it.
+
 On Windows the calling convention is `__cdecl`. On x64 that is the platform default, so MSVC and Clang agree. Use `VISE_PLUGIN_EXPORT` (or the `VISE_PLUGIN_ENTRY` macro) so the function actually shows up in the export table.
 
 ## Strings and handles
