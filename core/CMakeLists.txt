@@ -4,6 +4,7 @@ add_library(vise_offline_core STATIC
     src/code_locator.cpp
     src/core_config.cpp
     src/dev_bridge.cpp
+    src/entity_pools.cpp
     src/shop_catalog.cpp
     src/entry_hook.cpp
     src/fault_guard.cpp
@@ -19,6 +20,7 @@ add_library(vise_offline_core STATIC
     src/game_ui.cpp
     src/map_rows.cpp
     src/game_watchdog.cpp
+    src/bink_skip.cpp
     src/qol_worker.cpp
     src/frag_breaking.cpp
     src/gps_route.cpp
@@ -39,8 +41,10 @@ add_library(vise_offline_core STATIC
     src/model_outfits.cpp
     src/outfit_items.cpp
     src/vehicle_create.cpp
+    src/vehicle_handling_natives.cpp
     src/vehicle_mod_shop.cpp
     src/vehicle_part_params.cpp
+    src/pose_weapon_natives.cpp
     src/timecycle_vars.cpp
     src/inline_hook.cpp
     src/jump_hook.cpp

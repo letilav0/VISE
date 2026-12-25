@@ -4,6 +4,7 @@
 #include <vise/core_config.hpp>
 #include <vise/update_reminder.hpp>
 #include <vise/overlay_boot_gate.hpp>
+#include <vise/bink_skip.hpp>
 #include <vise/qol_worker.hpp>
 #include <vise/dev_bridge.hpp>
 #include <vise/compat/vicehook_host.hpp>
@@ -45,7 +46,9 @@
 #include <vise/offline_core.hpp>
 #include <vise/ped_spawn.hpp>
 #include <vise/tracked_spawn.hpp>
+#include <vise/vehicle_handling_natives.hpp>
 #include <vise/vehicle_part_params.hpp>
+#include <vise/entity_pools.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
 #include <vise/program_task_cache.hpp>
@@ -56,6 +59,7 @@
 #include <vise/script_tick_scheduler.hpp>
 #include <vise/anim_pose.hpp>
 #include <vise/item_catalog.hpp>
+#include <vise/pose_weapon_natives.hpp>
 #include <vise/weapon_register.hpp>
 #include <vise/shop_catalog.hpp>
 #include <vise/native_items.hpp>
@@ -1808,6 +1812,42 @@ void log_vehicle_part_params_fault(const char* step,
     }
 }
 
+// VISE::_*_VEHICLE_HANDLING* / _GET_VEHICLE_MOD_KIT_* turns itself off after a fault; this says where.
+void log_vehicle_handling_natives_fault(const char* step,
+                                        const void* target,
+                                        const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string("VISE::_*_VEHICLE_HANDLING* / _GET_VEHICLE_MOD_KIT_*: game ") +
+                              step +
+                              " faulted; vehicle handling and mod-kit helpers are off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// VISE::_POOL_* turns itself off after a fault in game GUID helpers; this says where.
+void log_entity_pools_fault(const char* step,
+                            const void* target,
+                            const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string("VISE::_POOL_*: game ") + step +
+                              " faulted; entity pool introspection is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+std::atomic<uint64_t> g_entity_pools_image_base{0u};
+std::atomic<uint32_t> g_entity_pools_image_size{0u};
+
+bool entity_pools_is_exec(uintptr_t addr) noexcept
+{
+    const uint64_t base = g_entity_pools_image_base.load(std::memory_order_acquire);
+    const uint32_t size = g_entity_pools_image_size.load(std::memory_order_acquire);
+    return base != 0u && size != 0u && is_exec_in_image_bounds(addr, base, size);
+}
 // VISE::_GIVE_ITEM_TO_PED turns itself off after a fault; this says where.
 void log_item_give_fault(const char* step,
                          const void* target,
@@ -1877,13 +1917,20 @@ std::string offer_text_messages(const vise::core::TextMessagesHook& hook,
 // A token is bound to the current script program. Share the scheduler's
 // incremental discovery with spawns so the script thread scans each program
 // once, and revalidate the live record before submitting an async task.
+using SpawnRegionCache = vise::core::ScriptMemoryCache<128u>;
+
 struct SpawnMemoryState {
     uint64_t image_base = 0u;
     uint32_t image_size = 0u;
     uint64_t epoch = 0u;
-    vise::core::ScriptMemoryCache<> regions{};
+    SpawnRegionCache regions{};
     vise::core::ScriptTaskTokenCache<8u> fallback_tokens{};
     int32_t collector_slot = -1;
+    // Active-tick collector cache: valid only while g_active_script_thread
+    // matches tick_thread inside a single script_tick_detour dispatch, and
+    // cleared immediately on exit or on any memory fault.
+    uintptr_t tick_thread = 0u;
+    uintptr_t tick_collector_owner = 0u;
 };
 
 SpawnMemoryState& spawn_memory() noexcept
@@ -1926,7 +1973,10 @@ bool spawn_readable(uintptr_t addr, std::size_t size) noexcept
 
 void clear_spawn_regions() noexcept
 {
-    spawn_memory().regions.clear();
+    auto& mem = spawn_memory();
+    mem.regions.clear();
+    mem.tick_thread = 0u;
+    mem.tick_collector_owner = 0u;
 }
 
 uintptr_t read_tls_block(int32_t slot) noexcept
@@ -1963,17 +2013,24 @@ uintptr_t program_via_tls_slot(int32_t slot) noexcept
     std::memcpy(&vtbl, reinterpret_cast<const void*>(ctx), sizeof(vtbl));
     const uintptr_t image_base = g_script_bridge.image_base;
     const uint32_t image_size = g_script_bridge.image_size;
-    constexpr uintptr_t getter_end = 0x20u + sizeof(uintptr_t);
-    if (image_base == 0u || image_size < getter_end || vtbl < image_base ||
-        vtbl - image_base > image_size - getter_end ||
-        !spawn_readable(vtbl + 0x20u, sizeof(uintptr_t)))
-        return 0u;
     uintptr_t get_program = 0u;
-    std::memcpy(&get_program, reinterpret_cast<const void*>(vtbl + 0x20u),
-                sizeof(get_program));
-    if (get_program < image_base || get_program - image_base >= image_size ||
-        !spawn_memory().regions.contains(get_program, 1u, true, query_spawn_region) ||
-        !has_readable_script_frame_stack(ctx))
+    if (g_active_script_thread != 0u && vtbl != 0u &&
+        vtbl == g_script_bridge.cached_vtbl &&
+        g_script_bridge.cached_get_program_fn != 0u) {
+        get_program = g_script_bridge.cached_get_program_fn;
+    } else {
+        constexpr uintptr_t getter_end = 0x20u + sizeof(uintptr_t);
+        if (image_base == 0u || image_size < getter_end || vtbl < image_base ||
+            vtbl - image_base > image_size - getter_end ||
+            !spawn_readable(vtbl + 0x20u, sizeof(uintptr_t)))
+            return 0u;
+        std::memcpy(&get_program, reinterpret_cast<const void*>(vtbl + 0x20u),
+                    sizeof(get_program));
+        if (get_program < image_base || get_program - image_base >= image_size ||
+            !spawn_memory().regions.contains(get_program, 1u, true, query_spawn_region))
+            return 0u;
+    }
+    if (!has_readable_script_frame_stack(ctx))
         return 0u;
     return reinterpret_cast<uintptr_t (*)(uintptr_t)>(get_program)(ctx);
 }
@@ -1995,7 +2052,7 @@ struct TaskScanReader {
     uintptr_t table;
     uint32_t count;
     unsigned queries_left = 2u;
-    vise::core::ScriptMemoryCache<>& regions = spawn_memory().regions;
+    SpawnRegionCache& regions = spawn_memory().regions;
 
     vise::core::TaskReadResult read(uintptr_t addr, void* out, std::size_t size) noexcept
     {
@@ -2119,7 +2176,11 @@ uint32_t find_script_task_token_impl(std::size_t type) noexcept
     TaskTokenLookup lookup{type};
     const auto report = vise::core::invoke_guarded(scan_script_task_token, &lookup);
     if (report.faulted) {
-        spawn_memory().regions.clear();
+        clear_spawn_regions();
+        if (g_active_script_thread != 0u) {
+            g_script_bridge.cached_vtbl = 0u;
+            g_script_bridge.cached_get_program_fn = 0u;
+        }
         if (lookup.scan)
             lookup.scan->restart();
         return 0u;
@@ -2198,14 +2259,25 @@ CollectorLookup guarded_ped_collector(int32_t slot) noexcept
 
 uintptr_t ped_collector() noexcept
 {
-    struct SlotProbe { int32_t slot = -1; } preferred;
-    const auto report = vise::core::invoke_guarded([](void* user) {
-        reconsider_zeroed_title_tls_index();
-        static_cast<SlotProbe*>(user)->slot = title_tls_slot();
-    }, &preferred);
-    if (report.faulted) {
-        clear_spawn_regions();
-        return 0u;
+    auto& mem = spawn_memory();
+    if (g_active_script_thread != 0u &&
+        mem.tick_thread == g_active_script_thread &&
+        mem.tick_collector_owner != 0u) {
+        return mem.tick_collector_owner;
+    }
+
+    int32_t preferred_slot = g_title_load_slot.load(std::memory_order_acquire);
+    if (preferred_slot < 0) {
+        struct SlotProbe { int32_t slot = -1; } preferred;
+        const auto report = vise::core::invoke_guarded([](void* user) {
+            reconsider_zeroed_title_tls_index();
+            static_cast<SlotProbe*>(user)->slot = title_tls_slot();
+        }, &preferred);
+        if (report.faulted) {
+            clear_spawn_regions();
+            return 0u;
+        }
+        preferred_slot = preferred.slot;
     }
     struct SlotCache {
         uint64_t epoch = 0u;
@@ -2216,26 +2288,34 @@ uintptr_t ped_collector() noexcept
     const auto epoch = g_script_bridge.memory_epoch.load(std::memory_order_acquire);
     if (cache.epoch != epoch)
         cache = {epoch};
-    auto& cached_slot = spawn_memory().collector_slot;
+    auto& cached_slot = mem.collector_slot;
+
+    const auto remember_tick_owner = [&](uintptr_t owner) noexcept -> uintptr_t {
+        if (owner != 0u && g_active_script_thread != 0u) {
+            mem.tick_thread = g_active_script_thread;
+            mem.tick_collector_owner = owner;
+        }
+        return owner;
+    };
 
     // A resolved redirect or nonzero PE index names the actual title slot.
     // Only the unresolved/zero-index case needs a foreign-slot fallback.
     const bool authoritative = g_title_load_slot.load(std::memory_order_acquire) >= 0 ||
-                               preferred.slot > 0;
-    const int32_t first = !authoritative && cached_slot >= 0 ? cached_slot : preferred.slot;
+                               preferred_slot > 0;
+    const int32_t first = !authoritative && cached_slot >= 0 ? cached_slot : preferred_slot;
     const auto found = guarded_ped_collector(first);
     if (found.owner != 0u || found.current_context) {
         cached_slot = first;
-        return found.owner;
+        return remember_tick_owner(found.owner);
     }
     if (authoritative)
         return 0u;
     cached_slot = -1;
-    if (first != preferred.slot) {
-        const auto alternative = guarded_ped_collector(preferred.slot);
+    if (first != preferred_slot) {
+        const auto alternative = guarded_ped_collector(preferred_slot);
         if (alternative.owner != 0u || alternative.current_context) {
-            cached_slot = preferred.slot;
-            return alternative.owner;
+            cached_slot = preferred_slot;
+            return remember_tick_owner(alternative.owner);
         }
     }
     // Bound recovery even when a host's title slot has not been published.
@@ -2246,12 +2326,12 @@ uintptr_t ped_collector() noexcept
     for (unsigned attempt = 0u; attempt < 4u; ++attempt) {
         const int32_t slot = cache.next_slot;
         cache.next_slot = (cache.next_slot + 1) % 128;
-        if (slot == first || slot == preferred.slot)
+        if (slot == first || slot == preferred_slot)
             continue;
         const auto candidate = guarded_ped_collector(slot);
         if (candidate.owner != 0u || candidate.current_context) {
             cached_slot = slot;
-            return candidate.owner;
+            return remember_tick_owner(candidate.owner);
         }
     }
     return 0u;
@@ -2281,7 +2361,7 @@ bool ped_task_finished(uintptr_t owner, uint32_t handle) noexcept
         p.finished = read_ped_field(strong_target(p.owner, p.handle), 0x12u, status) && status >= 5u;
     }, &probe);
     if (report.faulted)
-        spawn_memory().regions.clear();
+        clear_spawn_regions();
     return !report.faulted && probe.finished;
 }
 
@@ -2318,7 +2398,7 @@ bool probe_async_entity_task(uintptr_t owner, uint32_t handle,
         }
     }, &probe);
     if (report.faulted) {
-        spawn_memory().regions.clear();
+        clear_spawn_regions();
         return false;
     }
     if (!probe.ok)
@@ -2442,7 +2522,7 @@ bool read_title_code(uintptr_t addr, void* out, std::size_t size) noexcept
         }, &copy);
         if (!report.faulted)
             return true;
-        spawn_memory().regions.clear();
+        clear_spawn_regions();
         return false;
     }
     SIZE_T copied = 0u;
@@ -2542,8 +2622,9 @@ std::string offer_ped_spawn(const vise::core::LocatorResult& located,
 {
     // These addresses are verified for 1.0.2.1 only; another build gets no
     // native rather than a call into whatever now sits at these RVAs.
-    constexpr uint32_t create_ped_rva = 0x04BC8DC0u;   // PED::_CREATE_PED_OUTFIT
-    constexpr uint32_t request_model_rva = 0x04461060u; // STREAMING::REQUEST_MODEL
+    constexpr uint32_t create_ped_rva = 0x04BC8DC0u;      // PED::_CREATE_PED_OUTFIT
+    constexpr uint32_t request_model_rva = 0x04461060u;   // STREAMING::REQUEST_MODEL
+    constexpr uint32_t has_model_loaded_rva = 0x044695E0u; // STREAMING::HAS_MODEL_LOADED
     if (!located.ok)
         return located.error.empty() ? "task holder helpers did not match the verified build" : located.error;
     if (located.rva("pin_task") != 0x0381A110u ||
@@ -2556,6 +2637,7 @@ std::string offer_ped_spawn(const vise::core::LocatorResult& located,
         return "task release helper is not executable game code";
     const uint64_t create_ped = image_base + create_ped_rva;
     const uint64_t request_model = image_base + request_model_rva;
+    const uint64_t has_model_loaded = image_base + has_model_loaded_rva;
     const uint64_t pin_task = image_base + pin_task_rva;
     if (!is_exec_in_image_bounds(create_ped, image_base, image_size))
         return "PED::_CREATE_PED_OUTFIT is not executable game code";
@@ -2567,6 +2649,10 @@ std::string offer_ped_spawn(const vise::core::LocatorResult& located,
 
     state.game.create_ped = reinterpret_cast<void*>(create_ped);
     state.game.request_model = reinterpret_cast<void*>(request_model);
+    state.game.has_model_loaded =
+        is_exec_in_image_bounds(has_model_loaded, image_base, image_size)
+            ? reinterpret_cast<void*>(has_model_loaded)
+            : nullptr;
     state.collector = &ped_collector;
     state.finished = &ped_task_finished;
     state.unpin_task = reinterpret_cast<void (*)(void*, void*)>(unpin_task);
@@ -2583,6 +2669,9 @@ std::string offer_ped_spawn(const vise::core::LocatorResult& located,
         state.game = {};
         return "it could not be registered";
     }
+    // Register VISE::_CREATE_PED_POLL eagerly at startup so the first spawn
+    // never mutates or rehashes NativeRegistry on the game script thread.
+    (void)vise::core::register_ped_spawn_poll(registry, state);
     return {};
 }
 
@@ -2594,8 +2683,9 @@ std::string offer_object_spawn(const vise::core::LocatorResult& located,
 {
     // These addresses are verified for 1.0.2.1 only; another build gets no
     // native rather than a call into whatever now sits at these RVAs.
-    constexpr uint32_t create_object_rva = 0x04C129C0u; // OBJECT::CREATE_OBJECT_NO_OFFSET
-    constexpr uint32_t request_model_rva = 0x04461060u; // STREAMING::REQUEST_MODEL
+    constexpr uint32_t create_object_rva = 0x04C129C0u;   // OBJECT::CREATE_OBJECT_NO_OFFSET
+    constexpr uint32_t request_model_rva = 0x04461060u;   // STREAMING::REQUEST_MODEL
+    constexpr uint32_t has_model_loaded_rva = 0x044695E0u; // STREAMING::HAS_MODEL_LOADED
     if (!located.ok)
         return located.error.empty() ? "task holder helpers did not match the verified build" : located.error;
     if (located.rva("pin_task") != 0x0381A110u ||
@@ -2608,6 +2698,7 @@ std::string offer_object_spawn(const vise::core::LocatorResult& located,
         return "task release helper is not executable game code";
     const uint64_t create_object = image_base + create_object_rva;
     const uint64_t request_model = image_base + request_model_rva;
+    const uint64_t has_model_loaded = image_base + has_model_loaded_rva;
     const uint64_t pin_task = image_base + pin_task_rva;
     if (!is_exec_in_image_bounds(create_object, image_base, image_size))
         return "OBJECT::CREATE_OBJECT_NO_OFFSET is not executable game code";
@@ -2619,6 +2710,10 @@ std::string offer_object_spawn(const vise::core::LocatorResult& located,
 
     state.game.create_object = reinterpret_cast<void*>(create_object);
     state.game.request_model = reinterpret_cast<void*>(request_model);
+    state.game.has_model_loaded =
+        is_exec_in_image_bounds(has_model_loaded, image_base, image_size)
+            ? reinterpret_cast<void*>(has_model_loaded)
+            : nullptr;
     state.collector = &ped_collector;
     state.finished = &ped_task_finished;
     state.unpin_task = reinterpret_cast<void (*)(void*, void*)>(unpin_task);
@@ -2634,6 +2729,7 @@ std::string offer_object_spawn(const vise::core::LocatorResult& located,
         state.game = {};
         return "it could not be registered";
     }
+    (void)vise::core::register_object_spawn_poll(registry, state);
     return {};
 }
 
@@ -2683,7 +2779,8 @@ std::string offer_tracked_spawn(const vise::core::LocatorResult& located,
                                 vise::core::TrackedSpawnNative& state,
                                 vise::core::NativeRegistry& registry)
 {
-    constexpr uint32_t request_model_rva = 0x04461060u; // STREAMING::REQUEST_MODEL
+    constexpr uint32_t request_model_rva = 0x04461060u;    // STREAMING::REQUEST_MODEL
+    constexpr uint32_t has_model_loaded_rva = 0x044695E0u; // STREAMING::HAS_MODEL_LOADED
     if (!located.ok)
         return located.error.empty() ? "task holder helpers did not match the verified build" : located.error;
     if (located.rva("pin_task") != 0x0381A110u ||
@@ -2692,6 +2789,7 @@ std::string offer_tracked_spawn(const vise::core::LocatorResult& located,
     const uint64_t pin_task = image_base + *located.rva("pin_task");
     const uint64_t unpin_task = image_base + *located.rva("unpin_task");
     const uint64_t request_model = image_base + request_model_rva;
+    const uint64_t has_model_loaded = image_base + has_model_loaded_rva;
     if (!is_exec_in_image_bounds(unpin_task, image_base, image_size) ||
         !is_exec_in_image_bounds(image_base + *located.rva("release_handle"), image_base, image_size))
         return "task release helper is not executable game code";
@@ -2702,6 +2800,10 @@ std::string offer_tracked_spawn(const vise::core::LocatorResult& located,
     note_title_tls_load(pin_task);
 
     state.request_model = reinterpret_cast<void*>(request_model);
+    state.has_model_loaded =
+        is_exec_in_image_bounds(has_model_loaded, image_base, image_size)
+            ? reinterpret_cast<void*>(has_model_loaded)
+            : nullptr;
     state.natives = &registry;
     state.find_ped_task_token = &find_ped_task_token_impl;
     state.find_vehicle_task_token = &find_vehicle_task_token_impl;
@@ -2762,6 +2864,132 @@ std::string offer_vehicle_part_params(uint64_t image_base,
 
     if (vise::core::register_vehicle_part_param_natives(registry, state) != VISE_OK) {
         state.natives = nullptr;
+        return "it could not be registered";
+    }
+    return {};
+}
+
+std::string offer_vehicle_handling_natives(uint64_t image_base,
+                                           uint32_t image_size,
+                                           uint32_t coff_timestamp,
+                                           vise::core::VehicleHandlingNativesState& state,
+                                           vise::core::NativeRegistry& registry)
+{
+    if (image_size < vise::core::kGameImageSize_1_0_2_1)
+        return "mapped game image is smaller than build 1.0.2.1";
+
+    const uint64_t resolve_addr = image_base + vise::core::vehicle_handling_resolve_rva;
+    const uint64_t c1e_addr = image_base + vise::core::vehicle_ecs_c1e_getter_rva;
+    if (!is_exec_in_image_bounds(resolve_addr, image_base, image_size) ||
+        !is_exec_in_image_bounds(c1e_addr, image_base, image_size)) {
+        return "CVehicle* resolver or CVehicleECS_C1E getter is not executable game code";
+    }
+
+    if (vise::core::vehicle_ecs_components_per_entity_rva + sizeof(uint32_t) > image_size ||
+        vise::core::vehicle_ecs_index_table_rva + sizeof(uintptr_t) > image_size ||
+        vise::core::vehicle_ecs_pools_rva + sizeof(uintptr_t) > image_size ||
+        vise::core::kItemDatabaseBaseRva + sizeof(uintptr_t) > image_size ||
+        vise::core::kModKitCatalogRva + sizeof(uintptr_t) > image_size) {
+        return "CVehicleECS or mod-kit catalog globals fall outside the game image";
+    }
+
+    uint8_t resolve_sig[12]{};
+    uint8_t c1e_sig[16]{};
+    if (!vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(resolve_addr),
+                                                   resolve_sig, sizeof(resolve_sig)) ||
+        !vise::core::vehicle_handling_resolve_prologue_matches(resolve_sig, sizeof(resolve_sig))) {
+        return "CVehicle* resolver prologue did not match build 1.0.2.1";
+    }
+    if (!vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(c1e_addr),
+                                                   c1e_sig, sizeof(c1e_sig)) ||
+        !vise::core::vehicle_ecs_c1e_prologue_matches(c1e_sig, sizeof(c1e_sig))) {
+        return "CVehicleECS_C1E prologue did not match build 1.0.2.1";
+    }
+
+    state.natives = &registry;
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.resolve_vehicle = reinterpret_cast<uintptr_t (*)(const uint64_t*)>(resolve_addr);
+    state.ecs_components_per_entity_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_ecs_components_per_entity_rva);
+    state.ecs_index_table_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_ecs_index_table_rva);
+    state.ecs_pools_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_ecs_pools_rva);
+    state.image_base = reinterpret_cast<const void*>(static_cast<uintptr_t>(image_base));
+    state.image_size = image_size;
+    state.coff_timestamp = coff_timestamp;
+    state.mod_kit_view = {};
+    state.get_wheel = nullptr;
+    state.set_wheel_runtime_height = nullptr;
+    state.set_wheel_visual_height = nullptr;
+    state.on_fault = &log_vehicle_handling_natives_fault;
+    state.clear_overrides();
+    state.disabled.store(false, std::memory_order_release);
+
+    const uint64_t get_wheel_addr = image_base + vise::core::vehicle_ecs_wheel_get_rva;
+    const uint64_t set_height_addr = image_base + vise::core::vehicle_wheel_height_set_rva;
+    const uint64_t set_visual_addr = image_base + vise::core::vehicle_wheel_visual_height_set_rva;
+    uint8_t wheel_sig[12]{};
+    uint8_t height_sig[10]{};
+    uint8_t visual_sig[16]{};
+    if (is_exec_in_image_bounds(get_wheel_addr, image_base, image_size) &&
+        is_exec_in_image_bounds(set_height_addr, image_base, image_size) &&
+        is_exec_in_image_bounds(set_visual_addr, image_base, image_size) &&
+        vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(get_wheel_addr),
+                                                  wheel_sig, sizeof(wheel_sig)) &&
+        vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(set_height_addr),
+                                                  height_sig, sizeof(height_sig)) &&
+        vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(set_visual_addr),
+                                                  visual_sig, sizeof(visual_sig)) &&
+        vise::core::vehicle_wheel_height_prologues_match(
+            wheel_sig, sizeof(wheel_sig), height_sig, sizeof(height_sig),
+            visual_sig, sizeof(visual_sig))) {
+        state.get_wheel = reinterpret_cast<uintptr_t (*)(void*, uint32_t)>(get_wheel_addr);
+        state.set_wheel_runtime_height =
+            reinterpret_cast<void (*)(uintptr_t, float)>(set_height_addr);
+        state.set_wheel_visual_height =
+            reinterpret_cast<void (*)(uintptr_t, float)>(set_visual_addr);
+    }
+
+    if (vise::core::register_vehicle_handling_natives(registry, state) != VISE_OK) {
+        state.natives = nullptr;
+        return "it could not be registered";
+    }
+    return {};
+}
+
+std::string offer_entity_pools(uint64_t image_base,
+                               uint32_t image_size,
+                               vise::core::EntityPoolsNative& state,
+                               vise::core::NativeRegistry& registry)
+{
+    vise::core::EntityPoolsGame game{};
+    if (!vise::core::resolve_entity_pools(image_base, image_size, game))
+        return "image bounds do not cover 1.0.2.1 entity pools";
+
+    const auto to_guid_addr = reinterpret_cast<uintptr_t>(game.entity_to_guid);
+    const auto resolve_guid_addr = reinterpret_cast<uintptr_t>(game.resolve_guid);
+    if (!is_exec_in_image_bounds(to_guid_addr, image_base, image_size) ||
+        !is_exec_in_image_bounds(resolve_guid_addr, image_base, image_size)) {
+        return "entity GUID helper is not executable game code";
+    }
+    if (!is_readable_addr(game.ped_pool_ptr_addr, sizeof(uintptr_t)) ||
+        !is_readable_addr(game.vehicle_pool_ptr_addr, sizeof(uintptr_t)) ||
+        !is_readable_addr(game.object_pool_ptr_addr, sizeof(uintptr_t))) {
+        return "entity pool pointer globals are not readable";
+    }
+
+    g_entity_pools_image_base.store(image_base, std::memory_order_release);
+    g_entity_pools_image_size.store(image_size, std::memory_order_release);
+    state.game = game;
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.read_bytes = nullptr;
+    state.is_exec = &entity_pools_is_exec;
+    state.on_fault = &log_entity_pools_fault;
+    state.disabled.store(false, std::memory_order_release);
+
+    if (vise::core::register_entity_pool_natives(registry, state) != VISE_OK) {
+        state.game = {};
         return "it could not be registered";
     }
     return {};
@@ -3584,7 +3812,41 @@ struct AnimPoseBridge {
         return 1;
     }
 
+    static vise_status_t c_count_ped_overrides(void* ctx, uint64_t ped_lo, uint64_t ped_hi,
+                                               uint32_t* out_count) noexcept
+    {
+        if (!ctx || out_count == nullptr || (ped_lo == 0u && ped_hi == 0u))
+            return VISE_ERR_INVALID_ARG;
+        try {
+            auto& self = *static_cast<AnimPoseBridge*>(ctx);
+            std::lock_guard<std::mutex> lock(self.mutex);
+            uint64_t state_addr = 0u;
+            if (self.ready()) {
+                const PedResolveCtx rctx = resolve_handle_locked(self, ped_lo, ped_hi);
+                state_addr = rctx.out_state;
+            }
+            std::vector<uint32_t> bones;
+            bool matched_any = false;
+            for (const auto& entry : self.entries) {
+                if (!entry_matches(entry, ped_lo, ped_hi, state_addr))
+                    continue;
+                matched_any = true;
+                for (const auto& b : entry.bones)
+                    bones.push_back(b.bone);
+            }
+            if (!matched_any && state_addr == 0u)
+                return VISE_ERR_NOT_FOUND;
+            std::sort(bones.begin(), bones.end());
+            bones.erase(std::unique(bones.begin(), bones.end()), bones.end());
+            *out_count = static_cast<uint32_t>(bones.size());
+            return VISE_OK;
+        } catch (...) {
+            return VISE_ERR_OUT_OF_MEMORY;
+        }
+    }
+
     const vise_anim_pose_api_v1* api() const noexcept { return &api_table.base; }
+    const vise::AnimPoseApiExt* api_ext() const noexcept { return &api_table; }
 
     ~AnimPoseBridge() noexcept
     {
@@ -5183,7 +5445,7 @@ uint8_t lookup_program_task_flags_locked(uintptr_t program, uintptr_t table,
     if (report.faulted) {
         faulted = true;
         scan.restart();
-        spawn_memory().regions.clear();
+        clear_spawn_regions();
         return 0u;
     }
     if (!scan.complete()) {
@@ -5532,7 +5794,7 @@ void script_tick_detour(void* script_thread)
                         probe.want_script_hash = !g_script_bridge.logged_rich_program.load(std::memory_order_relaxed);
                         const auto probe_report = vise::core::invoke_guarded(probe_script_thread_thunk, &probe);
                         if (probe_report.faulted) {
-                            spawn_memory().regions.clear();
+                            clear_spawn_regions();
                             g_script_bridge.cached_vtbl = 0u;
                             g_script_bridge.cached_get_program_fn = 0u;
                         }
@@ -5582,51 +5844,76 @@ void script_tick_detour(void* script_thread)
                                 g_script_bridge.scheduler.note_tick_frame(*game_frame);
 
                             in_vise_tick = true;
-                            g_active_script_thread = reinterpret_cast<uintptr_t>(script_thread);
-                            if (g_script_bridge.vh_reload.pending()) {
-                                g_script_bridge.vh_reload.dispatch([](auto& work) {
-                                    if (!g_script_bridge.active.load(std::memory_order_acquire) ||
-                                        !g_script_bridge.core)
-                                        return false;
-                                    g_script_bridge.core->run_in_script_tick(work);
-                                    return true;
-                                });
-                            }
-                            try {
-                                std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
-                                if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
-                                    collect_scene_pins();
-                                    if (g_script_bridge.ped_spawn)
-                                        vise::core::collect_ped_tasks(*g_script_bridge.ped_spawn);
-                                    if (g_script_bridge.object_spawn)
-                                        vise::core::collect_object_tasks(*g_script_bridge.object_spawn);
-                                    if (g_script_bridge.item_give)
-                                        vise::core::collect_item_tasks(*g_script_bridge.item_give);
-                                    if (g_script_bridge.tracked_spawn)
-                                        vise::core::collect_tracked_spawns(*g_script_bridge.tracked_spawn);
-                                    if (g_script_bridge.story)
-                                        g_script_bridge.story->sample_mission_flag();
-                                    (void)g_script_bridge.core->dispatch(dt_seconds);
-                                    note_perf_hitch(*g_script_bridge.core);
-                                    replay_held_story_saves();
-                                    vise::core::game_ui_game_thread_tick(g_game_ui);
-                                    // Game text labels a script gave words: point them
-                                    // at those words again if the game reloaded its
-                                    // tables (at most once a second).
-                                    if (g_script_bridge.text_labels) {
-                                        vehicle_labels::start(*g_script_bridge.text_labels);
-                                        vise::core::keep_text_labels(*g_script_bridge.text_labels, now);
+                            {
+                                struct ActiveTickGuard {
+                                    explicit ActiveTickGuard(uintptr_t thread) noexcept
+                                    {
+                                        g_active_script_thread = thread;
+                                        auto& mem = spawn_memory();
+                                        mem.tick_thread = 0u;
+                                        mem.tick_collector_owner = 0u;
                                     }
-                                    vise::core::keep_native_items();
-                                    run_weapon_bridge_tick();
-                                    vise::core::keep_native_store();
-                                    vise::core::free_replaced_item_tables();
+                                    ~ActiveTickGuard() noexcept
+                                    {
+                                        auto& mem = spawn_memory();
+                                        mem.tick_thread = 0u;
+                                        mem.tick_collector_owner = 0u;
+                                        g_active_script_thread = 0u;
+                                    }
+                                } active_tick_guard(reinterpret_cast<uintptr_t>(script_thread));
+                                if (g_script_bridge.vh_reload.pending()) {
+                                    g_script_bridge.vh_reload.dispatch([](auto& work) {
+                                        if (!g_script_bridge.active.load(std::memory_order_acquire) ||
+                                            !g_script_bridge.core)
+                                            return false;
+                                        g_script_bridge.core->run_in_script_tick(work);
+                                        return true;
+                                    });
                                 }
-                            } catch (...) {
+                                try {
+                                    std::lock_guard<std::mutex> core_lock(g_core_dispatch_mutex);
+                                    if (g_script_bridge.active.load(std::memory_order_acquire) && g_script_bridge.core) {
+                                        // Warm the collector slot and its memory regions once on an
+                                        // early rich tick so the first VISE::_CREATE_* call does not
+                                        // pay cold VirtualQuery VAD-lock stalls under active streaming.
+                                        if (full_rich && spawn_memory().collector_slot < 0 &&
+                                            (g_script_bridge.ped_spawn || g_script_bridge.object_spawn ||
+                                             g_script_bridge.item_give || g_script_bridge.tracked_spawn)) {
+                                            (void)ped_collector();
+                                        }
+                                        collect_scene_pins();
+                                        if (g_script_bridge.ped_spawn)
+                                            vise::core::collect_ped_tasks(*g_script_bridge.ped_spawn);
+                                        if (g_script_bridge.object_spawn)
+                                            vise::core::collect_object_tasks(*g_script_bridge.object_spawn);
+                                        if (g_script_bridge.item_give)
+                                            vise::core::collect_item_tasks(*g_script_bridge.item_give);
+                                        if (g_script_bridge.tracked_spawn)
+                                            vise::core::collect_tracked_spawns(*g_script_bridge.tracked_spawn);
+                                        if (g_script_bridge.story)
+                                            g_script_bridge.story->sample_mission_flag();
+                                        (void)g_script_bridge.core->dispatch(dt_seconds);
+                                        note_perf_hitch(*g_script_bridge.core);
+                                        replay_held_story_saves();
+                                        vise::core::game_ui_game_thread_tick(g_game_ui);
+                                        // Game text labels a script gave words: point them
+                                        // at those words again if the game reloaded its
+                                        // tables (at most once a second).
+                                        if (g_script_bridge.text_labels) {
+                                            vehicle_labels::start(*g_script_bridge.text_labels);
+                                            vise::core::keep_text_labels(*g_script_bridge.text_labels, now);
+                                        }
+                                        vise::core::keep_native_items();
+                                        run_weapon_bridge_tick();
+                                        vise::core::keep_native_store();
+                                        vise::core::free_replaced_item_tables();
+                                    }
+                                } catch (...) {
+                                }
                             }
-                            g_active_script_thread = 0u;
                             in_vise_tick = false;
 
+                            vise::core::bink_skip_notify_world_entered();
                             publish_script_dispatch(now, false);
                         }
                     }
@@ -6784,6 +7071,7 @@ std::string format_config_summary(const vise::core::CoreConfig& config)
            (config.stop_game_watchdog ? " stop_game_watchdog=true" : "") +
            (config.hide_cursor ? " hide_cursor=true" : "") +
            (config.auto_skip_intro ? " auto_skip_intro=true" : "") +
+           (config.skip_intro_videos ? " skip_intro_videos=true" : "") +
            " update_reminder=" + std::string(config.update_reminder ? "true" : "false") +
            (config.dev_bridge_enabled
                 ? (" dev_bridge=127.0.0.1:" + std::to_string(config.dev_bridge_port) +
@@ -8097,6 +8385,30 @@ private:
                 return;
             }
 
+            vise::core::BinkSkipGuard bink_skip_guard{};
+            if (config.skip_intro_videos) {
+                const auto bink_report = bink_skip_guard.install(
+                    matched_base, match->identity.image_size,
+                    [](void* user, const char* msg) noexcept {
+                        if (user && msg)
+                            static_cast<CoreRuntime*>(user)->log(VISE_LOG_INFO, msg);
+                    },
+                    this);
+                switch (bink_report.status) {
+                case vise::core::BinkSkipInstallStatus::installed:
+                    log(VISE_LOG_INFO, "bink skip: " + bink_report.detail);
+                    break;
+                case vise::core::BinkSkipInstallStatus::yielded_runner_env:
+                case vise::core::BinkSkipInstallStatus::yielded_iat_redirected:
+                case vise::core::BinkSkipInstallStatus::yielded_inline_hooked:
+                    log(VISE_LOG_INFO, "bink skip: yielding (" + bink_report.detail + ")");
+                    break;
+                case vise::core::BinkSkipInstallStatus::unavailable:
+                    log(VISE_LOG_WARN, "bink skip: inactive (" + bink_report.detail + ")");
+                    break;
+                }
+            }
+
             // The game opens some archives (its font archive among them) only
             // while it starts, and closes them again: its two archive
             // factories are watched from now on, before anything else here.
@@ -8174,6 +8486,9 @@ private:
             vise::core::ItemGiveNative item_give_state{};
             vise::core::TrackedSpawnNative tracked_spawn_state{};
             vise::core::VehiclePartParamsNative vehicle_part_params_state{};
+            vise::core::PoseWeaponNativesState pose_weapon_natives_state{};
+            vise::core::VehicleHandlingNativesState vehicle_handling_natives_state{};
+            vise::core::EntityPoolsNative entity_pools_state{};
             vise::core::ObjectiveTextNative objective_text_state{};
             vise::core::SubtitleNative subtitle_state{};
             vise::core::SocialFeed social_feed;
@@ -8984,6 +9299,41 @@ private:
                     "VISE::_*_VEHICLE_PART_PARAM* not offered: only verified for build 1.0.2.1");
             }
 
+            // Live per-vehicle handling/physics tuning & mod-kit catalog introspection.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused = offer_vehicle_handling_natives(
+                    matched_base, match->identity.image_size, match->identity.coff_timestamp,
+                    vehicle_handling_natives_state, native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        "VISE::_*_VEHICLE_HANDLING* / _GET_VEHICLE_MOD_KIT_* ready");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_*_VEHICLE_HANDLING* / _GET_VEHICLE_MOD_KIT_* not offered: " +
+                            refused);
+                }
+            } else {
+                log(VISE_LOG_INFO,
+                    "VISE::_*_VEHICLE_HANDLING* / _GET_VEHICLE_MOD_KIT_* not offered: only verified for build 1.0.2.1");
+            }
+
+            // Guarded RAGE9 entity pool introspection & nearby entity enumeration.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused =
+                    offer_entity_pools(matched_base, match->identity.image_size,
+                                       entity_pools_state, native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        "VISE::_POOL_GET_CAPACITY / _POOL_GET_COUNT / _POOL_SNAPSHOT* / _POOL_FIND_NEAREST / _POOL_COUNT_IN_RADIUS ready");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_POOL_* not offered: " + refused);
+                }
+            } else {
+                log(VISE_LOG_INFO,
+                    "VISE::_POOL_* not offered: only verified for build 1.0.2.1");
+            }
+
             // Record the 1.0.2.1 handlers now. The first enabled spawn filter or rule
             // installs the hooks after rechecking the prologues.
             if (matched_profile->build == "1.0.2.1") {
@@ -8995,6 +9345,46 @@ private:
                 item_catalog_bridge.locate(matched_base, match->identity.image_size,
                                            text_labels_offered ? &text_labels_state : nullptr);
                 weapon_register_bridge.locate(matched_base, match->identity.image_size);
+
+                // Core VISE::_PED_BONE_* and VISE::_WEAPON_INFO_* natives (1.0.2.1).
+                pose_weapon_natives_state.thread_ready = &has_valid_title_thread_tls;
+                pose_weapon_natives_state.disabled.store(false, std::memory_order_release);
+                if (anim_pose_bridge.ready()) {
+                    pose_weapon_natives_state.pose_api = anim_pose_bridge.api_ext();
+                    pose_weapon_natives_state.count_ped_overrides =
+                        &AnimPoseBridge::c_count_ped_overrides;
+                    pose_weapon_natives_state.count_ped_overrides_user = &anim_pose_bridge;
+                    if (vise::core::register_ped_bone_pose_natives(
+                            native_registry, pose_weapon_natives_state) == VISE_OK) {
+                        log(VISE_LOG_INFO, "VISE::_PED_BONE_* pose natives ready");
+                    } else {
+                        log(VISE_LOG_WARN, "VISE::_PED_BONE_* pose natives could not be registered");
+                    }
+                } else {
+                    log(VISE_LOG_WARN, "VISE::_PED_BONE_* pose natives not offered: anim pose bridge not ready");
+                }
+                const bool weapon_globals_fit =
+                    match->identity.image_size > vise::core::kWeaponDbBaseRva + sizeof(uintptr_t) &&
+                    match->identity.image_size > vise::core::kWeaponCatalogRva + sizeof(uintptr_t) &&
+                    match->identity.image_size > vise::core::kWeaponCatalogVtableRva + sizeof(uintptr_t);
+                if (weapon_globals_fit) {
+                    pose_weapon_natives_state.db_base_ptr_addr =
+                        static_cast<uintptr_t>(matched_base + vise::core::kWeaponDbBaseRva);
+                    pose_weapon_natives_state.weapon_catalog_ptr_addr =
+                        static_cast<uintptr_t>(matched_base + vise::core::kWeaponCatalogRva);
+                    pose_weapon_natives_state.expected_vtable_addr =
+                        static_cast<uintptr_t>(matched_base + vise::core::kWeaponCatalogVtableRva);
+                    pose_weapon_natives_state.expected_type_tag = vise::core::kWeaponCatalogTypeTag;
+                    if (vise::core::register_weapon_info_natives(
+                            native_registry, pose_weapon_natives_state) == VISE_OK) {
+                        log(VISE_LOG_INFO, "VISE::_WEAPON_INFO_* natives ready");
+                    } else {
+                        log(VISE_LOG_WARN, "VISE::_WEAPON_INFO_* natives could not be registered");
+                    }
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_WEAPON_INFO_* natives not offered: weapon catalog RVAs outside image");
+                }
             }
 
             if (objective_text_cfg.has_value()) {
@@ -10271,6 +10661,7 @@ private:
                 {
                     cached.hide_cursor = cfg.hide_cursor;
                     cached.auto_skip_intro = cfg.auto_skip_intro;
+                    cached.skip_intro_videos = cfg.skip_intro_videos;
                     cached.update_reminder = cfg.update_reminder;
                     cached.frame_gen_compat = encode_fg(cfg.frame_gen_compat);
                     cached.enable_luau_watch = cfg.enable_luau_watch;
@@ -10336,6 +10727,8 @@ private:
                                 content = rewrite_ini_key(content, "hide_cursor", bstr(v.hide_cursor));
                             if (v.auto_skip_intro != prev.auto_skip_intro)
                                 content = rewrite_ini_key(content, "auto_skip_intro", bstr(v.auto_skip_intro));
+                            if (v.skip_intro_videos != prev.skip_intro_videos)
+                                content = rewrite_ini_key(content, "skip_intro_videos", bstr(v.skip_intro_videos));
                             if (v.update_reminder != prev.update_reminder)
                                 content = rewrite_ini_key(content, "update_reminder", bstr(v.update_reminder), "check_updates");
                             if (v.frame_gen_compat != prev.frame_gen_compat)
@@ -10655,6 +11048,55 @@ private:
                         out[i] = {row.source, row.title, row.action, row.kind};
                     }
                     return count;
+                };
+            }
+            if (g_game_ui.pause_ready.load(std::memory_order_acquire)) {
+                vicehook_options.pause_row_state =
+                    [](void* ctx, uint64_t handle, int* out_ready, int* out_in_list, int* out_focused) -> int {
+                        const auto& services = *static_cast<ViceHookServices*>(ctx);
+                        const vise_handle_t packed{
+                            static_cast<uint32_t>(handle & 0xFFFFFFFFu),
+                            static_cast<uint32_t>(handle >> 32u)};
+                        uint32_t row_id = services.core.pause_entry_backend_row_id(packed);
+                        if (row_id == 0u && handle <= 0xFFFFFFFFull)
+                            row_id = static_cast<uint32_t>(handle);
+                        bool ready = false, in_list = false, focused = false;
+                        const bool found = vise::core::game_ui_pause_row_state(
+                            g_game_ui, row_id, ready, in_list, focused);
+                        if (out_ready) *out_ready = ready ? 1 : 0;
+                        if (out_in_list) *out_in_list = in_list ? 1 : 0;
+                        if (out_focused) *out_focused = focused ? 1 : 0;
+                        return found ? 1 : 0;
+                    };
+            }
+            if (g_game_ui.radio_ready.load(std::memory_order_acquire)) {
+                vicehook_options.radio_station_key = [](void*, uint32_t station_id) -> uint32_t {
+                    return vise::core::game_ui_radio_station_key(g_game_ui, station_id);
+                };
+            }
+            if (vise::core::native_items_info_ready()) {
+                vicehook_options.item_info_add = [](void*, uint32_t new_key, uint32_t clone_key) -> int {
+                    return vise::core::native_item_info_add(new_key, clone_key) ? 1 : 0;
+                };
+                vicehook_options.item_info_remove = [](void*, uint32_t key) -> int {
+                    return vise::core::native_item_info_remove(key) ? 1 : 0;
+                };
+                vicehook_options.item_info_has = [](void*, uint32_t key) -> int {
+                    return vise::core::native_item_info_has(key);
+                };
+                vicehook_options.wardrobe_items = [](void*, uint32_t* out, int cap) -> int {
+                    return vise::core::native_wardrobe_items(out, cap);
+                };
+            }
+            if (vise::core::native_store_prices_ready()) {
+                vicehook_options.item_price_add = [](void*, uint32_t item, uint32_t like) -> int {
+                    return vise::core::native_store_price_clone(item, like) ? 1 : 0;
+                };
+                vicehook_options.item_price_remove = [](void*, uint32_t item) -> int {
+                    return vise::core::native_store_price_remove(item) ? 1 : 0;
+                };
+                vicehook_options.item_price_has = [](void*, uint32_t item) -> int {
+                    return vise::core::native_store_price_has(item);
                 };
             }
             vicehook_options.set_flow_running = [](void*, int run) -> int {
@@ -11577,6 +12019,7 @@ private:
                 luau_weapon_bound = false;
             }
             g_weapon_register_bridge = nullptr;
+            pose_weapon_natives_state.restore_all_weapon_overrides();
             weapon_register_bridge.shutdown();
             if (luau_item_bound && luau_set_item_catalog_bridge != nullptr) {
                 (void)luau_set_item_catalog_bridge(nullptr);
@@ -11653,6 +12096,7 @@ private:
             (void)phone_focus_pick_hook.uninstall_keep_trampoline();
             if (qol_worker)
                 qol_worker->stop();
+            bink_skip_guard.uninstall();
             vise::core::game_ui_shutdown(g_game_ui);
             (void)radio_parser_hook.uninstall();
             (void)archive_create_hook.uninstall_keep_trampoline();
