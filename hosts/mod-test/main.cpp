@@ -6,6 +6,7 @@
 // The exit code is 0 when every test passed, 1 when one failed, 2 when the run could not start.
 
 #include <vise/cash.hpp>
+#include <vise/door_natives.hpp>
 #include <vise/entity_pools.hpp>
 #include <vise/game_ui_runtime.hpp>
 #include <vise/gps_route.hpp>
@@ -21,10 +22,13 @@
 #include <vise/outfit_collections.hpp>
 #include <vise/outfit_items.hpp>
 #include <vise/ped_spawn.hpp>
+#include <vise/pose_weapon_natives.hpp>
 #include <vise/text_labels.hpp>
 #include <vise/text_messages.hpp>
 #include <vise/timecycle_vars.hpp>
 #include <vise/vehicle_create.hpp>
+#include <vise/vehicle_handling_natives.hpp>
+#include <vise/vehicle_part_params.hpp>
 #include <vise/offline_core.hpp>
 #include <vise/offline_plugin.hpp>
 #include <vise.hpp>
@@ -487,12 +491,53 @@ constexpr std::pair<uint64_t, const char*> vise_builtin_natives[] = {
     {vise::core::timecycle_var_clear_native_hash, vise::core::timecycle_var_clear_native_name},
     {vise::core::timecycle_var_get_native_hash, vise::core::timecycle_var_get_native_name},
     {vise::core::vehicle_create_native_hash, vise::core::vehicle_create_native_name},
+    {vise::core::get_vehicle_part_param_f32_hash, vise::core::get_vehicle_part_param_f32_name},
+    {vise::core::set_vehicle_part_param_f32_hash, vise::core::set_vehicle_part_param_f32_name},
+    {vise::core::get_vehicle_part_param_i32_hash, vise::core::get_vehicle_part_param_i32_name},
+    {vise::core::set_vehicle_part_param_i32_hash, vise::core::set_vehicle_part_param_i32_name},
+    {vise::core::get_vehicle_part_param_bool_hash, vise::core::get_vehicle_part_param_bool_name},
+    {vise::core::set_vehicle_part_param_bool_hash, vise::core::set_vehicle_part_param_bool_name},
+    {vise::core::reset_vehicle_part_param_hash, vise::core::reset_vehicle_part_param_name},
+    {vise::core::get_vehicle_part_count_hash, vise::core::get_vehicle_part_count_name},
+    {vise::core::get_vehicle_part_id_at_hash, vise::core::get_vehicle_part_id_at_name},
+    {vise::core::get_vehicle_param_count_hash, vise::core::get_vehicle_param_count_name},
+    {vise::core::get_vehicle_param_at_hash, vise::core::get_vehicle_param_at_name},
+    {vise::core::get_vehicle_handling_f32_hash, vise::core::get_vehicle_handling_f32_name},
+    {vise::core::set_vehicle_handling_f32_hash, vise::core::set_vehicle_handling_f32_name},
+    {vise::core::reset_vehicle_handling_field_hash, vise::core::reset_vehicle_handling_field_name},
+    {vise::core::reset_vehicle_handling_hash, vise::core::reset_vehicle_handling_name},
+    {vise::core::get_vehicle_handling_field_count_hash, vise::core::get_vehicle_handling_field_count_name},
+    {vise::core::get_vehicle_handling_field_at_hash, vise::core::get_vehicle_handling_field_at_name},
+    {vise::core::get_vehicle_handling_field_name_at_hash, vise::core::get_vehicle_handling_field_name_at_name},
+    {vise::core::get_vehicle_mod_kit_hash_hash, vise::core::get_vehicle_mod_kit_hash_name},
+    {vise::core::get_vehicle_mod_kit_group_count_hash, vise::core::get_vehicle_mod_kit_group_count_name},
+    {vise::core::get_vehicle_mod_kit_item_count_hash, vise::core::get_vehicle_mod_kit_item_count_name},
+    {vise::core::get_vehicle_mod_kit_item_hash_hash, vise::core::get_vehicle_mod_kit_item_hash_name},
     {vise::core::pool_get_capacity_hash, vise::core::pool_get_capacity_name},
     {vise::core::pool_get_count_hash, vise::core::pool_get_count_name},
     {vise::core::pool_snapshot_hash, vise::core::pool_snapshot_name},
     {vise::core::pool_snapshot_at_hash, vise::core::pool_snapshot_at_name},
     {vise::core::pool_find_nearest_hash, vise::core::pool_find_nearest_name},
     {vise::core::pool_count_in_radius_hash, vise::core::pool_count_in_radius_name},
+    {vise::core::ped_bone_set_rotation_hash, vise::core::ped_bone_set_rotation_name},
+    {vise::core::ped_bone_set_offset_hash, vise::core::ped_bone_set_offset_name},
+    {vise::core::ped_bone_set_scale_hash, vise::core::ped_bone_set_scale_name},
+    {vise::core::ped_bone_clear_hash, vise::core::ped_bone_clear_name},
+    {vise::core::ped_bone_clear_all_hash, vise::core::ped_bone_clear_all_name},
+    {vise::core::ped_bone_override_count_hash, vise::core::ped_bone_override_count_name},
+    {vise::core::ped_bone_count_hash, vise::core::ped_bone_count_name},
+    {vise::core::weapon_info_count_hash, vise::core::weapon_info_count_name},
+    {vise::core::weapon_info_hash_at_hash, vise::core::weapon_info_hash_at_name},
+    {vise::core::weapon_info_get_u32_hash, vise::core::weapon_info_get_u32_name},
+    {vise::core::weapon_info_set_u32_hash, vise::core::weapon_info_set_u32_name},
+    {vise::core::weapon_info_reset_hash, vise::core::weapon_info_reset_name},
+    {vise::core::weapon_info_reset_all_hash, vise::core::weapon_info_reset_all_name},
+    {vise::core::door_get_count_hash, vise::core::door_get_count_name},
+    {vise::core::door_snapshot_hash, vise::core::door_snapshot_name},
+    {vise::core::door_snapshot_at_hash, vise::core::door_snapshot_at_name},
+    {vise::core::door_get_info_hash, vise::core::door_get_info_name},
+    {vise::core::door_get_pos_hash, vise::core::door_get_pos_name},
+    {vise::core::door_find_nearest_hash, vise::core::door_find_nearest_name},
     {vise::story::flow_run_hash, "VISE::_FLOW_RUN"},
     {vise::story::mission_active_hash, "VISE::_IS_MISSION_ACTIVE"},
     {vise::story::flow_status_hash, "VISE::_FLOW_STATUS"},

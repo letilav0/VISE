@@ -46,9 +46,13 @@
 #include <vise/offline_core.hpp>
 #include <vise/ped_spawn.hpp>
 #include <vise/tracked_spawn.hpp>
+#include <vise/vehicle_cosmetics_natives.hpp>
 #include <vise/vehicle_handling_natives.hpp>
 #include <vise/vehicle_part_params.hpp>
+#include <vise/door_natives.hpp>
 #include <vise/entity_pools.hpp>
+#include <vise/weather_wind_natives.hpp>
+#include <vise/law_natives.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
 #include <vise/program_task_cache.hpp>
@@ -1826,6 +1830,20 @@ void log_vehicle_handling_natives_fault(const char* step,
     }
 }
 
+// VISE::_SET/_GET_VEHICLE_PLATE_TEXT / _GET_PAINT_* / _GET_VEHICLE_PRESET_* / _GET_VEHICLE_LIGHT_GROUP_* turns itself off after a fault; this says where.
+void log_vehicle_cosmetics_natives_fault(const char* step,
+                                         const void* target,
+                                         const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string("VISE::_*_VEHICLE_PLATE_TEXT / _GET_PAINT_* / _GET_VEHICLE_PRESET_* / _GET_VEHICLE_LIGHT_GROUP_*: game ") +
+                              step +
+                              " faulted; vehicle cosmetics and plate helpers are off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
 // VISE::_POOL_* turns itself off after a fault in game GUID helpers; this says where.
 void log_entity_pools_fault(const char* step,
                             const void* target,
@@ -1839,6 +1857,19 @@ void log_entity_pools_fault(const char* step,
     }
 }
 
+// VISE::_WEATHER_* / _WIND_* / _CLOCK_* turns itself off after a fault; this says where.
+void log_weather_wind_natives_fault(const char* step,
+                                    const void* target,
+                                    const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string("VISE::_WEATHER_* / _WIND_* / _CLOCK_*: game ") + step +
+                              " faulted; weather/wind/clock overrides are off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
 std::atomic<uint64_t> g_entity_pools_image_base{0u};
 std::atomic<uint32_t> g_entity_pools_image_size{0u};
 
@@ -1846,6 +1877,42 @@ bool entity_pools_is_exec(uintptr_t addr) noexcept
 {
     const uint64_t base = g_entity_pools_image_base.load(std::memory_order_acquire);
     const uint32_t size = g_entity_pools_image_size.load(std::memory_order_acquire);
+    return base != 0u && size != 0u && is_exec_in_image_bounds(addr, base, size);
+}
+
+// VISE::_LAW_* turns itself off after a fault in game law/ECS/incident helpers; this says where.
+void log_law_natives_fault(const char* step,
+                           const void* target,
+                           const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string("VISE::_LAW_*: game ") + step +
+                              " faulted; law/wanted introspection is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// VISE::_DOOR_* turns itself off after an unexpected hardware fault; this says where.
+void log_door_natives_fault(const char* step,
+                            const void* target,
+                            const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string("VISE::_DOOR_*: ") + step +
+                              " faulted; world door introspection is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+std::atomic<uint64_t> g_door_natives_image_base{0u};
+std::atomic<uint32_t> g_door_natives_image_size{0u};
+
+bool door_natives_is_exec(uintptr_t addr) noexcept
+{
+    const uint64_t base = g_door_natives_image_base.load(std::memory_order_acquire);
+    const uint32_t size = g_door_natives_image_size.load(std::memory_order_acquire);
     return base != 0u && size != 0u && is_exec_in_image_bounds(addr, base, size);
 }
 // VISE::_GIVE_ITEM_TO_PED turns itself off after a fault; this says where.
@@ -2958,6 +3025,100 @@ std::string offer_vehicle_handling_natives(uint64_t image_base,
     return {};
 }
 
+std::string offer_vehicle_cosmetics_natives(uint64_t image_base,
+                                            uint32_t image_size,
+                                            vise::core::VehicleCosmeticsNativesState& state,
+                                            vise::core::NativeRegistry& registry)
+{
+    if (image_size < vise::core::kGameImageSize_1_0_2_1)
+        return "mapped game image is smaller than build 1.0.2.1";
+
+    const uint64_t resolve_addr = image_base + vise::core::vehicle_handling_resolve_rva;
+    const uint64_t c1e_addr = image_base + vise::core::vehicle_ecs_c1e_getter_rva;
+    if (!is_exec_in_image_bounds(resolve_addr, image_base, image_size) ||
+        !is_exec_in_image_bounds(c1e_addr, image_base, image_size)) {
+        return "CVehicle* resolver or CVehicleECS_C1E getter is not executable game code";
+    }
+
+    if (vise::core::vehicle_ecs_components_per_entity_rva + sizeof(uint32_t) > image_size ||
+        vise::core::vehicle_ecs_index_table_rva + sizeof(uintptr_t) > image_size ||
+        vise::core::vehicle_ecs_pools_rva + sizeof(uintptr_t) > image_size ||
+        vise::core::kItemDatabaseBaseRva + sizeof(uintptr_t) > image_size ||
+        vise::core::vehicle_paint_catalog_rva + sizeof(uintptr_t) > image_size ||
+        vise::core::vehicle_preset_catalog_rva + sizeof(uintptr_t) > image_size ||
+        vise::core::vehicle_light_group_count_rva + sizeof(uint32_t) > image_size ||
+        vise::core::vehicle_light_group_hashes_rva + sizeof(uintptr_t) > image_size) {
+        return "CVehicleECS, cosmetics catalog, or light-group globals fall outside the game image";
+    }
+
+    uint8_t resolve_sig[12]{};
+    uint8_t c1e_sig[16]{};
+    if (!vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(resolve_addr),
+                                                   resolve_sig, sizeof(resolve_sig)) ||
+        !vise::core::vehicle_handling_resolve_prologue_matches(resolve_sig, sizeof(resolve_sig))) {
+        return "CVehicle* resolver prologue did not match build 1.0.2.1";
+    }
+    if (!vise::core::default_vehicle_handling_read(static_cast<uintptr_t>(c1e_addr),
+                                                   c1e_sig, sizeof(c1e_sig)) ||
+        !vise::core::vehicle_ecs_c1e_prologue_matches(c1e_sig, sizeof(c1e_sig))) {
+        return "CVehicleECS_C1E prologue did not match build 1.0.2.1";
+    }
+
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.resolve_vehicle = reinterpret_cast<uintptr_t (*)(const uint64_t*)>(resolve_addr);
+    state.get_visual_comp_c16 = nullptr;
+    state.get_plate_data = nullptr;
+    state.set_plate_text = nullptr;
+    state.apply_plate_shader = nullptr;
+    state.get_plate_text = nullptr;
+    state.ecs_components_per_entity_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_ecs_components_per_entity_rva);
+    state.ecs_index_table_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_ecs_index_table_rva);
+    state.ecs_pools_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_ecs_pools_rva);
+    state.item_database_base_addr =
+        static_cast<uintptr_t>(image_base + vise::core::kItemDatabaseBaseRva);
+    state.paint_catalog_ptr_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_paint_catalog_rva);
+    state.vehicle_preset_catalog_ptr_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_preset_catalog_rva);
+    state.light_group_count_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_light_group_count_rva);
+    state.light_group_hashes_ptr_addr =
+        static_cast<uintptr_t>(image_base + vise::core::vehicle_light_group_hashes_rva);
+    state.read_bytes = nullptr;
+    state.write_bytes = nullptr;
+    state.on_fault = &log_vehicle_cosmetics_natives_fault;
+    state.disabled.store(false, std::memory_order_release);
+
+    const uint64_t c16_addr = image_base + vise::core::vehicle_ecs_c16_getter_rva;
+    const uint64_t get_plate_data_addr = image_base + vise::core::vehicle_plate_data_getter_rva;
+    const uint64_t set_plate_text_addr = image_base + vise::core::vehicle_plate_set_text_rva;
+    const uint64_t apply_plate_shader_addr = image_base + vise::core::vehicle_plate_apply_shader_rva;
+    const uint64_t get_plate_text_addr = image_base + vise::core::vehicle_plate_get_text_rva;
+    if (is_exec_in_image_bounds(c16_addr, image_base, image_size) &&
+        is_exec_in_image_bounds(get_plate_data_addr, image_base, image_size) &&
+        is_exec_in_image_bounds(set_plate_text_addr, image_base, image_size) &&
+        is_exec_in_image_bounds(apply_plate_shader_addr, image_base, image_size)) {
+        state.get_plate_data = reinterpret_cast<uintptr_t (*)(void*)>(get_plate_data_addr);
+        state.set_plate_text =
+            reinterpret_cast<int (*)(void*, const char*, int, int)>(set_plate_text_addr);
+        state.apply_plate_shader =
+            reinterpret_cast<void (*)(void*, void*)>(apply_plate_shader_addr);
+        if (is_exec_in_image_bounds(get_plate_text_addr, image_base, image_size)) {
+            state.get_plate_text =
+                reinterpret_cast<const char* (*)(void*)>(get_plate_text_addr);
+        }
+    }
+
+    if (vise::core::register_vehicle_cosmetics_natives(registry, state) != VISE_OK) {
+        state.resolve_vehicle = nullptr;
+        return "it could not be registered";
+    }
+    return {};
+}
+
 std::string offer_entity_pools(uint64_t image_base,
                                uint32_t image_size,
                                vise::core::EntityPoolsNative& state,
@@ -2989,6 +3150,109 @@ std::string offer_entity_pools(uint64_t image_base,
     state.disabled.store(false, std::memory_order_release);
 
     if (vise::core::register_entity_pool_natives(registry, state) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
+std::string offer_weather_wind_natives(uint64_t image_base,
+                                       uint32_t image_size,
+                                       vise::core::WeatherWindNativesState& state,
+                                       vise::core::NativeRegistry& registry)
+{
+    vise::core::WeatherWindGame game{};
+    if (!vise::core::resolve_weather_wind_game(image_base, image_size, game))
+        return "image bounds do not cover 1.0.2.1 weather/wind/clock globals";
+
+    if (!is_readable_addr(game.weather_type_count_addr, sizeof(uint32_t)) ||
+        !is_readable_addr(game.weather_type_table_ptr_addr, sizeof(uintptr_t)) ||
+        !is_readable_addr(game.weather_surface_wetness_addr, sizeof(float))) {
+        return "weather table or wetness globals are not readable";
+    }
+    if (!vise::core::default_weather_wind_writable(game.weather_snow_override_addr, sizeof(float)) ||
+        !vise::core::default_weather_wind_writable(game.weather_wetness_override_addr, sizeof(float)) ||
+        !vise::core::default_weather_wind_writable(game.wind_dir_override_vec_addr, sizeof(float) * 4u) ||
+        !vise::core::default_weather_wind_writable(game.wind_dir_override_active_addr, sizeof(uint8_t)) ||
+        !vise::core::default_weather_wind_writable(game.clock_ms_per_minute_addr, sizeof(int32_t))) {
+        return "weather/wind/clock override globals are not writable";
+    }
+
+    state.game = game;
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.read_bytes = nullptr;
+    state.write_bytes = nullptr;
+    state.on_fault = &log_weather_wind_natives_fault;
+    state.reset_tracking();
+    state.disabled.store(false, std::memory_order_release);
+
+    if (vise::core::register_weather_wind_natives(registry, state) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
+std::string offer_law_natives(uint64_t image_base,
+                              uint32_t image_size,
+                              vise::core::LawNativesState& state,
+                              vise::core::NativeRegistry& registry)
+{
+    vise::core::LawNativesGame game{};
+    if (!vise::core::resolve_law_natives(image_base, image_size, game))
+        return "image bounds do not cover 1.0.2.1 law natives";
+
+    const auto resolve_ped_addr = reinterpret_cast<uintptr_t>(game.resolve_ped);
+    const auto get_c4a_addr = reinterpret_cast<uintptr_t>(game.get_c4a);
+    const auto resolve_incident_addr = reinterpret_cast<uintptr_t>(game.resolve_incident);
+    if (!is_exec_in_image_bounds(resolve_ped_addr, image_base, image_size) ||
+        !is_exec_in_image_bounds(get_c4a_addr, image_base, image_size) ||
+        !is_exec_in_image_bounds(resolve_incident_addr, image_base, image_size)) {
+        return "law helper target is not executable game code";
+    }
+    if (!is_readable_addr(game.max_wanted_level_addr, sizeof(int32_t)) ||
+        !is_readable_addr(game.incident_pool_addr, sizeof(uintptr_t))) {
+        return "law global addresses are not readable";
+    }
+
+    state.game = game;
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.read_bytes = nullptr;
+    state.write_bytes = nullptr;
+    state.on_fault = &log_law_natives_fault;
+    state.disabled.store(false, std::memory_order_release);
+
+    if (vise::core::register_law_natives(registry, state) != VISE_OK) {
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
+std::string offer_door_natives(uint64_t image_base,
+                               uint32_t image_size,
+                               vise::core::DoorNativesState& state,
+                               vise::core::NativeRegistry& registry)
+{
+    vise::core::DoorNativesGame game{};
+    if (!vise::core::resolve_door_natives(image_base, image_size, game))
+        return "image bounds do not cover 1.0.2.1 world doors registry";
+
+    if (!is_readable_addr(game.door_table_addr, sizeof(vise::core::RawDoorTableHeader)) ||
+        !is_readable_addr(game.object_pool_ptr_addr, sizeof(uintptr_t))) {
+        return "world door registry or object pool globals are not readable";
+    }
+
+    g_door_natives_image_base.store(image_base, std::memory_order_release);
+    g_door_natives_image_size.store(image_size, std::memory_order_release);
+    state.game = game;
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.read_bytes = nullptr;
+    state.is_exec = &door_natives_is_exec;
+    state.on_fault = &log_door_natives_fault;
+    state.disabled.store(false, std::memory_order_release);
+
+    if (vise::core::register_door_natives(registry, state) != VISE_OK) {
         state.game = {};
         return "it could not be registered";
     }
@@ -7067,6 +7331,7 @@ std::string format_config_summary(const vise::core::CoreConfig& config)
            (!config.enable_save_blob ? " enable_save_blob=false" : "") +
            (!config.game_ui_phone ? " game_ui_phone=false" : "") +
            (!config.game_ui_text ? " game_ui_text=false" : "") +
+           (!config.pause_plugins_submenu ? " pause_plugins_submenu=false" : "") +
            (config.stop_game_watchdog ? " stop_game_watchdog=true" : "") +
            (config.hide_cursor ? " hide_cursor=true" : "") +
            (config.auto_skip_intro ? " auto_skip_intro=true" : "") +
@@ -8487,7 +8752,11 @@ private:
             vise::core::VehiclePartParamsNative vehicle_part_params_state{};
             vise::core::PoseWeaponNativesState pose_weapon_natives_state{};
             vise::core::VehicleHandlingNativesState vehicle_handling_natives_state{};
+            vise::core::VehicleCosmeticsNativesState vehicle_cosmetics_natives_state{};
             vise::core::EntityPoolsNative entity_pools_state{};
+            vise::core::WeatherWindNativesState weather_wind_natives_state{};
+            vise::core::LawNativesState law_natives_state{};
+            vise::core::DoorNativesState door_natives_state{};
             vise::core::ObjectiveTextNative objective_text_state{};
             vise::core::SubtitleNative subtitle_state{};
             vise::core::SocialFeed social_feed;
@@ -8874,6 +9143,58 @@ private:
                     if (labels_located.ok &&
                         vise::core::text_labels_from_located(labels_located, located_labels)) {
                         text_labels_cfg = std::move(located_labels);
+                    } else if (matched_profile->build == "1.0.2.1" &&
+                               vise::core::text_labels_from_partial_located(
+                                   labels_located, 0x037580D0u, located_labels)) {
+                        constexpr uint32_t kFindEntryRva = 0x037580D0u;
+                        constexpr std::array<uint8_t, 22> kFindEntryStock = {
+                            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55,
+                            0x53, 0x48, 0x83, 0xEC, 0x78, 0xC5, 0xF9, 0x7F, 0x74, 0x24, 0x60,
+                        };
+                        const auto find_addr =
+                            static_cast<uintptr_t>(matched_base + kFindEntryRva);
+                        const bool find_exec = is_exec_in_image_bounds(
+                            find_addr, matched_base, match->identity.image_size);
+                        bool find_stock = false;
+                        if (find_exec && is_readable_addr(find_addr, kFindEntryStock.size())) {
+                            struct BytesProbe {
+                                const void* addr;
+                                const uint8_t* expected;
+                                std::size_t size;
+                                bool matched;
+                            } probe{reinterpret_cast<const void*>(find_addr),
+                                    kFindEntryStock.data(), kFindEntryStock.size(), false};
+                            const auto fault = vise::core::invoke_guarded(
+                                [](void* user) {
+                                    auto& p = *static_cast<BytesProbe*>(user);
+                                    p.matched = std::memcmp(p.addr, p.expected, p.size) == 0;
+                                },
+                                &probe);
+                            find_stock = !fault.faulted && probe.matched;
+                        }
+                        vise::core::LmbRelay relay{};
+                        const bool find_lmb =
+                            find_exec && !find_stock &&
+                            vise::core::inspect_lmb_relay(
+                                reinterpret_cast<const void*>(find_addr),
+                                std::span<const uint8_t>(kFindEntryStock.data(), 16u), relay);
+                        if (find_stock || find_lmb) {
+                            text_labels_cfg = std::move(located_labels);
+                            log(VISE_LOG_INFO,
+                                std::string(vise::core::text_label_set_native_name) +
+                                    ": words_of/find_entry pattern bypassed (" +
+                                    labels_located.error +
+                                    "); using verified 1.0.2.1 find_entry at 0x037580D0" +
+                                    (find_lmb ? " (LMB relay)" : ""));
+                        } else {
+                            log(VISE_LOG_WARN,
+                                std::string(vise::core::text_label_set_native_name) +
+                                    " not offered: its game code was not found (" +
+                                    (labels_located.ok ? std::string("an address has no step")
+                                                       : labels_located.error) +
+                                    ")");
+                            text_labels_cfg.reset();
+                        }
                     } else {
                         log(VISE_LOG_WARN, std::string(vise::core::text_label_set_native_name) +
                                                " not offered: its game code was not found (" +
@@ -9316,6 +9637,24 @@ private:
                     "VISE::_*_VEHICLE_HANDLING* / _GET_VEHICLE_MOD_KIT_* not offered: only verified for build 1.0.2.1");
             }
 
+            // Live custom license plates, paint/preset catalogs, and light-group enumeration.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused = offer_vehicle_cosmetics_natives(
+                    matched_base, match->identity.image_size,
+                    vehicle_cosmetics_natives_state, native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        "VISE::_*_VEHICLE_PLATE_TEXT / _GET_PAINT_* / _GET_VEHICLE_PRESET_* / _GET_VEHICLE_LIGHT_GROUP_* ready");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_*_VEHICLE_PLATE_TEXT / _GET_PAINT_* / _GET_VEHICLE_PRESET_* / _GET_VEHICLE_LIGHT_GROUP_* not offered: " +
+                            refused);
+                }
+            } else {
+                log(VISE_LOG_INFO,
+                    "VISE::_*_VEHICLE_PLATE_TEXT / _GET_PAINT_* / _GET_VEHICLE_PRESET_* / _GET_VEHICLE_LIGHT_GROUP_* not offered: only verified for build 1.0.2.1");
+            }
+
             // Guarded RAGE9 entity pool introspection & nearby entity enumeration.
             if (matched_profile->build == "1.0.2.1") {
                 const std::string refused =
@@ -9331,6 +9670,57 @@ private:
             } else {
                 log(VISE_LOG_INFO,
                     "VISE::_POOL_* not offered: only verified for build 1.0.2.1");
+            }
+
+            // Live weather table, snow/wetness/wind-direction overrides, and clock day speed.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused = offer_weather_wind_natives(
+                    matched_base, match->identity.image_size, weather_wind_natives_state,
+                    native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        "VISE::_WEATHER_* / _WIND_*_DIRECTION_OVERRIDE / _CLOCK_*_MS_PER_MINUTE ready");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_WEATHER_* / _WIND_* / _CLOCK_* not offered: " + refused);
+                }
+            } else {
+                log(VISE_LOG_INFO,
+                    "VISE::_WEATHER_* / _WIND_* / _CLOCK_* not offered: only verified for build 1.0.2.1");
+            }
+
+            // Guarded Law / Wanted / Incident introspection & verified flag control.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused =
+                    offer_law_natives(matched_base, match->identity.image_size,
+                                      law_natives_state, native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        "VISE::_LAW_GET_PED_STATE / _LAW_GET_PED_FLAGS / _LAW_SET_PED_FLAG / _LAW_GET_MAX_WANTED / _LAW_GET_THREAT_STATE / _LAW_GET_PED_INCIDENT_ID ready");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_LAW_* not offered: " + refused);
+                }
+            } else {
+                log(VISE_LOG_INFO,
+                    "VISE::_LAW_* not offered: only verified for build 1.0.2.1");
+            }
+
+            // Guarded RAGE9 Swiss-table world doors introspection & nearest lookup.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused =
+                    offer_door_natives(matched_base, match->identity.image_size,
+                                       door_natives_state, native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO,
+                        "VISE::_DOOR_GET_COUNT / _DOOR_SNAPSHOT* / _DOOR_GET_INFO / _DOOR_GET_POS / _DOOR_FIND_NEAREST ready");
+                } else {
+                    log(VISE_LOG_WARN,
+                        "VISE::_DOOR_* not offered: " + refused);
+                }
+            } else {
+                log(VISE_LOG_INFO,
+                    "VISE::_DOOR_* not offered: only verified for build 1.0.2.1");
             }
 
             // Record the 1.0.2.1 handlers now. The first enabled spawn filter or rule
@@ -9586,9 +9976,14 @@ private:
                         log(VISE_LOG_INFO,
                             "VISE::_WARDROBE_ITEM_COUNT / _GET_ITEM / _HAS_ITEM / _ADD_ITEM ready");
                     }
-                    vise::core::set_native_text_publish([](uint32_t hash, const char* words) noexcept {
-                        return vise::core::game_ui_text_override(g_game_ui, hash, words) == VISE_OK;
-                    });
+                    vise::core::set_native_text_publish(
+                        config.game_ui_text
+                            ? static_cast<vise::core::NativeTextPublish>(
+                                  [](uint32_t hash, const char* words) noexcept {
+                                      return vise::core::game_ui_text_override(
+                                                 g_game_ui, hash, words) == VISE_OK;
+                                  })
+                            : nullptr);
                     vise::core::game_ui_text_set_redirect(&vise::core::store_redirect_heading);
                     if (vise::core::register_native_items(
                             native_registry, static_cast<uintptr_t>(matched_base),
@@ -10411,7 +10806,8 @@ private:
             struct PauseMenuBridgeGuard {
                 vise::offline::Core& core_ref;
                 bool active = false;
-                explicit PauseMenuBridgeGuard(vise::offline::Core& c) noexcept : core_ref(c)
+                PauseMenuBridgeGuard(vise::offline::Core& c, bool plugins_submenu) noexcept
+                    : core_ref(c)
                 {
                     if (!g_game_ui.pause_ready.load(std::memory_order_acquire))
                         return;
@@ -10451,6 +10847,9 @@ private:
                         };
                     }
 #endif
+                    // The game menu holds four VISE rows. Two stay free for Quit Game
+                    // and for the VISE Plugins row that lists the remaining entries.
+                    backend.direct_rows = plugins_submenu ? 0u : 2u;
                     core_ref.set_pause_menu_backend(&backend);
                     vise::core::game_ui_set_pause_callbacks(
                         g_game_ui,
@@ -10487,7 +10886,7 @@ private:
                         g_game_ui, nullptr, nullptr, nullptr, nullptr);
                     core_ref.set_pause_menu_backend(nullptr);
                 }
-            } pause_menu_bridge_guard(core);
+            } pause_menu_bridge_guard(core, config.pause_plugins_submenu);
 
             struct ViseSettingsBridgeGuard {
                 vise::offline::Core& core_ref;
@@ -12014,6 +12413,7 @@ private:
                 luau_weapon_bound = false;
             }
             g_weapon_register_bridge = nullptr;
+            weather_wind_natives_state.restore_all_overrides();
             pose_weapon_natives_state.restore_all_weapon_overrides();
             weapon_register_bridge.shutdown();
             if (luau_item_bound && luau_set_item_catalog_bridge != nullptr) {

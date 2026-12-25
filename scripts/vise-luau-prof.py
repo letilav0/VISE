@@ -324,6 +324,51 @@ VISE_BUILTIN_NATIVES: dict[str, dict[str, str]] = {
         "hash": "0x56495345564D4948",
         "signature": "u32,i32,i32->u32",
     },
+    "VISE::_SET_VEHICLE_PLATE_TEXT": {
+        "name": "VISE::_SET_VEHICLE_PLATE_TEXT",
+        "hash": "0x5649534556504C53",
+        "signature": "h,buf->b",
+    },
+    "VISE::_GET_VEHICLE_PLATE_TEXT": {
+        "name": "VISE::_GET_VEHICLE_PLATE_TEXT",
+        "hash": "0x5649534556504C47",
+        "signature": "h,buf,i32->i32",
+    },
+    "VISE::_GET_PAINT_COUNT": {
+        "name": "VISE::_GET_PAINT_COUNT",
+        "hash": "0x5649534556504E43",
+        "signature": "->i32",
+    },
+    "VISE::_GET_PAINT_INFO_AT": {
+        "name": "VISE::_GET_PAINT_INFO_AT",
+        "hash": "0x5649534556504E41",
+        "signature": "i32->u32,u32",
+    },
+    "VISE::_GET_PAINT_RGB": {
+        "name": "VISE::_GET_PAINT_RGB",
+        "hash": "0x5649534556504E52",
+        "signature": "u32->b,u32",
+    },
+    "VISE::_GET_VEHICLE_PRESET_COUNT": {
+        "name": "VISE::_GET_VEHICLE_PRESET_COUNT",
+        "hash": "0x5649534556505243",
+        "signature": "->i32",
+    },
+    "VISE::_GET_VEHICLE_PRESET_AT": {
+        "name": "VISE::_GET_VEHICLE_PRESET_AT",
+        "hash": "0x5649534556505241",
+        "signature": "i32->u32",
+    },
+    "VISE::_GET_VEHICLE_LIGHT_GROUP_COUNT": {
+        "name": "VISE::_GET_VEHICLE_LIGHT_GROUP_COUNT",
+        "hash": "0x56495345564C4743",
+        "signature": "->i32",
+    },
+    "VISE::_GET_VEHICLE_LIGHT_GROUP_AT": {
+        "name": "VISE::_GET_VEHICLE_LIGHT_GROUP_AT",
+        "hash": "0x56495345564C4741",
+        "signature": "i32->u32",
+    },
     "VISE::_POOL_GET_CAPACITY": {
         "name": "VISE::_POOL_GET_CAPACITY",
         "hash": "0x56495345504C4350",
@@ -353,6 +398,126 @@ VISE_BUILTIN_NATIVES: dict[str, dict[str, str]] = {
         "name": "VISE::_POOL_COUNT_IN_RADIUS",
         "hash": "0x56495345504C4352",
         "signature": "i32,f32,f32,f32,f32->i32",
+    },
+    "VISE::_WEATHER_TYPE_COUNT": {
+        "name": "VISE::_WEATHER_TYPE_COUNT",
+        "hash": "0x5649534557544354",
+        "signature": "->i32",
+    },
+    "VISE::_WEATHER_TYPE_AT": {
+        "name": "VISE::_WEATHER_TYPE_AT",
+        "hash": "0x5649534557544154",
+        "signature": "i32->u32",
+    },
+    "VISE::_WEATHER_GET_SNOW_OVERRIDE": {
+        "name": "VISE::_WEATHER_GET_SNOW_OVERRIDE",
+        "hash": "0x5649534557534E47",
+        "signature": "->f32",
+    },
+    "VISE::_WEATHER_SET_SNOW_OVERRIDE": {
+        "name": "VISE::_WEATHER_SET_SNOW_OVERRIDE",
+        "hash": "0x5649534557534E53",
+        "signature": "f32->b",
+    },
+    "VISE::_WEATHER_CLEAR_SNOW_OVERRIDE": {
+        "name": "VISE::_WEATHER_CLEAR_SNOW_OVERRIDE",
+        "hash": "0x5649534557534E43",
+        "signature": "->b",
+    },
+    "VISE::_WEATHER_GET_WETNESS": {
+        "name": "VISE::_WEATHER_GET_WETNESS",
+        "hash": "0x5649534557575447",
+        "signature": "->f32",
+    },
+    "VISE::_WEATHER_SET_WETNESS_OVERRIDE": {
+        "name": "VISE::_WEATHER_SET_WETNESS_OVERRIDE",
+        "hash": "0x5649534557575453",
+        "signature": "f32->b",
+    },
+    "VISE::_WEATHER_CLEAR_WETNESS_OVERRIDE": {
+        "name": "VISE::_WEATHER_CLEAR_WETNESS_OVERRIDE",
+        "hash": "0x5649534557575443",
+        "signature": "->b",
+    },
+    "VISE::_WIND_SET_DIRECTION_OVERRIDE": {
+        "name": "VISE::_WIND_SET_DIRECTION_OVERRIDE",
+        "hash": "0x56495345574E4453",
+        "signature": "f32,f32,f32->b",
+    },
+    "VISE::_WIND_CLEAR_DIRECTION_OVERRIDE": {
+        "name": "VISE::_WIND_CLEAR_DIRECTION_OVERRIDE",
+        "hash": "0x56495345574E4443",
+        "signature": "->b",
+    },
+    "VISE::_CLOCK_GET_MS_PER_MINUTE": {
+        "name": "VISE::_CLOCK_GET_MS_PER_MINUTE",
+        "hash": "0x56495345434C4D47",
+        "signature": "->i32",
+    },
+    "VISE::_CLOCK_SET_MS_PER_MINUTE": {
+        "name": "VISE::_CLOCK_SET_MS_PER_MINUTE",
+        "hash": "0x56495345434C4D53",
+        "signature": "i32->b",
+    },
+    "VISE::_LAW_GET_PED_STATE": {
+        "name": "VISE::_LAW_GET_PED_STATE",
+        "hash": "0x564953454C415753",
+        "signature": "h->b,i32,i32,i32",
+    },
+    "VISE::_LAW_GET_PED_FLAGS": {
+        "name": "VISE::_LAW_GET_PED_FLAGS",
+        "hash": "0x564953454C415746",
+        "signature": "h->b,u32",
+    },
+    "VISE::_LAW_SET_PED_FLAG": {
+        "name": "VISE::_LAW_SET_PED_FLAG",
+        "hash": "0x564953454C415742",
+        "signature": "h,i32,b->b",
+    },
+    "VISE::_LAW_GET_MAX_WANTED": {
+        "name": "VISE::_LAW_GET_MAX_WANTED",
+        "hash": "0x564953454C41574D",
+        "signature": "->i32",
+    },
+    "VISE::_LAW_GET_THREAT_STATE": {
+        "name": "VISE::_LAW_GET_THREAT_STATE",
+        "hash": "0x564953454C415754",
+        "signature": "h->i32",
+    },
+    "VISE::_LAW_GET_PED_INCIDENT_ID": {
+        "name": "VISE::_LAW_GET_PED_INCIDENT_ID",
+        "hash": "0x564953454C415749",
+        "signature": "h->i32",
+    },
+    "VISE::_DOOR_GET_COUNT": {
+        "name": "VISE::_DOOR_GET_COUNT",
+        "hash": "0x5649534544524354",
+        "signature": "->i32",
+    },
+    "VISE::_DOOR_SNAPSHOT": {
+        "name": "VISE::_DOOR_SNAPSHOT",
+        "hash": "0x564953454452534E",
+        "signature": "->i32",
+    },
+    "VISE::_DOOR_SNAPSHOT_AT": {
+        "name": "VISE::_DOOR_SNAPSHOT_AT",
+        "hash": "0x5649534544525341",
+        "signature": "i32->u64",
+    },
+    "VISE::_DOOR_GET_INFO": {
+        "name": "VISE::_DOOR_GET_INFO",
+        "hash": "0x564953454452494E",
+        "signature": "u64->b,u32,f32,f32",
+    },
+    "VISE::_DOOR_GET_POS": {
+        "name": "VISE::_DOOR_GET_POS",
+        "hash": "0x5649534544525053",
+        "signature": "u64->b,v3",
+    },
+    "VISE::_DOOR_FIND_NEAREST": {
+        "name": "VISE::_DOOR_FIND_NEAREST",
+        "hash": "0x564953454452464E",
+        "signature": "f32,f32,f32,f32->u64",
     },
     "VISE::_GIVE_ITEM_TO_PED": {
         "name": "VISE::_GIVE_ITEM_TO_PED",

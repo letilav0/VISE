@@ -2,12 +2,14 @@
 
 #include <vise/cash.hpp>
 #include <vise/clothing_inventory.hpp>
+#include <vise/door_natives.hpp>
 #include <vise/entity_pools.hpp>
 #include <vise/frag_breaking.hpp>
 #include <vise/gps_route.hpp>
 #include <vise/hud_hint.hpp>
 #include <vise/interaction_text.hpp>
 #include <vise/item_give.hpp>
+#include <vise/law_natives.hpp>
 #include <vise/model_outfits.hpp>
 #include <vise/native_registry.hpp>
 #include <vise/object_spawn.hpp>
@@ -24,9 +26,11 @@
 #include <vise/text_messages.hpp>
 #include <vise/timecycle_vars.hpp>
 #include <vise/tracked_spawn.hpp>
+#include <vise/vehicle_cosmetics_natives.hpp>
 #include <vise/vehicle_create.hpp>
 #include <vise/vehicle_handling_natives.hpp>
 #include <vise/vehicle_part_params.hpp>
+#include <vise/weather_wind_natives.hpp>
 
 #include "core_test_paths.hpp"
 
@@ -112,6 +116,17 @@ static_assert(vise::vehicle::get_mod_kit_item_count_hash ==
               vise::core::get_vehicle_mod_kit_item_count_hash);
 static_assert(vise::vehicle::get_mod_kit_item_hash_hash ==
               vise::core::get_vehicle_mod_kit_item_hash_hash);
+static_assert(vise::vehicle::set_plate_text_hash == vise::core::set_vehicle_plate_text_hash);
+static_assert(vise::vehicle::get_plate_text_hash == vise::core::get_vehicle_plate_text_hash);
+static_assert(vise::vehicle::get_paint_count_hash == vise::core::get_paint_count_hash);
+static_assert(vise::vehicle::get_paint_info_at_hash == vise::core::get_paint_info_at_hash);
+static_assert(vise::vehicle::get_paint_rgb_hash == vise::core::get_paint_rgb_hash);
+static_assert(vise::vehicle::get_preset_count_hash == vise::core::get_vehicle_preset_count_hash);
+static_assert(vise::vehicle::get_preset_at_hash == vise::core::get_vehicle_preset_at_hash);
+static_assert(vise::vehicle::get_light_group_count_hash ==
+              vise::core::get_vehicle_light_group_count_hash);
+static_assert(vise::vehicle::get_light_group_at_hash ==
+              vise::core::get_vehicle_light_group_at_hash);
 
 static_assert(vise::ui::show_hint_hash == vise::core::hud_hint_native_hash);
 static_assert(vise::ui::set_interaction_prompt_text_hash ==
@@ -193,12 +208,46 @@ static_assert(vise::pools::snapshot_at_hash == vise::core::pool_snapshot_at_hash
 static_assert(vise::pools::find_nearest_hash == vise::core::pool_find_nearest_hash);
 static_assert(vise::pools::count_in_radius_hash == vise::core::pool_count_in_radius_hash);
 
+static_assert(vise::weather::type_count_hash == vise::core::weather_type_count_hash);
+static_assert(vise::weather::type_at_hash == vise::core::weather_type_at_hash);
+static_assert(vise::weather::get_snow_override_hash == vise::core::weather_get_snow_override_hash);
+static_assert(vise::weather::set_snow_override_hash == vise::core::weather_set_snow_override_hash);
+static_assert(vise::weather::clear_snow_override_hash ==
+              vise::core::weather_clear_snow_override_hash);
+static_assert(vise::weather::get_wetness_hash == vise::core::weather_get_wetness_hash);
+static_assert(vise::weather::set_wetness_override_hash ==
+              vise::core::weather_set_wetness_override_hash);
+static_assert(vise::weather::clear_wetness_override_hash ==
+              vise::core::weather_clear_wetness_override_hash);
+static_assert(vise::weather::wind_set_dir_override_hash ==
+              vise::core::wind_set_direction_override_hash);
+static_assert(vise::weather::wind_clear_dir_override_hash ==
+              vise::core::wind_clear_direction_override_hash);
+static_assert(vise::weather::clock_get_ms_per_min_hash ==
+              vise::core::clock_get_ms_per_minute_hash);
+static_assert(vise::weather::clock_set_ms_per_min_hash ==
+              vise::core::clock_set_ms_per_minute_hash);
+
+static_assert(vise::law::get_ped_state_hash == vise::core::law_get_ped_state_hash);
+static_assert(vise::law::get_ped_flags_hash == vise::core::law_get_ped_flags_hash);
+static_assert(vise::law::set_ped_flag_hash == vise::core::law_set_ped_flag_hash);
+static_assert(vise::law::get_max_wanted_hash == vise::core::law_get_max_wanted_hash);
+static_assert(vise::law::get_threat_state_hash == vise::core::law_get_threat_state_hash);
+static_assert(vise::law::get_ped_incident_id_hash == vise::core::law_get_ped_incident_id_hash);
+
+static_assert(vise::doors::get_count_hash == vise::core::door_get_count_hash);
+static_assert(vise::doors::snapshot_hash == vise::core::door_snapshot_hash);
+static_assert(vise::doors::snapshot_at_hash == vise::core::door_snapshot_at_hash);
+static_assert(vise::doors::get_info_hash == vise::core::door_get_info_hash);
+static_assert(vise::doors::get_pos_hash == vise::core::door_get_pos_hash);
+static_assert(vise::doors::find_nearest_hash == vise::core::door_find_nearest_hash);
+
 struct BuiltinSpec {
     const char* name;
     uint64_t hash;
 };
 
-constexpr std::array<BuiltinSpec, 132> kAllBuiltins{{
+constexpr std::array<BuiltinSpec, 165> kAllBuiltins{{
     // vise::subtitle (2)
     {"VISE::_SHOW_SUBTITLE", vise::subtitle::show_native_hash},
     {"VISE::_CLEAR_SUBTITLE", vise::subtitle::clear_native_hash},
@@ -221,7 +270,7 @@ constexpr std::array<BuiltinSpec, 132> kAllBuiltins{{
     {"VISE::_CREATE_RELEASE", vise::spawn::create_release_hash},
     {"VISE::_GIVE_ITEM_TO_PED", vise::spawn::give_item_to_ped_hash},
     {"VISE::_SET_ENTITY_CAN_BREAK", vise::spawn::set_entity_can_break_hash},
-    // vise::vehicle (22)
+    // vise::vehicle (31)
     {"VISE::_GET_VEHICLE_PART_PARAM_F32", vise::vehicle::get_part_param_f32_hash},
     {"VISE::_SET_VEHICLE_PART_PARAM_F32", vise::vehicle::set_part_param_f32_hash},
     {"VISE::_GET_VEHICLE_PART_PARAM_I32", vise::vehicle::get_part_param_i32_hash},
@@ -244,6 +293,15 @@ constexpr std::array<BuiltinSpec, 132> kAllBuiltins{{
     {"VISE::_GET_VEHICLE_MOD_KIT_GROUP_COUNT", vise::vehicle::get_mod_kit_group_count_hash},
     {"VISE::_GET_VEHICLE_MOD_KIT_ITEM_COUNT", vise::vehicle::get_mod_kit_item_count_hash},
     {"VISE::_GET_VEHICLE_MOD_KIT_ITEM_HASH", vise::vehicle::get_mod_kit_item_hash_hash},
+    {"VISE::_SET_VEHICLE_PLATE_TEXT", vise::vehicle::set_plate_text_hash},
+    {"VISE::_GET_VEHICLE_PLATE_TEXT", vise::vehicle::get_plate_text_hash},
+    {"VISE::_GET_PAINT_COUNT", vise::vehicle::get_paint_count_hash},
+    {"VISE::_GET_PAINT_INFO_AT", vise::vehicle::get_paint_info_at_hash},
+    {"VISE::_GET_PAINT_RGB", vise::vehicle::get_paint_rgb_hash},
+    {"VISE::_GET_VEHICLE_PRESET_COUNT", vise::vehicle::get_preset_count_hash},
+    {"VISE::_GET_VEHICLE_PRESET_AT", vise::vehicle::get_preset_at_hash},
+    {"VISE::_GET_VEHICLE_LIGHT_GROUP_COUNT", vise::vehicle::get_light_group_count_hash},
+    {"VISE::_GET_VEHICLE_LIGHT_GROUP_AT", vise::vehicle::get_light_group_at_hash},
     // vise::ui (5)
     {"VISE::_SHOW_HINT", vise::ui::show_hint_hash},
     {"VISE::_SET_INTERACTION_PROMPT_TEXT", vise::ui::set_interaction_prompt_text_hash},
@@ -349,6 +407,33 @@ constexpr std::array<BuiltinSpec, 132> kAllBuiltins{{
     {"VISE::_POOL_SNAPSHOT_AT", vise::pools::snapshot_at_hash},
     {"VISE::_POOL_FIND_NEAREST", vise::pools::find_nearest_hash},
     {"VISE::_POOL_COUNT_IN_RADIUS", vise::pools::count_in_radius_hash},
+    // vise::weather (12)
+    {"VISE::_WEATHER_TYPE_COUNT", vise::weather::type_count_hash},
+    {"VISE::_WEATHER_TYPE_AT", vise::weather::type_at_hash},
+    {"VISE::_WEATHER_GET_SNOW_OVERRIDE", vise::weather::get_snow_override_hash},
+    {"VISE::_WEATHER_SET_SNOW_OVERRIDE", vise::weather::set_snow_override_hash},
+    {"VISE::_WEATHER_CLEAR_SNOW_OVERRIDE", vise::weather::clear_snow_override_hash},
+    {"VISE::_WEATHER_GET_WETNESS", vise::weather::get_wetness_hash},
+    {"VISE::_WEATHER_SET_WETNESS_OVERRIDE", vise::weather::set_wetness_override_hash},
+    {"VISE::_WEATHER_CLEAR_WETNESS_OVERRIDE", vise::weather::clear_wetness_override_hash},
+    {"VISE::_WIND_SET_DIRECTION_OVERRIDE", vise::weather::wind_set_dir_override_hash},
+    {"VISE::_WIND_CLEAR_DIRECTION_OVERRIDE", vise::weather::wind_clear_dir_override_hash},
+    {"VISE::_CLOCK_GET_MS_PER_MINUTE", vise::weather::clock_get_ms_per_min_hash},
+    {"VISE::_CLOCK_SET_MS_PER_MINUTE", vise::weather::clock_set_ms_per_min_hash},
+    // vise::law (6)
+    {"VISE::_LAW_GET_PED_STATE", vise::law::get_ped_state_hash},
+    {"VISE::_LAW_GET_PED_FLAGS", vise::law::get_ped_flags_hash},
+    {"VISE::_LAW_SET_PED_FLAG", vise::law::set_ped_flag_hash},
+    {"VISE::_LAW_GET_MAX_WANTED", vise::law::get_max_wanted_hash},
+    {"VISE::_LAW_GET_THREAT_STATE", vise::law::get_threat_state_hash},
+    {"VISE::_LAW_GET_PED_INCIDENT_ID", vise::law::get_ped_incident_id_hash},
+    // vise::doors (6)
+    {"VISE::_DOOR_GET_COUNT", vise::doors::get_count_hash},
+    {"VISE::_DOOR_SNAPSHOT", vise::doors::snapshot_hash},
+    {"VISE::_DOOR_SNAPSHOT_AT", vise::doors::snapshot_at_hash},
+    {"VISE::_DOOR_GET_INFO", vise::doors::get_info_hash},
+    {"VISE::_DOOR_GET_POS", vise::doors::get_pos_hash},
+    {"VISE::_DOOR_FIND_NEAREST", vise::doors::find_nearest_hash},
 }};
 
 struct MockState {
@@ -823,6 +908,40 @@ vise_status_t mock_dispatch(void* user, vise::core::NativeCallContext& ctx) noex
         CHECK(ctx.arg_count == 3u && ctx.arg_u64(0) == 0xAABBCCDDu && ctx.arg_i32(1) == 1 &&
               ctx.arg_i32(2) == 2);
         ctx.set_return_u64(0x55667788u);
+    } else if constexpr (Hash == vise::vehicle::set_plate_text_hash) {
+        CHECK(ctx.arg_count == 3u);
+        const auto* txt = static_cast<const char*>(ctx.arg_ptr(2));
+        CHECK(txt != nullptr && std::strcmp(txt, "VISE6") == 0);
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::vehicle::get_plate_text_hash) {
+        CHECK(ctx.arg_count == 4u);
+        auto* out = static_cast<char*>(ctx.arg_ptr(2));
+        CHECK(out != nullptr && ctx.arg_i32(3) >= 6);
+        std::memcpy(out, "VISE6", 6u);
+        ctx.set_return_i32(5);
+    } else if constexpr (Hash == vise::vehicle::get_paint_count_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(42);
+    } else if constexpr (Hash == vise::vehicle::get_paint_info_at_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 3);
+        ctx.set_return_u64(0x10203040u, 0u);
+        ctx.set_return_u64(0xFFCC2244u, 1u);
+    } else if constexpr (Hash == vise::vehicle::get_paint_rgb_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_u64(0) == 0x10203040u);
+        ctx.set_return_u64(mock->part_param_found ? 1u : 0u, 0u);
+        ctx.set_return_u64(mock->part_param_found ? 0xFFCC2244u : 0u, 1u);
+    } else if constexpr (Hash == vise::vehicle::get_preset_count_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(19);
+    } else if constexpr (Hash == vise::vehicle::get_preset_at_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 4);
+        ctx.set_return_u64(0x50607080u);
+    } else if constexpr (Hash == vise::vehicle::get_light_group_count_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(16);
+    } else if constexpr (Hash == vise::vehicle::get_light_group_at_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 2);
+        ctx.set_return_u64(0x90A0B0C0u);
     } else if constexpr (Hash == vise::pools::get_capacity_hash) {
         CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 0);
         ctx.set_return_i32(512);
@@ -843,6 +962,89 @@ vise_status_t mock_dispatch(void* user, vise::core::NativeCallContext& ctx) noex
     } else if constexpr (Hash == vise::pools::count_in_radius_hash) {
         CHECK(ctx.arg_count == 5u && ctx.arg_i32(0) == 1 && approx_eq(ctx.arg_f32(4), 25.0f));
         ctx.set_return_i32(4);
+    } else if constexpr (Hash == vise::weather::type_count_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(14);
+    } else if constexpr (Hash == vise::weather::type_at_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 0);
+        ctx.set_return_u64(0xB677829Fu);
+    } else if constexpr (Hash == vise::weather::get_snow_override_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_f32(0.4f);
+    } else if constexpr (Hash == vise::weather::set_snow_override_hash) {
+        CHECK(ctx.arg_count == 1u && approx_eq(ctx.arg_f32(0), 0.75f));
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::weather::clear_snow_override_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::weather::get_wetness_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_f32(0.6f);
+    } else if constexpr (Hash == vise::weather::set_wetness_override_hash) {
+        CHECK(ctx.arg_count == 1u && approx_eq(ctx.arg_f32(0), 0.9f));
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::weather::clear_wetness_override_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::weather::wind_set_dir_override_hash) {
+        CHECK(ctx.arg_count == 3u && approx_eq(ctx.arg_f32(0), 1.0f));
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::weather::wind_clear_dir_override_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::weather::clock_get_ms_per_min_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(5000);
+    } else if constexpr (Hash == vise::weather::clock_set_ms_per_min_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 2000);
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::law::get_ped_state_hash) {
+        CHECK(ctx.arg_count == 2u);
+        ctx.set_return_u64(1u, 0u);
+        ctx.set_return_i32(3, 1u);
+        ctx.set_return_i32(450, 2u);
+        ctx.set_return_i32(5, 3u);
+    } else if constexpr (Hash == vise::law::get_ped_flags_hash) {
+        CHECK(ctx.arg_count == 2u);
+        ctx.set_return_u64(1u, 0u);
+        ctx.set_return_u64(0x00000010u, 1u);
+    } else if constexpr (Hash == vise::law::set_ped_flag_hash) {
+        CHECK(ctx.arg_count == 4u && ctx.arg_i32(2) == 4 && ctx.arg_u64(3) == 1u);
+        ctx.set_return_u64(1u);
+    } else if constexpr (Hash == vise::law::get_max_wanted_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(6);
+    } else if constexpr (Hash == vise::law::get_threat_state_hash) {
+        CHECK(ctx.arg_count == 2u);
+        ctx.set_return_i32(2);
+    } else if constexpr (Hash == vise::law::get_ped_incident_id_hash) {
+        CHECK(ctx.arg_count == 2u);
+        ctx.set_return_i32(9001);
+    } else if constexpr (Hash == vise::doors::get_count_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(1250);
+    } else if constexpr (Hash == vise::doors::snapshot_hash) {
+        CHECK(ctx.arg_count == 0u);
+        ctx.set_return_i32(25);
+    } else if constexpr (Hash == vise::doors::snapshot_at_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_i32(0) == 0);
+        ctx.set_return_u64(0x01A24DFED7FA000Bull);
+    } else if constexpr (Hash == vise::doors::get_info_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_u64(0) == 0x01A24DFED7FA000Bull);
+        ctx.set_return_u64(1u, 0u);
+        ctx.set_return_u64(0x010010C3u, 1u);
+        ctx.set_return_f32(0.5f, 2u);
+        ctx.set_return_f32(1.0f, 3u);
+    } else if constexpr (Hash == vise::doors::get_pos_hash) {
+        CHECK(ctx.arg_count == 1u && ctx.arg_u64(0) == 0x01A24DFED7FA000Bull);
+        ctx.set_return_u64(1u, 0u);
+        const uint64_t xy = static_cast<uint64_t>(std::bit_cast<uint32_t>(1.5f)) |
+                            (static_cast<uint64_t>(std::bit_cast<uint32_t>(2.5f)) << 32u);
+        ctx.set_return_u64(xy, 1u);
+        ctx.set_return_u64(static_cast<uint64_t>(std::bit_cast<uint32_t>(3.5f)), 2u);
+    } else if constexpr (Hash == vise::doors::find_nearest_hash) {
+        CHECK(ctx.arg_count == 4u && approx_eq(ctx.arg_f32(3), 50.0f));
+        ctx.set_return_u64(0x01A24DFED7FA000Bull);
     }
 
     return VISE_OK;
@@ -964,6 +1166,28 @@ void run_wrapper_checks(vise::Host host)
     CHECK(vise::vehicle::get_mod_kit_group_count(host, 0xAABBCCDDu) == 5);
     CHECK(vise::vehicle::get_mod_kit_item_count(host, 0xAABBCCDDu, 1) == 7);
     CHECK(vise::vehicle::get_mod_kit_item_hash(host, 0xAABBCCDDu, 1, 2) == 0x55667788u);
+    CHECK(vise::vehicle::set_plate_text(host, veh, nullptr) == std::nullopt);
+    CHECK(vise::vehicle::set_plate_text(host, veh, "VISE6") == true);
+    {
+        char plate_buf[16]{};
+        CHECK(vise::vehicle::get_plate_text(host, veh, nullptr, 16) == std::nullopt);
+        CHECK(vise::vehicle::get_plate_text(host, veh, plate_buf, 0) == std::nullopt);
+        CHECK(vise::vehicle::get_plate_text(host, veh, plate_buf, 16) == 5);
+        CHECK(std::strcmp(plate_buf, "VISE6") == 0);
+    }
+    CHECK(vise::vehicle::get_paint_count(host) == 42);
+    {
+        const auto paint = vise::vehicle::get_paint_info_at(host, 3);
+        CHECK(paint.has_value() && paint->hash == 0x10203040u && paint->rgba == 0xFFCC2244u);
+    }
+    g_mock->part_param_found = true;
+    CHECK(vise::vehicle::get_paint_rgb(host, 0x10203040u) == 0xFFCC2244u);
+    g_mock->part_param_found = false;
+    CHECK(vise::vehicle::get_paint_rgb(host, 0x10203040u) == std::nullopt);
+    CHECK(vise::vehicle::get_preset_count(host) == 19);
+    CHECK(vise::vehicle::get_preset_at(host, 4) == 0x50607080u);
+    CHECK(vise::vehicle::get_light_group_count(host) == 16);
+    CHECK(vise::vehicle::get_light_group_at(host, 2) == 0x90A0B0C0u);
 
     // 5. vise::ui (5)
     CHECK(vise::ui::show_hint(host, nullptr, nullptr) == std::nullopt);
@@ -1142,6 +1366,54 @@ void run_wrapper_checks(vise::Host host)
         CHECK(h.has_value() && h->lo == 0xFACEB00C00000002ull && h->hi == 0x8ull);
     }
     CHECK(vise::pools::count_in_radius(host, vise::pools::Kind::vehicle, pos, 25.0f) == 4);
+
+    // 19. vise::weather (12)
+    CHECK(vise::weather::type_count(host) == 14);
+    CHECK(vise::weather::type_at(host, 0) == 0xB677829Fu);
+    {
+        const auto s = vise::weather::get_snow_override(host);
+        CHECK(s.has_value() && approx_eq(*s, 0.4f));
+    }
+    CHECK(vise::weather::set_snow_override(host, 0.75f) == true);
+    CHECK(vise::weather::clear_snow_override(host) == true);
+    {
+        const auto w = vise::weather::get_wetness(host);
+        CHECK(w.has_value() && approx_eq(*w, 0.6f));
+    }
+    CHECK(vise::weather::set_wetness_override(host, 0.9f) == true);
+    CHECK(vise::weather::clear_wetness_override(host) == true);
+    CHECK(vise::weather::set_wind_direction_override(host, {1.0f, 0.0f, 0.0f}) == true);
+    CHECK(vise::weather::clear_wind_direction_override(host) == true);
+    CHECK(vise::weather::clock_get_ms_per_minute(host) == 5000);
+    CHECK(vise::weather::clock_set_ms_per_minute(host, 2000) == true);
+
+    // 20. vise::law (6)
+    {
+        const auto st = vise::law::get_ped_state(host, ped);
+        CHECK(st.has_value() && st->wanted_level == 3 && st->wanted_score == 450 &&
+              st->num_pursuers == 5);
+    }
+    CHECK(vise::law::get_ped_flags(host, ped) == 0x00000010u);
+    CHECK(vise::law::set_ped_flag(host, ped, 4, true) == true);
+    CHECK(vise::law::get_max_wanted(host) == 6);
+    CHECK(vise::law::get_threat_state(host, ped) == 2);
+    CHECK(vise::law::get_ped_incident_id(host, ped) == 9001);
+
+    // 21. vise::doors (6)
+    CHECK(vise::doors::get_count(host) == 1250);
+    CHECK(vise::doors::snapshot(host) == 25);
+    CHECK(vise::doors::snapshot_at(host, 0) == 0x01A24DFED7FA000Bull);
+    {
+        const auto info = vise::doors::get_info(host, 0x01A24DFED7FA000Bull);
+        CHECK(info.has_value() && info->locked() && !info->permanently_locked() &&
+              approx_eq(info->open_ratio, 0.5f) && approx_eq(info->target_ratio, 1.0f));
+    }
+    {
+        const auto p = vise::doors::get_pos(host, 0x01A24DFED7FA000Bull);
+        CHECK(p.has_value() && approx_eq(p->x, 1.5f) && approx_eq(p->y, 2.5f) &&
+              approx_eq(p->z, 3.5f));
+    }
+    CHECK(vise::doors::find_nearest(host, pos, 50.0f) == 0x01A24DFED7FA000Bull);
 }
 
 struct TestPluginContext {

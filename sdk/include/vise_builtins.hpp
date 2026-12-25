@@ -414,6 +414,16 @@ inline constexpr uint64_t get_mod_kit_group_count_hash = 0x56495345564D4743ull; 
 inline constexpr uint64_t get_mod_kit_item_count_hash = 0x56495345564D4943ull;    // "VISEVMIC"
 inline constexpr uint64_t get_mod_kit_item_hash_hash = 0x56495345564D4948ull;     // "VISEVMIH"
 
+inline constexpr uint64_t set_plate_text_hash = 0x5649534556504C53ull;            // "VISEVPLS"
+inline constexpr uint64_t get_plate_text_hash = 0x5649534556504C47ull;            // "VISEVPLG"
+inline constexpr uint64_t get_paint_count_hash = 0x5649534556504E43ull;           // "VISEVPNC"
+inline constexpr uint64_t get_paint_info_at_hash = 0x5649534556504E41ull;         // "VISEVPNA"
+inline constexpr uint64_t get_paint_rgb_hash = 0x5649534556504E52ull;             // "VISEVPNR"
+inline constexpr uint64_t get_preset_count_hash = 0x5649534556505243ull;          // "VISEVPRC"
+inline constexpr uint64_t get_preset_at_hash = 0x5649534556505241ull;             // "VISEVPRA"
+inline constexpr uint64_t get_light_group_count_hash = 0x56495345564C4743ull;     // "VISEVLGC"
+inline constexpr uint64_t get_light_group_at_hash = 0x56495345564C4741ull;        // "VISEVLGA"
+
 enum class PartParamTag : int32_t {
     unknown = 0,
     boolean = 1,
@@ -425,6 +435,11 @@ enum class PartParamTag : int32_t {
 struct VehicleParamInfo {
     uint32_t param_hash = 0u;
     PartParamTag tag = PartParamTag::unknown;
+};
+
+struct PaintInfo {
+    uint32_t hash = 0u;
+    uint32_t rgba = 0u;
 };
 
 // VISE::_GET_VEHICLE_PART_PARAM_F32(vehicle, part_id, param_id) -> float value (nullopt if absent).
@@ -737,6 +752,117 @@ get_mod_kit_item_count(vise::Host host, uint32_t kit_hash, int32_t group_index) 
         call.ctx.return_count < 1u) {
         return std::nullopt;
     }
+    return call.return_u32();
+}
+
+// VISE::_SET_VEHICLE_PLATE_TEXT(vehicle, text) -> bool (1..8 printable ASCII chars).
+[[nodiscard]] inline std::optional<bool> set_plate_text(vise::Host host,
+                                                        vise::NativeHandle vehicle,
+                                                        const char* text) noexcept
+{
+    if (!text)
+        return std::nullopt;
+    vise::NativeCall call{};
+    if (!call.push_handle(vehicle) || !vise::builtins::detail::push_cstr(call, text))
+        return std::nullopt;
+    if (host.invoke_native(set_plate_text_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+// VISE::_GET_VEHICLE_PLATE_TEXT(vehicle, out_buf, out_size) -> bytes written (excluding NUL).
+[[nodiscard]] inline std::optional<int32_t> get_plate_text(vise::Host host,
+                                                           vise::NativeHandle vehicle,
+                                                           char* out_buf,
+                                                           int32_t out_size) noexcept
+{
+    if (!out_buf || out_size < 1)
+        return std::nullopt;
+    vise::NativeCall call{};
+    if (!call.push_handle(vehicle) || !vise::builtins::detail::push_ptr(call, out_buf) ||
+        !call.push_i32(out_size)) {
+        return std::nullopt;
+    }
+    if (host.invoke_native(get_plate_text_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_GET_PAINT_COUNT() -> valid g_PaintCatalog entry count (0 if unavailable).
+[[nodiscard]] inline std::optional<int32_t> get_paint_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_paint_count_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_GET_PAINT_INFO_AT(index) -> { paint_hash, packed_rgba }.
+[[nodiscard]] inline std::optional<PaintInfo> get_paint_info_at(vise::Host host,
+                                                                int32_t index) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_i32(index))
+        return std::nullopt;
+    if (host.invoke_native(get_paint_info_at_hash, call) != VISE_OK || call.ctx.return_count < 2u)
+        return std::nullopt;
+    return PaintInfo{call.return_u32(0u), call.return_u32(1u)};
+}
+
+// VISE::_GET_PAINT_RGB(paint_hash) -> packed RGBA u32 (nullopt if not found).
+[[nodiscard]] inline std::optional<uint32_t> get_paint_rgb(vise::Host host,
+                                                           uint32_t paint_hash) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_u32(paint_hash))
+        return std::nullopt;
+    if (host.invoke_native(get_paint_rgb_hash, call) != VISE_OK || call.ctx.return_count < 2u ||
+        !call.return_bool(0u)) {
+        return std::nullopt;
+    }
+    return call.return_u32(1u);
+}
+
+// VISE::_GET_VEHICLE_PRESET_COUNT() -> valid g_VehiclePresetCatalog entry count.
+[[nodiscard]] inline std::optional<int32_t> get_preset_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_preset_count_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_GET_VEHICLE_PRESET_AT(index) -> u32 preset hash (0 if out of range).
+[[nodiscard]] inline std::optional<uint32_t> get_preset_at(vise::Host host, int32_t index) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_i32(index))
+        return std::nullopt;
+    if (host.invoke_native(get_preset_at_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u32();
+}
+
+// VISE::_GET_VEHICLE_LIGHT_GROUP_COUNT() -> g_LightGroupHashesByBitIdx count (0..64).
+[[nodiscard]] inline std::optional<int32_t> get_light_group_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_light_group_count_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_i32();
+}
+
+// VISE::_GET_VEHICLE_LIGHT_GROUP_AT(bit_index) -> u32 light-group hash (0 if out of range).
+[[nodiscard]] inline std::optional<uint32_t> get_light_group_at(vise::Host host,
+                                                                int32_t bit_index) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_i32(bit_index))
+        return std::nullopt;
+    if (host.invoke_native(get_light_group_at_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
     return call.return_u32();
 }
 
@@ -2124,3 +2250,346 @@ count_in_radius(vise::Host host, Kind kind, vise::Vec3 position, float radius) n
 }
 
 } // namespace vise::pools
+
+namespace vise::weather {
+
+inline constexpr uint64_t type_count_hash = 0x5649534557544354ull;             // "VISEWTCT"
+inline constexpr uint64_t type_at_hash = 0x5649534557544154ull;                // "VISEWTAT"
+inline constexpr uint64_t get_snow_override_hash = 0x5649534557534E47ull;      // "VISEWSNG"
+inline constexpr uint64_t set_snow_override_hash = 0x5649534557534E53ull;      // "VISEWSNS"
+inline constexpr uint64_t clear_snow_override_hash = 0x5649534557534E43ull;    // "VISEWSNC"
+inline constexpr uint64_t get_wetness_hash = 0x5649534557575447ull;            // "VISEWWTG"
+inline constexpr uint64_t set_wetness_override_hash = 0x5649534557575453ull;   // "VISEWWTS"
+inline constexpr uint64_t clear_wetness_override_hash = 0x5649534557575443ull; // "VISEWWTC"
+inline constexpr uint64_t wind_set_dir_override_hash = 0x56495345574E4453ull;  // "VISEWNDS"
+inline constexpr uint64_t wind_clear_dir_override_hash = 0x56495345574E4443ull;// "VISEWNDC"
+inline constexpr uint64_t clock_get_ms_per_min_hash = 0x56495345434C4D47ull;   // "VISECLMG"
+inline constexpr uint64_t clock_set_ms_per_min_hash = 0x56495345434C4D53ull;   // "VISECLMS"
+
+// VISE::_WEATHER_TYPE_COUNT() -> i32 count of live loaded weather types.
+[[nodiscard]] inline std::optional<int32_t> type_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(type_count_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_WEATHER_TYPE_AT(index) -> u32 weather JOAAT32 hash (0 if out of range).
+[[nodiscard]] inline std::optional<uint32_t> type_at(vise::Host host, int32_t index) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_i32(index))
+        return std::nullopt;
+    if (host.invoke_native(type_at_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u32();
+}
+
+// VISE::_WEATHER_GET_SNOW_OVERRIDE() -> f32 snow override (< 0 when inactive).
+[[nodiscard]] inline std::optional<float> get_snow_override(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_snow_override_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_f32();
+}
+
+// VISE::_WEATHER_SET_SNOW_OVERRIDE(level) -> bool (clamped/validated [0.0, 1.0]).
+[[nodiscard]] inline std::optional<bool> set_snow_override(vise::Host host, float level) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_f32(level))
+        return std::nullopt;
+    if (host.invoke_native(set_snow_override_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+// VISE::_WEATHER_CLEAR_SNOW_OVERRIDE() -> bool.
+[[nodiscard]] inline std::optional<bool> clear_snow_override(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(clear_snow_override_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_bool();
+}
+
+// VISE::_WEATHER_GET_WETNESS() -> f32 live surface wetness.
+[[nodiscard]] inline std::optional<float> get_wetness(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_wetness_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_f32();
+}
+
+// VISE::_WEATHER_SET_WETNESS_OVERRIDE(level) -> bool ([0.0, 1.0]).
+[[nodiscard]] inline std::optional<bool> set_wetness_override(vise::Host host,
+                                                              float level) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_f32(level))
+        return std::nullopt;
+    if (host.invoke_native(set_wetness_override_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_bool();
+}
+
+// VISE::_WEATHER_CLEAR_WETNESS_OVERRIDE() -> bool.
+[[nodiscard]] inline std::optional<bool> clear_wetness_override(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(clear_wetness_override_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_bool();
+}
+
+// VISE::_WIND_SET_DIRECTION_OVERRIDE(x, y, z) -> bool (normalized by core).
+[[nodiscard]] inline std::optional<bool> set_wind_direction_override(vise::Host host, float x,
+                                                                     float y, float z) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_f32(x) || !call.push_f32(y) || !call.push_f32(z))
+        return std::nullopt;
+    if (host.invoke_native(wind_set_dir_override_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_bool();
+}
+
+[[nodiscard]] inline std::optional<bool> set_wind_direction_override(vise::Host host,
+                                                                     vise::Vec3 dir) noexcept
+{
+    return set_wind_direction_override(host, dir.x, dir.y, dir.z);
+}
+
+// VISE::_WIND_CLEAR_DIRECTION_OVERRIDE() -> bool.
+[[nodiscard]] inline std::optional<bool> clear_wind_direction_override(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(wind_clear_dir_override_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_bool();
+}
+
+// VISE::_CLOCK_GET_MS_PER_MINUTE() -> i32 real milliseconds per game minute.
+[[nodiscard]] inline std::optional<int32_t> clock_get_ms_per_minute(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(clock_get_ms_per_min_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_i32();
+}
+
+// VISE::_CLOCK_SET_MS_PER_MINUTE(ms) -> bool (100..600000, or 0 to restore stock).
+[[nodiscard]] inline std::optional<bool> clock_set_ms_per_minute(vise::Host host,
+                                                                 int32_t ms) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_i32(ms))
+        return std::nullopt;
+    if (host.invoke_native(clock_set_ms_per_min_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_bool();
+}
+
+} // namespace vise::weather
+
+namespace vise::law {
+
+inline constexpr uint64_t get_ped_state_hash = 0x564953454C415753ull;       // "VISELAWS"
+inline constexpr uint64_t get_ped_flags_hash = 0x564953454C415746ull;       // "VISELAWF"
+inline constexpr uint64_t set_ped_flag_hash = 0x564953454C415742ull;        // "VISELAWB"
+inline constexpr uint64_t get_max_wanted_hash = 0x564953454C41574Dull;      // "VISELAWM"
+inline constexpr uint64_t get_threat_state_hash = 0x564953454C415754ull;    // "VISELAWT"
+inline constexpr uint64_t get_ped_incident_id_hash = 0x564953454C415749ull; // "VISELAWI"
+
+struct PedLawState {
+    int32_t wanted_level = 0;
+    int32_t wanted_score = 0;
+    int32_t num_pursuers = 0;
+};
+
+// VISE::_LAW_GET_PED_STATE(ped) -> { wanted_level, wanted_score, num_pursuers } (nullopt if absent).
+[[nodiscard]] inline std::optional<PedLawState> get_ped_state(vise::Host host,
+                                                              vise::NativeHandle ped) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_handle(ped))
+        return std::nullopt;
+    if (host.invoke_native(get_ped_state_hash, call) != VISE_OK || call.ctx.return_count < 4u ||
+        !call.return_bool(0u)) {
+        return std::nullopt;
+    }
+    return PedLawState{call.return_i32(1u), call.return_i32(2u), call.return_i32(3u)};
+}
+
+// VISE::_LAW_GET_PED_FLAGS(ped) -> u32 m_lawFlags (nullopt if absent).
+[[nodiscard]] inline std::optional<uint32_t> get_ped_flags(vise::Host host,
+                                                           vise::NativeHandle ped) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_handle(ped))
+        return std::nullopt;
+    if (host.invoke_native(get_ped_flags_hash, call) != VISE_OK || call.ctx.return_count < 2u ||
+        !call.return_bool(0u)) {
+        return std::nullopt;
+    }
+    return call.return_u32(1u);
+}
+
+// VISE::_LAW_SET_PED_FLAG(ped, bit_index, enabled) -> bool (12 verified bits only).
+[[nodiscard]] inline std::optional<bool> set_ped_flag(vise::Host host, vise::NativeHandle ped,
+                                                      int32_t bit_index, bool enabled) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_handle(ped) || !call.push_i32(bit_index) || !call.push_bool(enabled))
+        return std::nullopt;
+    if (host.invoke_native(set_ped_flag_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_bool();
+}
+
+// VISE::_LAW_GET_MAX_WANTED() -> i32 max wanted stars (0..6, or -1 if unavailable).
+[[nodiscard]] inline std::optional<int32_t> get_max_wanted(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_max_wanted_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_LAW_GET_THREAT_STATE(ped) -> i32 threat state (-1 if unavailable).
+[[nodiscard]] inline std::optional<int32_t> get_threat_state(vise::Host host,
+                                                             vise::NativeHandle ped) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_handle(ped))
+        return std::nullopt;
+    if (host.invoke_native(get_threat_state_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_LAW_GET_PED_INCIDENT_ID(ped) -> i32 active law incident id (0 if none).
+[[nodiscard]] inline std::optional<int32_t> get_ped_incident_id(vise::Host host,
+                                                                vise::NativeHandle ped) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_handle(ped))
+        return std::nullopt;
+    if (host.invoke_native(get_ped_incident_id_hash, call) != VISE_OK ||
+        call.ctx.return_count < 1u) {
+        return std::nullopt;
+    }
+    return call.return_i32();
+}
+
+} // namespace vise::law
+
+namespace vise::doors {
+
+inline constexpr uint64_t get_count_hash = 0x5649534544524354ull;    // "VISEDRCT"
+inline constexpr uint64_t snapshot_hash = 0x564953454452534Eull;     // "VISEDRSN"
+inline constexpr uint64_t snapshot_at_hash = 0x5649534544525341ull;  // "VISEDRSA"
+inline constexpr uint64_t get_info_hash = 0x564953454452494Eull;     // "VISEDRIN"
+inline constexpr uint64_t get_pos_hash = 0x5649534544525053ull;      // "VISEDRPS"
+inline constexpr uint64_t find_nearest_hash = 0x564953454452464Eull; // "VISEDRFN"
+
+struct DoorInfo {
+    uint32_t flags = 0u;
+    float open_ratio = 0.0f;
+    float target_ratio = 0.0f;
+
+    [[nodiscard]] constexpr bool locked() const noexcept { return (flags & 0x1u) != 0u; }
+    [[nodiscard]] constexpr bool broken() const noexcept { return (flags & 0x280000u) == 0x80000u; }
+    [[nodiscard]] constexpr bool permanently_locked() const noexcept
+    {
+        return flags == 0x01000001u;
+    }
+};
+
+// VISE::_DOOR_GET_COUNT() -> i32 live valid world door count.
+[[nodiscard]] inline std::optional<int32_t> get_count(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(get_count_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_DOOR_SNAPSHOT() -> i32 count captured into calling thread's snapshot.
+[[nodiscard]] inline std::optional<int32_t> snapshot(vise::Host host) noexcept
+{
+    vise::NativeCall call{};
+    if (host.invoke_native(snapshot_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_i32();
+}
+
+// VISE::_DOOR_SNAPSHOT_AT(index) -> u64 door id (0 if out of range).
+[[nodiscard]] inline std::optional<uint64_t> snapshot_at(vise::Host host, int32_t index) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_i32(index))
+        return std::nullopt;
+    if (host.invoke_native(snapshot_at_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u64();
+}
+
+// VISE::_DOOR_GET_INFO(door_id) -> { flags, open_ratio, target_ratio } (nullopt if not found).
+[[nodiscard]] inline std::optional<DoorInfo> get_info(vise::Host host, uint64_t door_id) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_u64(door_id))
+        return std::nullopt;
+    if (host.invoke_native(get_info_hash, call) != VISE_OK || call.ctx.return_count < 4u ||
+        !call.return_bool(0u)) {
+        return std::nullopt;
+    }
+    return DoorInfo{call.return_u32(1u), call.return_f32(2u), call.return_f32(3u)};
+}
+
+// VISE::_DOOR_GET_POS(door_id) -> world position (nullopt if unstreamed/not found).
+[[nodiscard]] inline std::optional<vise::Vec3> get_pos(vise::Host host, uint64_t door_id) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_u64(door_id))
+        return std::nullopt;
+    if (host.invoke_native(get_pos_hash, call) != VISE_OK || call.ctx.return_count < 3u ||
+        !call.return_bool(0u)) {
+        return std::nullopt;
+    }
+    return call.return_vec3(1u);
+}
+
+// VISE::_DOOR_FIND_NEAREST(x, y, z, max_radius) -> u64 closest streamed door id (0 if none).
+[[nodiscard]] inline std::optional<uint64_t> find_nearest(vise::Host host, vise::Vec3 position,
+                                                          float max_radius) noexcept
+{
+    vise::NativeCall call{};
+    if (!call.push_f32(position.x) || !call.push_f32(position.y) || !call.push_f32(position.z) ||
+        !call.push_f32(max_radius)) {
+        return std::nullopt;
+    }
+    if (host.invoke_native(find_nearest_hash, call) != VISE_OK || call.ctx.return_count < 1u)
+        return std::nullopt;
+    return call.return_u64();
+}
+
+} // namespace vise::doors
