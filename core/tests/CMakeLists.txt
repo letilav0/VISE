@@ -109,6 +109,51 @@ endif()
 add_test(NAME vise.core.vehicle_part_params COMMAND vise_vehicle_part_params_tests)
 set_tests_properties(vise.core.vehicle_part_params PROPERTIES TIMEOUT 15)
 
+add_executable(vise_pose_weapon_natives_tests
+    pose_weapon_natives_tests.cpp
+)
+target_link_libraries(vise_pose_weapon_natives_tests PRIVATE vise::offline_core)
+target_compile_features(vise_pose_weapon_natives_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+    target_compile_options(vise_pose_weapon_natives_tests PRIVATE /W4 /WX /permissive- /utf-8)
+else()
+    target_compile_options(vise_pose_weapon_natives_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_test(NAME vise.core.pose_weapon_natives COMMAND vise_pose_weapon_natives_tests)
+set_tests_properties(vise.core.pose_weapon_natives PROPERTIES TIMEOUT 15)
+
+add_executable(vise_vehicle_handling_natives_tests
+    vehicle_handling_natives_tests.cpp
+)
+target_link_libraries(vise_vehicle_handling_natives_tests PRIVATE vise::offline_core)
+target_compile_features(vise_vehicle_handling_natives_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+    target_compile_options(vise_vehicle_handling_natives_tests PRIVATE /W4 /WX /permissive- /utf-8)
+else()
+    target_compile_options(vise_vehicle_handling_natives_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_test(NAME vise.core.vehicle_handling_natives COMMAND vise_vehicle_handling_natives_tests)
+set_tests_properties(vise.core.vehicle_handling_natives PROPERTIES TIMEOUT 15)
+
+add_executable(vise_entity_pools_tests
+    entity_pools_tests.cpp
+)
+target_link_libraries(vise_entity_pools_tests PRIVATE vise::offline_core)
+target_compile_features(vise_entity_pools_tests PRIVATE cxx_std_20)
+
+if(MSVC)
+    target_compile_options(vise_entity_pools_tests PRIVATE /W4 /WX /permissive- /utf-8)
+else()
+    target_compile_options(vise_entity_pools_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+add_test(NAME vise.core.entity_pools COMMAND vise_entity_pools_tests)
+set_tests_properties(vise.core.entity_pools PROPERTIES TIMEOUT 15)
+
 add_executable(vise_item_give_tests
     item_give_tests.cpp
 )
@@ -318,6 +363,20 @@ endif()
 add_test(NAME vise.core.overlay_hdr COMMAND vise_overlay_hdr_tests)
 set_tests_properties(vise.core.overlay_hdr PROPERTIES TIMEOUT 15)
 
+add_executable(vise_sdk_builtins_tests
+    sdk_builtins_tests.cpp
+)
+target_include_directories(vise_sdk_builtins_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
+target_link_libraries(vise_sdk_builtins_tests PRIVATE vise::offline_core)
+target_compile_features(vise_sdk_builtins_tests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(vise_sdk_builtins_tests PRIVATE /W4 /permissive- /utf-8 /WX)
+else()
+    target_compile_options(vise_sdk_builtins_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME vise.core.sdk_builtins COMMAND vise_sdk_builtins_tests)
+set_tests_properties(vise.core.sdk_builtins PROPERTIES TIMEOUT 15)
+
 if(WIN32)
     add_executable(vise_mapped_image_tests mapped_image_tests.cpp)
     target_include_directories(vise_mapped_image_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
@@ -365,6 +424,19 @@ endif()
 add_test(NAME vise.core.mod_package COMMAND vise_mod_package_tests)
 set_tests_properties(vise.core.mod_package PROPERTIES TIMEOUT 20)
 
+add_executable(vise_bink_skip_tests
+    bink_skip_tests.cpp
+)
+target_link_libraries(vise_bink_skip_tests PRIVATE vise::offline_core)
+target_compile_features(vise_bink_skip_tests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(vise_bink_skip_tests PRIVATE /W4 /permissive- /utf-8 /WX)
+else()
+    target_compile_options(vise_bink_skip_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+add_test(NAME vise.core.bink_skip COMMAND vise_bink_skip_tests)
+set_tests_properties(vise.core.bink_skip PROPERTIES TIMEOUT 15)
+
 add_custom_target(vise_core_tests DEPENDS
     vise_core_reliability_tests
     vise_program_task_cache_tests
@@ -385,8 +457,14 @@ add_custom_target(vise_core_tests DEPENDS
     vise_item_catalog_tests
     vise_weapon_register_tests
     vise_vehicle_mod_shop_tests
+    vise_vehicle_part_params_tests
+    vise_pose_weapon_natives_tests
+    vise_vehicle_handling_natives_tests
+    vise_entity_pools_tests
     vise_overlay_hdr_tests
+    vise_sdk_builtins_tests
     vise_mod_package_tests
+    vise_bink_skip_tests
 )
 if(TARGET vise_mapped_image_tests)
     add_dependencies(vise_core_tests vise_mapped_image_tests)

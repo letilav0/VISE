@@ -626,11 +626,12 @@ Place an optional `vise.ini` in the VISE root directory next to `vise_core.dll` 
 | `enable_overlay` | `true` | `true`, `false`, `1`, `0` | Enables the core overlay hook. Alias: `overlay_enabled`. The F4 trainer uses its own D3D11 overlay. |
 | `overlay_defer_until_ready` | `true` | `true`, `false`, `1`, `0` | Holds the dummy D3D12/D3D11 device until the game image is active and the first script tick has run. Stops the NVIDIA boot deadlock on VODKA (driver `PipelineMake` vs `D3D12CreateDevice`). |
 | `overlay_init_delay_ms` | `2000` | Integer in `[0, 120000]` | Extra settle, in milliseconds, after that first script tick before the dummy device probe. |
-| `text_label_max_overrides` | `1024` | `1 .. 1024` | Maximum active text label overrides across all scripts. VISE clamps values to the allowed range. |
-| `text_label_store_kib` | `256` | `64 .. 1024` | Process-wide storage for distinct text label words in KiB. VISE clamps values to the allowed range. |
+| `text_label_max_overrides` | `1024` | `1 .. 4096` | Maximum active text label overrides across all scripts. VISE clamps values to the allowed range. |
+| `text_label_store_kib` | `256` | `64 .. 2048` | Process-wide storage for distinct text label words in KiB. VISE clamps values to the allowed range. |
 | `stop_game_watchdog` | `false` | `true`, `false`, `1`, `0` | For debugging plugins only: stops the game's own watchdog thread, which otherwise ends the game after 30 s without progress (see [The game's own 30 s watchdog](#the-games-own-30-s-watchdog)). There is no way back until the game restarts: a real hang then lasts until you close the game. |
 | `hide_cursor` | `false` | `true`, `false`, `1`, `0` | Opt-in QoL: hides the OS mouse cursor over the game window while a controller is active (XInput, SDL3, or WinMM HID) and restores it on mouse or keyboard input. |
 | `auto_skip_intro` | `false` | `true`, `false`, `1`, `0` | Opt-in QoL: automatically dismisses the flat startup title screen for both controller and keyboard players, including while the game window is unfocused in the background. |
+| `skip_intro_videos` | `false` | `true`, `false`, `1`, `0` | Opt-in QoL: skips pre-world startup Bink videos (splash logos and the 4K intro) via PE IAT interception while leaving menu backgrounds and in-world TVs/cutscenes untouched. Yields to recognized runner skip settings and common IAT/inline hooks. |
 | `game_ui_phone` | `true` | `true`, `false`, `1`, `0` | Installs the GameUI phone home/grid/item hook group (`vise.gameui.phone`). Set `false` to coexist with another mod that hooks the same phone functions. |
 | `game_ui_text` | `true` | `true`, `false`, `1`, `0` | Installs the GameUI text lookup hook (`title+0x37580D0`). Set `false` to coexist with another mod that hooks text lookup (text overrides and notices that need it become unavailable). |
 | `profiles_dir` | `profiles` | Safe relative subdirectory | Directory under `<root_dir>` containing `*.json` build profiles and `natives*.json` catalogs. |
@@ -650,9 +651,10 @@ log_level = info
 enable_luau_watch = true
 enable_plugin_watch = false
 enable_overlay = true
-# Optional QoL: set either to true to enable.
+# Optional QoL: set any to true to enable.
 hide_cursor = false
 auto_skip_intro = false
+skip_intro_videos = false
 profiles_dir = profiles
 plugins_dir = plugins
 scripts_dir = scripts

@@ -25,10 +25,10 @@ enum class GameTick : uint8_t {
 
 inline constexpr uint32_t text_label_default_overrides = 1024u;
 inline constexpr uint32_t text_label_min_overrides = 1u;
-inline constexpr uint32_t text_label_max_overrides_upper = 1024u;
+inline constexpr uint32_t text_label_max_overrides_upper = 4096u;
 inline constexpr uint32_t text_label_default_store_kib = 256u;
 inline constexpr uint32_t text_label_min_store_kib = 64u;
-inline constexpr uint32_t text_label_max_store_kib = 1024u;
+inline constexpr uint32_t text_label_max_store_kib = 2048u;
 inline constexpr uint16_t dev_bridge_default_port = 19660u;
 
 struct CoreConfig {
@@ -75,6 +75,11 @@ struct CoreConfig {
     // `auto_skip_intro` automatically dismisses the flat startup title screen,
     // working across all controller types and keyboard even in the background.
     bool auto_skip_intro = false;
+    // `skip_intro_videos` skips non-looping pre-world startup Bink videos
+    // (splash logos and the 4K intro) via PE IAT interception, while leaving
+    // menu backgrounds and in-world TVs/cutscenes untouched. Yields automatically
+    // if the runner or another mod already intercepts Bink.
+    bool skip_intro_videos = false;
     // `update_reminder` or the alias `check_updates`. When true, and the DX12
     // overlay is enabled, the core asks GitHub once whether a newer release
     // exists and may draw the bottom-right "Outdated VISE" watermark.

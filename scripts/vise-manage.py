@@ -44,9 +44,10 @@ DEFAULT_VISE_INI = (
     "enable_luau_watch = true\n"
     "enable_plugin_watch = false\n"
     "enable_overlay = true\n"
-    "# Optional QoL: set either to true to enable.\n"
+    "# Optional QoL: set any to true to enable.\n"
     "hide_cursor = false\n"
     "auto_skip_intro = false\n"
+    "skip_intro_videos = false\n"
     "profiles_dir = profiles\n"
     "plugins_dir = plugins\n"
     "scripts_dir = scripts\n"
@@ -71,6 +72,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "stop_game_watchdog": False,
     "hide_cursor": False,
     "auto_skip_intro": False,
+    "skip_intro_videos": False,
     "game_ui_phone": True,
     "game_ui_text": True,
     "text_label_max_overrides": 1024,
@@ -119,8 +121,8 @@ CORE_INT_BOUNDS: Dict[str, Tuple[int, int]] = {
     "overlay_init_delay_ms": (0, 120000),
 }
 TEXT_LABEL_LIMIT_BOUNDS: Dict[str, Tuple[int, int]] = {
-    "text_label_max_overrides": (1, 1024),
-    "text_label_store_kib": (64, 1024),
+    "text_label_max_overrides": (1, 4096),
+    "text_label_store_kib": (64, 2048),
 }
 ALL_KNOWN_INI_KEYS: Tuple[str, ...] = (
     "tick_hz",
@@ -137,6 +139,7 @@ ALL_KNOWN_INI_KEYS: Tuple[str, ...] = (
     "stop_game_watchdog",
     "hide_cursor",
     "auto_skip_intro",
+    "skip_intro_videos",
     "game_ui_phone",
     "game_ui_text",
     *TEXT_LABEL_LIMIT_BOUNDS,
@@ -192,6 +195,11 @@ VMOD_INSTALL_SCHEMA = "vise.vmod-install.v1"
 VMOD_LIST_SCHEMA = "vise.vmod-list.v1"
 VMOD_VERIFY_SCHEMA = "vise.vmod-verify.v1"
 VMOD_REMOVE_SCHEMA = "vise.vmod-remove.v1"
+NEW_SCAFFOLD_SCHEMA = "vise.new.v1"
+MOD_PACKAGE_SCHEMA = "vise.mod.v1"
+MOD_PACKAGE_MAX_ID_BYTES = 64
+MOD_PACKAGE_RESERVED_IDS = frozenset({"lib", "examples", ".data", ".disabled"})
+MOD_PACKAGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 TRAINER_PLUGIN = "plugins/vise-menu.asi"
 VODKA_NON_RUNNER_EXES = ("vodka-launcher.exe", "vodka-setup.exe")
 
@@ -249,6 +257,7 @@ WINDOWS_RUNNER_PATTERNS: Tuple[str, ...] = (
     "ditto.exe",
     "xmem.exe",
     "xmem-win.exe",
+    "hustler*.exe",
     "vice.exe",
 )
 # Downloaded setup programs and uninstallers match the patterns above (vodka-setup.exe) but are
@@ -256,12 +265,12 @@ WINDOWS_RUNNER_PATTERNS: Tuple[str, ...] = (
 NOT_RUNNER_PATTERNS: Tuple[str, ...] = (
     "*setup*", "*install*", "unins*", "*crash*", "*updat*", "*launcher*", "*helper*",
     "vc_redist*", "build-script-*", "game_*", "gta6", "gtavi", "ignition", "xsemu",
-    "revive", "larpgpufixer", "dxc", "cargo", "rustc",
+    "revive", "larpgpufixer", "shadermaker*", "packtool*", "dxc", "cargo", "rustc",
 )
 RUNNER_FOLDER_PATTERNS = (
     "cnf*", "app.skuza.vodka", "cgbj*", "sandbar*", "slaktarnvi*", "whiplash*",
     "smoothlarp*", "darlinglucia*", "delusion*", "project*kovak*", "project*revive*", "revive*", "mandy*",
-    "hitman-v7*", "longroad*", "kilo-nvidia*", "cool_fox*", "oldwolf*", "razda4a*",
+    "hitman-v7*", "longroad*", "kilo-nvidia*", "cool_fox*", "oldwolf*", "razda4a*", "fidelity*",
 ) + tuple(pattern[:-4].rstrip("*") + "*" for pattern in WINDOWS_RUNNER_PATTERNS)
 LAUNCHER_FOLDERS = (
     "americaslauncher", "ignition", "xsemu", "vilauncher", "vicelauncher",
@@ -281,7 +290,10 @@ BOGDY_REINJECTION_WARNING = (
 )
 BOGDY_REINJECTION_FIX = 'Toggle OFF "Bogdy Menu" in the VIctory-Bogdy Launcher Mods tab before clicking Play.'
 RUST_OUTPUT_FOLDERS = ("release", "diag", "dist", "fast")
-RUNNER_MARKERS = ("config.toml", "victory.toml", "larp.toml", "pengvin.toml", ".larp-root")
+RUNNER_MARKERS = (
+    "config.toml", "victory.toml", "larp.toml", "pengvin.toml", ".larp-root",
+    "game-dir.txt", "PLAY.cmd", "START.cmd", "MAKE.cmd", "render.pack", "made.txt",
+)
 RUNNER_ASSET_DIRS = ("game", "larp", "xenon", "scarlett", "xmem", "mods", "shaders")
 LINUX_RUNNER_BINS: Tuple[str, ...] = (
     "pengvin",
@@ -772,6 +784,7 @@ def parse_vise_ini_text(text: str) -> ConfigParseResult:
             "stop_game_watchdog",
             "hide_cursor",
             "auto_skip_intro",
+            "skip_intro_videos",
             "game_ui_phone",
             "game_ui_text",
         ):
@@ -2954,18 +2967,19 @@ def cmd_install(args: argparse.Namespace) -> int:
     runner_exes: List[str] = []
     if target_dir.is_dir():
         target_dir, _, _, runner_exes = resolve_runner_dir(str(target_dir))
-        if not runner_exes and _folder_has_bogdy_launcher(target_dir):
+        native_mode = _is_native_runner_dir(target_dir)
+        if not runner_exes and not native_mode and _folder_has_bogdy_launcher(target_dir):
             target_dir, _, _, runner_exes = resolve_runner_dir(str(_resolve_bogdy_launcher_redirect()))
-        if not runner_exes and _is_game_data_folder(target_dir):
+        if not runner_exes and not native_mode and _is_game_data_folder(target_dir):
             raise CliError(
                 f"Raw GTA VI game data folder selected: '{target_dir}'. "
                 "Select the runner folder containing the executable that starts your runner."
             )
-        if not runner_exes and any((target_dir / name).is_file() for name in VODKA_NON_RUNNER_EXES):
+        if not runner_exes and not native_mode and any((target_dir / name).is_file() for name in VODKA_NON_RUNNER_EXES):
             raise CliError(
                 f"Select the folder containing vodka.exe. No VODKA runner was found in '{target_dir}'."
             )
-        if not runner_exes:
+        if not runner_exes and not native_mode:
             exes = [entry for entry in _runner_dir_entries(target_dir) if entry.suffix.lower() == ".exe" and entry.is_file()]
             if exes and all(_is_non_runner_exe(entry.name) for entry in exes):
                 raise CliError(f"No runner executable was found in '{target_dir}'. Select the runner folder.")
@@ -3830,6 +3844,17 @@ def _is_game_data_folder(directory: Path) -> bool:
             or (directory.name.lower() == "bin" and _has_raw_game_files(directory.parent)))
 
 
+def _is_native_runner_dir(directory: Path) -> bool:
+    if not directory.is_dir() or _is_reparse_path(directory):
+        return False
+    if any((directory / name).is_file() for name in ("hustler_game.dll", "darner_native.dll", "render.pack")):
+        return True
+    if directory.name.lower() == "bin" and not _has_raw_game_files(directory.parent):
+        if any((directory.parent / name).is_file() for name in ("PLAY.cmd", "START.cmd", "MAKE.cmd")):
+            return True
+    return False
+
+
 def _has_runner_markers(directory: Path) -> bool:
     if any((directory / name).is_file() for name in RUNNER_MARKERS):
         return True
@@ -3837,7 +3862,7 @@ def _has_runner_markers(directory: Path) -> bool:
         return True
     return any(
         entry.is_file() and entry.suffix.lower() == ".dll"
-        and entry.name.lower().startswith(("xinput", "d3d12", "xenon", "scarlett", "xmem"))
+        and entry.name.lower().startswith(("xinput", "d3d12", "xenon", "scarlett", "xmem", "hustler_game", "darner_native"))
         for entry in _runner_dir_entries(directory)
     )
 
@@ -3902,7 +3927,7 @@ def _find_runner_executables(
     if known:
         return sorted(known.values(), key=str.lower)
     if len(windows_exes) == 1 and not _has_raw_game_files(directory):
-        if _is_americas_build(directory) or (
+        if _is_native_runner_dir(directory) or _is_americas_build(directory) or (
             directory.name.lower() == "bin" and not _has_raw_game_files(directory.parent)
             and (_has_runner_markers(directory) or _has_runner_markers(directory.parent))
         ):
@@ -3974,7 +3999,7 @@ def _runner_folders(root: Path) -> Iterable[Path]:
     """Try the package itself, then release package and Rust output directories."""
     if root.is_dir():
         yield root
-        for subdir in ("bin", "engine", "runtime", "nightly", "stable", *RUST_OUTPUT_FOLDERS):
+        for subdir in ("bin", "native", "engine", "runtime", "nightly", "stable", *RUST_OUTPUT_FOLDERS):
             yield root / subdir
         # PengVIn nightlies and launcher version trees keep the ELF under
         # launcher/versions/<ver>/bin or versions/<ver>, not next to the root.
@@ -4067,7 +4092,7 @@ def _runner_locations(root: Path, *, linux_only: bool = False) -> Iterable[Tuple
         for nested in packages:
             for folder in _runner_folders(nested):
                 exes = _find_runner_executables(folder, primary_only=not linux_only, linux_only=linux_only)
-                if exes:
+                if exes or (not linux_only and _is_native_runner_dir(folder)):
                     yield folder, exes
 
 
@@ -8476,6 +8501,453 @@ def cmd_new_mod(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# new Subcommand (1-Command VISE Mod Scaffolder: package | luau | cpp)
+# ---------------------------------------------------------------------------
+
+
+def validate_scaffold_id(raw_name: str) -> str:
+    """Validate a VISE mod/package ID against mod_package.hpp & slug rules."""
+    if not isinstance(raw_name, str) or not raw_name:
+        raise CliError("Invalid mod name: name must not be empty.")
+    if raw_name != raw_name.strip():
+        raise CliError(f"Invalid mod name '{raw_name}': leading or trailing whitespace is not allowed.")
+    if "\x00" in raw_name or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_name):
+        raise CliError(f"Invalid mod name '{raw_name}': control characters are not allowed.")
+    if "/" in raw_name or "\\" in raw_name or ":" in raw_name or ".." in raw_name:
+        raise CliError(
+            f"Invalid mod name '{raw_name}': path separators, drive letters, and traversal segments are not allowed."
+        )
+    if len(raw_name.encode("utf-8")) > MOD_PACKAGE_MAX_ID_BYTES:
+        raise CliError(
+            f"Invalid mod name '{raw_name}': exceeds maximum length of {MOD_PACKAGE_MAX_ID_BYTES} bytes."
+        )
+    if not MOD_PACKAGE_ID_RE.fullmatch(raw_name):
+        raise CliError(
+            f"Invalid mod name '{raw_name}': must be a lowercase slug matching "
+            "'[a-z0-9][a-z0-9_-]*' (start with a-z or 0-9, only lowercase letters, digits, '_' and '-')."
+        )
+    if raw_name in MOD_PACKAGE_RESERVED_IDS:
+        raise CliError(f"Invalid mod name '{raw_name}': reserved VISE loader directory name.")
+    if raw_name in WINDOWS_RESERVED_NAMES:
+        raise CliError(f"Invalid mod name '{raw_name}': Windows reserved device name.")
+    return raw_name
+
+
+def _sanitize_scaffold_text(raw: Optional[str], fallback: str, field_label: str) -> str:
+    if raw is None:
+        return fallback
+    cleaned = raw.strip()
+    if not cleaned:
+        return fallback
+    if "\x00" in cleaned or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
+        raise CliError(f"Invalid {field_label}: control characters are not allowed.")
+    return cleaned
+
+
+def _default_title_from_id(mod_id: str) -> str:
+    parts = [part for part in re.split(r"[_-]+", mod_id) if part]
+    return " ".join(part.capitalize() for part in parts) or mod_id
+
+
+def _escape_luau_string(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _escape_cpp_string(text: str) -> str:
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _scaffold_luau_entry(mod_id: str, title: str, author: str, *, is_package: bool) -> str:
+    safe_title = _escape_luau_string(title)
+    safe_author = _escape_luau_string(author)
+    header_kind = f"packages/{mod_id}/scripts/main.luau" if is_package else f"{mod_id}.luau"
+    mod_identity_block = (
+        "local mod_id = if vise.mod ~= nil then vise.mod.id else \"" + mod_id + "\"\n"
+        if is_package
+        else f'local mod_id = "{mod_id}"\n'
+    )
+    return (
+        f"--!strict\n"
+        f"-- {title} ({header_kind})\n"
+        f"-- Author: {author}\n"
+        f"--\n"
+        f"-- Hot-reload safe VISE Luau mod template using vise.hot, vise.storage,\n"
+        f"-- vise.events, vise.on_tick, and vise.on_unload.\n"
+        f"\n"
+        f'local MOD_TITLE = "{safe_title}"\n'
+        f'local MOD_AUTHOR = "{safe_author}"\n'
+        f"{mod_identity_block}"
+        f"\n"
+        f"type ModState = {{\n"
+        f"    ticks: number,\n"
+        f"    elapsed_seconds: number,\n"
+        f"    pings: number,\n"
+        f"}}\n"
+        f"\n"
+        f"local restored = vise.hot.take()\n"
+        f"local saved_pings = vise.storage.get(\"pings\")\n"
+        f"local state: ModState = if type(restored) == \"table\"\n"
+        f"    then {{\n"
+        f"        ticks = if type(restored.ticks) == \"number\" then restored.ticks else 0,\n"
+        f"        elapsed_seconds = if type(restored.elapsed_seconds) == \"number\" then restored.elapsed_seconds else 0.0,\n"
+        f"        pings = if type(restored.pings) == \"number\" then restored.pings else 0,\n"
+        f"    }}\n"
+        f"    else {{\n"
+        f"        ticks = 0,\n"
+        f"        elapsed_seconds = 0.0,\n"
+        f"        pings = if type(saved_pings) == \"number\" then saved_pings else 0,\n"
+        f"    }}\n"
+        f"\n"
+        f"vise.hot.keep(function()\n"
+        f"    return state\n"
+        f"end)\n"
+        f"\n"
+        f"vise.events.on(mod_id .. \":ping\", function(payload)\n"
+        f"    state.pings += 1\n"
+        f"    vise.storage.set(\"pings\", state.pings)\n"
+        f"    vise.log(\"[\" .. mod_id .. \"] ping #\" .. tostring(state.pings))\n"
+        f"    vise.events.emit(mod_id .. \":pong\", {{\n"
+        f"        id = mod_id,\n"
+        f"        pings = state.pings,\n"
+        f"        payload = payload,\n"
+        f"    }})\n"
+        f"end)\n"
+        f"\n"
+        f"vise.on_tick(function(dt: number)\n"
+        f"    if dt > 0 then\n"
+        f"        state.ticks += 1\n"
+        f"        state.elapsed_seconds += dt\n"
+        f"    end\n"
+        f"end)\n"
+        f"\n"
+        f"vise.on_unload(function(reason)\n"
+        f"    vise.storage.set(\"pings\", state.pings)\n"
+        f"    vise.log(\"[\" .. mod_id .. \"] unloaded (\" .. tostring(reason) .. \")\")\n"
+        f"end)\n"
+        f"\n"
+        f"vise.log(\"[\" .. mod_id .. \"] \" .. MOD_TITLE .. \" by \" .. MOD_AUTHOR .. \" ready\")\n"
+    )
+
+
+def _scaffold_luau_test(mod_id: str) -> str:
+    return (
+        f"--!strict\n"
+        f"-- Offline tests for {mod_id} (run with `vise-manage test .`).\n"
+        f"\n"
+        f'local T = require("vise_test")\n'
+        f"\n"
+        f'T.test("logs ready message on load", function()\n'
+        f'    T.truthy(T.logged("[{mod_id}]"))\n'
+        f"end)\n"
+        f"\n"
+        f'T.test("responds to ping event and persists count in storage", function()\n'
+        f"    T.clear_events()\n"
+        f'    vise.events.emit("{mod_id}:ping", {{ source = "test" }})\n'
+        f'    local pongs = T.events("{mod_id}:pong")\n'
+        f"    T.equal(#pongs, 1)\n"
+        f"    T.equal(pongs[1].payload.pings, 1)\n"
+        f"\n"
+        f'    local stored, exists = T.storage_read("{mod_id}")\n'
+        f"    T.truthy(exists)\n"
+        f"    T.equal(stored.pings, 1)\n"
+        f"end)\n"
+        f"\n"
+        f'T.test("ticks cleanly without script errors", function()\n'
+        f"    T.wait(250)\n"
+        f'    T.truthy(T.logged("ready"))\n'
+        f"end)\n"
+    )
+
+
+def _scaffold_vscode_settings() -> str:
+    settings_doc = {
+        "files.associations": {
+            "*.luau": "luau",
+        },
+        "luau-lsp.platform.type": "standard",
+        "luau-lsp.types.definitionFiles": [
+            "sdk/luau/vise.d.luau",
+        ],
+        "luau-lsp.types.disabledGlobals": [
+            "os",
+            "coroutine",
+            "utf8",
+            "debug",
+            "print",
+        ],
+        "luau-lsp.diagnostics.workspace": True,
+        "luau-lsp.diagnostics.strictDatamodelTypes": True,
+        "luau-lsp.diagnostics.includeDependents": True,
+        "luau-lsp.completion.enabled": True,
+        "luau-lsp.completion.autocompleteEnd": True,
+        "luau-lsp.completion.suggestImports": False,
+        "luau-lsp.hover.enabled": True,
+        "luau-lsp.hover.showTableKinds": True,
+        "luau-lsp.hover.strictDatamodelTypes": True,
+        "luau-lsp.inlayHints.functionReturnTypes": True,
+        "luau-lsp.inlayHints.parameterNames": "literals",
+    }
+    return json.dumps(settings_doc, indent=2) + "\n"
+
+
+def _scaffold_github_mod_tests_workflow() -> str:
+    return (
+        "name: Mod tests\n"
+        "\n"
+        "on:\n"
+        "  push:\n"
+        "  pull_request:\n"
+        "\n"
+        "permissions:\n"
+        "  contents: read\n"
+        "\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 20\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "        with:\n"
+        "          persist-credentials: false\n"
+        "      - uses: letilav0/VISE/.github/actions/mod-test@main\n"
+        "        with:\n"
+        "          path: .\n"
+    )
+
+
+def _scaffold_cpp_cmakelists(mod_id: str) -> str:
+    return (
+        "cmake_minimum_required(VERSION 3.24)\n"
+        f"project({mod_id} LANGUAGES CXX)\n"
+        "\n"
+        "find_package(VISE CONFIG REQUIRED)\n"
+        "\n"
+        f"add_library({mod_id} MODULE src/plugin.cpp)\n"
+        f"target_link_libraries({mod_id} PRIVATE vise::sdk_cpp)\n"
+        f"target_compile_features({mod_id} PRIVATE cxx_std_20)\n"
+        "\n"
+        "if(WIN32)\n"
+        f"    set_target_properties({mod_id} PROPERTIES PREFIX \"\" SUFFIX \".asi\")\n"
+        "else()\n"
+        f"    set_target_properties({mod_id} PROPERTIES PREFIX \"lib\" SUFFIX \".so\")\n"
+        "endif()\n"
+    )
+
+
+def _scaffold_cpp_plugin(mod_id: str, title: str, author: str) -> str:
+    safe_id = _escape_cpp_string(mod_id)
+    safe_title = _escape_cpp_string(title)
+    safe_author = _escape_cpp_string(author)
+    return (
+        "#include <vise.hpp>\n"
+        "#include <vise_builtins.hpp>\n"
+        "\n"
+        "#include <cstdint>\n"
+        "\n"
+        "namespace {\n"
+        "\n"
+        "vise::Host g_host(nullptr);\n"
+        "vise_handle_t g_tick{};\n"
+        "std::uint64_t g_ticks = 0;\n"
+        "bool g_greeted = false;\n"
+        "\n"
+        "void VISE_CALL on_tick(void*, double dt_seconds)\n"
+        "{\n"
+        "    if (dt_seconds <= 0.0)\n"
+        "        return;\n"
+        "\n"
+        "    ++g_ticks;\n"
+        "    if (!g_greeted) {\n"
+        "        g_greeted = true;\n"
+        f"        g_host.log(VISE_LOG_INFO, \"[{safe_id}] first tick\");\n"
+        "        if (g_host.has_natives()) {\n"
+        f"            (void)vise::subtitle::show(g_host, \"{safe_title} loaded\", 2500);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "} // namespace\n"
+        "\n"
+        "VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)\n"
+        "{\n"
+        "    const vise::Host api(host);\n"
+        "    if (const auto st = api.check(); st != VISE_OK)\n"
+        "        return st;\n"
+        "    if (g_host)\n"
+        "        return VISE_ERR_ALREADY_REGISTERED;\n"
+        "    if (!host->unregister_tick || !api.has_capability(\"script_tick\"))\n"
+        "        return VISE_ERR_NOT_SUPPORTED;\n"
+        f"    if (const auto st = vise::fill_info(info, \"{safe_id}\", \"0.1.0\", \"{safe_author}\"); st != VISE_OK)\n"
+        "        return st;\n"
+        "    if (const auto st = api.register_tick(on_tick, nullptr, &g_tick); st != VISE_OK)\n"
+        "        return st;\n"
+        "\n"
+        "    g_host = api;\n"
+        "    g_ticks = 0;\n"
+        "    g_greeted = false;\n"
+        f"    g_host.log(VISE_LOG_INFO, \"[{safe_id}] {safe_title} initialized\");\n"
+        "    return VISE_OK;\n"
+        "}\n"
+        "\n"
+        "VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)\n"
+        "{\n"
+        "    if (g_host.get() != host)\n"
+        "        return;\n"
+        "    (void)g_host.unregister_tick(g_tick);\n"
+        f"    g_host.log(VISE_LOG_INFO, \"[{safe_id}] shutdown\");\n"
+        "    g_host = vise::Host(nullptr);\n"
+        "}\n"
+    )
+
+
+def _scaffold_readme(mod_id: str, title: str, author: str, mod_type: str) -> str:
+    if mod_type == "package":
+        return (
+            f"# {title}\n"
+            f"\n"
+            f"VISE one-folder mod package (`{mod_id}`) by {author}.\n"
+            f"\n"
+            f"## Layout\n"
+            f"\n"
+            f"- `vise.mod.json` — package manifest (`vise.mod.v1`)\n"
+            f"- `scripts/main.luau` — hot-reload safe Luau entry script\n"
+            f"- `tests/mod.test.luau` — offline tests using `lib/vise_test`\n"
+            f"- `.vscode/settings.json` — Luau-LSP configuration\n"
+            f"- `.github/workflows/mod-tests.yml` — CI test workflow\n"
+            f"\n"
+            f"## Install\n"
+            f"\n"
+            f"Copy this folder to `<runner>/packages/{mod_id}/`.\n"
+            f"\n"
+            f"## Validate & Test Offline\n"
+            f"\n"
+            f"```bash\n"
+            f"python3 path/to/VISE/scripts/vise-manage.py validate scripts/main.luau --strict\n"
+            f"python3 path/to/VISE/scripts/vise-manage.py test .\n"
+            f"```\n"
+        )
+    if mod_type == "luau":
+        return (
+            f"# {title}\n"
+            f"\n"
+            f"Standalone VISE Luau script (`{mod_id}.luau`) by {author}.\n"
+            f"\n"
+            f"## Install\n"
+            f"\n"
+            f"Copy `{mod_id}.luau` into `<runner>/scripts/`.\n"
+            f"\n"
+            f"## Validate & Test Offline\n"
+            f"\n"
+            f"```bash\n"
+            f"python3 path/to/VISE/scripts/vise-manage.py validate {mod_id}.luau --strict\n"
+            f"python3 path/to/VISE/scripts/vise-manage.py test .\n"
+            f"```\n"
+        )
+    return (
+        f"# {title}\n"
+        f"\n"
+        f"Native C++20 VISE plugin (`{mod_id}`) by {author}.\n"
+        f"\n"
+        f"## Build & Offline Smoke Test\n"
+        f"\n"
+        f"```powershell\n"
+        f'cmake -S . -B build -A x64 "-DCMAKE_PREFIX_PATH=<path-to-VISE-SDK>"\n'
+        f"cmake --build build --config Release\n"
+        f"& '<path-to-VISE-SDK>\\bin\\vise-sdk-host.exe' .\\build\\Release\\{mod_id}.asi\n"
+        f"```\n"
+        f"\n"
+        f"## Install\n"
+        f"\n"
+        f"Copy `build/Release/{mod_id}.asi` into `<runner>/plugins/`.\n"
+    )
+
+
+def _build_scaffold_files(
+    mod_id: str,
+    title: str,
+    author: str,
+    mod_type: str,
+) -> Dict[str, str]:
+    if mod_type == "package":
+        manifest = {
+            "schema": MOD_PACKAGE_SCHEMA,
+            "id": mod_id,
+            "name": title,
+            "version": "0.1.0",
+            "author": author,
+            "entry": "scripts/main.luau",
+            "plugins": [],
+            "load_order": 0,
+        }
+        return {
+            "vise.mod.json": json.dumps(manifest, indent=2) + "\n",
+            "scripts/main.luau": _scaffold_luau_entry(mod_id, title, author, is_package=True),
+            "tests/mod.test.luau": _scaffold_luau_test(mod_id),
+            ".vscode/settings.json": _scaffold_vscode_settings(),
+            ".github/workflows/mod-tests.yml": _scaffold_github_mod_tests_workflow(),
+            "README.md": _scaffold_readme(mod_id, title, author, "package"),
+        }
+    if mod_type == "luau":
+        return {
+            f"{mod_id}.luau": _scaffold_luau_entry(mod_id, title, author, is_package=False),
+            f"tests/{mod_id}.test.luau": _scaffold_luau_test(mod_id),
+            "README.md": _scaffold_readme(mod_id, title, author, "luau"),
+        }
+    if mod_type == "cpp":
+        return {
+            "CMakeLists.txt": _scaffold_cpp_cmakelists(mod_id),
+            "src/plugin.cpp": _scaffold_cpp_plugin(mod_id, title, author),
+            "README.md": _scaffold_readme(mod_id, title, author, "cpp"),
+        }
+    raise CliError(f"Unsupported scaffold type '{mod_type}'.")
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    mod_id = validate_scaffold_id(args.name)
+    mod_type = str(args.type)
+    author = _sanitize_scaffold_text(args.author, "Author", "author")
+    title = _sanitize_scaffold_text(args.title, _default_title_from_id(mod_id), "title")
+
+    out_dir = Path(args.out) if args.out else Path.cwd() / mod_id
+    if out_dir.is_symlink():
+        raise CliError(f"Refusing to write into symlinked output path: '{out_dir}'.")
+    if out_dir.exists():
+        if not out_dir.is_dir():
+            raise CliError(f"Output path exists and is not a directory: '{out_dir}'.")
+        if any(out_dir.iterdir()) and not args.force:
+            raise CliError(
+                f"Output directory '{out_dir}' is not empty. Re-run with --force to overwrite."
+            )
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    files_map = _build_scaffold_files(mod_id, title, author, mod_type)
+    written_rel: List[str] = []
+    for rel_path in sorted(files_map):
+        dest = ensure_safe_write_target(out_dir, out_dir / rel_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(files_map[rel_path], encoding="utf-8", newline="\n")
+        written_rel.append(rel_path)
+
+    payload: Dict[str, Any] = {
+        "schema": NEW_SCAFFOLD_SCHEMA,
+        "id": mod_id,
+        "title": title,
+        "author": author,
+        "type": mod_type,
+        "out_dir": str(out_dir.resolve()),
+        "files": written_rel,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Created VISE {mod_type} mod '{mod_id}' ({title}) in {out_dir.resolve()}:")
+        for rel_path in written_rel:
+            print(f"  {rel_path}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # mods Subcommand (Layer 1 Loose Overrides & Layer 2 Streaming Assets)
 # ---------------------------------------------------------------------------
 
@@ -10402,6 +10874,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_scripts.add_argument("--force", action="store_true", help="Overwrite if destination already exists.")
     p_scripts.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
     p_scripts.set_defaults(func=cmd_scripts)
+
+    # new
+    p_scaffold = sub.add_parser(
+        "new",
+        help="Scaffold a new VISE mod project (one-folder package, standalone Luau script, or C++20 plugin).",
+    )
+    p_scaffold.add_argument("name", help="Lowercase mod/package ID slug (e.g. my_mod).")
+    p_scaffold.add_argument(
+        "--type",
+        choices=("luau", "package", "cpp"),
+        default="package",
+        help="Scaffold type: package (default, packages/<id>/), luau (standalone script), or cpp (CMake C++20 plugin).",
+    )
+    p_scaffold.add_argument(
+        "--out",
+        default=None,
+        help="Output directory (default: ./<id>).",
+    )
+    p_scaffold.add_argument(
+        "--author",
+        default="Author",
+        help="Author name embedded in project metadata (default: Author).",
+    )
+    p_scaffold.add_argument(
+        "--title",
+        default=None,
+        help="Display name for the mod (default: title-cased <name>).",
+    )
+    p_scaffold.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow overwriting files in a non-empty target directory.",
+    )
+    p_scaffold.add_argument("--json", action="store_true", help="Output machine-readable JSON.")
+    p_scaffold.set_defaults(func=cmd_new)
 
     # new-mod
     p_new = sub.add_parser(

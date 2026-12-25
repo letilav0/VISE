@@ -193,6 +193,7 @@ public:
                                     const vise_pause_command_v1& command) noexcept;
     // Clears any active custom page flags when the game rebuilds the pause list.
     void notify_pause_menu_rebuilt() noexcept;
+    uint32_t pause_entry_backend_row_id(vise_handle_t handle) const noexcept;
 
     struct PauseInput {
         enum Button : uint32_t {
@@ -216,6 +217,7 @@ public:
     struct ViseSettingsValues {
         bool hide_cursor = false;
         bool auto_skip_intro = false;
+        bool skip_intro_videos = false;
         bool update_reminder = true;
         uint8_t frame_gen_compat = 0; // 0 = auto, 1 = safe, 2 = off
         bool enable_luau_watch = true;
