@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Anachronic support (`core/`, `scripts/`, `tools/vise-manager/`):** script blobs in story saves (`vise.save`) now work on runners that have no console runtime and replace the title's own save functions with their code: when the runtime is not found and `hustler_game.dll` is loaded, `install_save_blob_over_title_functions` waits for the runner's nine jumps and leads them through the existing detours. The installers and VISE Manager recognize `Anachronic*` folders, install into `bin\`, and the Manager launches `Anachronic.exe`.
+
+### Fixed
+
+- **Hang after `GET_CLOSEST_VEHICLE` met a half-made vehicle (`core/src/vehicle_fit_guard.cpp`):** the title's vehicle search faults on a vehicle that is just being made or removed. The fault was caught, but the title's vehicle lock stayed taken and the game stopped for good. On Hustler-family runners the fault is now caught inside the search, and the vehicle counts as one that does not fit.
+- **Slow `VISE::_POOL_*` walks and ViceHook `worldGetAll` (`core/src/entity_pools.cpp`):** each walk asked `VirtualQuery` about the title's memory, which takes long when a runner keeps that memory in one block of several gigabytes. In MSVC Windows builds the guarded copy is now the only check, and a walk reuses the last accepted entity method check.
+
 ## [1.0.1] - 2026-12-26
 
 [Full release notes](docs/releases/v1.0.1.md)

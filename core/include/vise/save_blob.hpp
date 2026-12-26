@@ -32,6 +32,7 @@
 // container the late read would open, and advances the generation. The title
 // has no verified signal that this happened, so a script calls it.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -58,6 +59,30 @@ inline constexpr std::uint32_t save_blob_import_wait_ms = 15000u;
 // (`import_wait_ms` at most) on the calling thread.
 const char* install_save_blob(std::uint64_t image_base, SaveBlobLog log,
                               std::uint32_t import_wait_ms = save_blob_import_wait_ms) noexcept;
+
+// The title's own save functions, in this order: close provider, create
+// container, close container, read blobs, read async, create update, close
+// update, write blob, submit async.
+inline constexpr std::size_t save_blob_title_function_count = 9u;
+using SaveBlobTitleFunctions = std::array<std::uint32_t, save_blob_title_function_count>;
+
+// Build 1.0.2.1 (COFF timestamp 0x6AF783D4). Check the build before use.
+inline constexpr SaveBlobTitleFunctions save_blob_title_functions_1021 = {
+    0x055DF32Cu, 0x055DF6C0u, 0x055DF754u, 0x055DF864u, 0x055DF918u,
+    0x055DFA60u, 0x055DFAF4u, 0x055DFB5Cu, 0x055DFC04u,
+};
+
+// For a runner that has no console runtime and puts a jump to its own code at
+// the start of each of these functions (Anachronic / Hustler). Returns nullptr
+// when the wait for those jumps has begun on a thread of its own, else why not.
+// save_blob_installed() turns true once they lead through VISE. A jump counts
+// when it leads into `runner_module` (its HMODULE). Windows x64 only.
+const char* install_save_blob_over_title_functions(std::uint64_t image_base,
+                                                   const SaveBlobTitleFunctions& rvas,
+                                                   void* runner_module, SaveBlobLog log) noexcept;
+
+// How often that thread has looked at all the functions so far, for the tests.
+std::uint64_t save_blob_title_function_polls() noexcept;
 
 bool save_blob_installed() noexcept;
 

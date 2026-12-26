@@ -225,6 +225,17 @@ class InstallViseCmdTests(unittest.TestCase):
         self.assertTrue((marker_bin / "xinput1_4.dll").is_file())
         self.assertFalse((marker_bin.parent / "xinput1_4.dll").exists())
 
+        # Fresh Anachronic: its launcher makes bin\larp.exe on the first start.
+        ana_bin = self.root / "Anachronic-1.0.1" / "bin"
+        ana_bin.mkdir(parents=True)
+        (ana_bin.parent / "Anachronic.exe").touch()
+        for name in ("hustler.exe", "hustler_game.dll", "shadermaker.exe"):
+            (ana_bin / name).touch()
+        r_ana = run_for(ana_bin.parent)
+        self.assertEqual(r_ana.returncode, 0, r_ana.stdout + r_ana.stderr)
+        self.assertTrue((ana_bin / "xinput1_4.dll").is_file())
+        self.assertFalse((ana_bin.parent / "xinput1_4.dll").exists())
+
         # Fresh LarpSandwich_Native (START.cmd + MAKE.cmd, bin/ has only shadermaker.exe before larp.exe is built)
         fresh_lsn = self.root / "LarpSandwich_Fresh" / "bin"
         fresh_lsn.mkdir(parents=True)

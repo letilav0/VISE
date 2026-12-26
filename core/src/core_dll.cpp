@@ -48,6 +48,7 @@
 #include <vise/ped_spawn.hpp>
 #include <vise/tracked_spawn.hpp>
 #include <vise/vehicle_cosmetics_natives.hpp>
+#include <vise/vehicle_fit_guard.hpp>
 #include <vise/vehicle_handling_natives.hpp>
 #include <vise/vehicle_part_params.hpp>
 #include <vise/door_natives.hpp>
@@ -9514,16 +9515,52 @@ private:
                 }
             }
 
+            // Anachronic and other runners of the Hustler family, with the build whose
+            // addresses are known.
+            const HMODULE hustler_module = GetModuleHandleW(L"hustler_game.dll");
+            const bool hustler_1021 = matched_profile->build == "1.0.2.1" &&
+                                      match->identity.coff_timestamp == 0x6AF783D4u &&
+                                      hustler_module != nullptr;
             if (!config.enable_save_blob) {
                 log(VISE_LOG_INFO, "save blob disabled by vise.ini (enable_save_blob = false)");
-            } else if (const char* refused = vise::core::install_save_blob(
-                           matched_base,
-                           [](bool warn, const char* line) {
-                               log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
-                           })) {
-                log(VISE_LOG_WARN, std::string("save blob not installed: ") + refused);
             } else {
-                log(VISE_LOG_INFO, "save blob installed (story saves carry the scripts' blobs)");
+                constexpr vise::core::SaveBlobLog save_blob_log = [](bool warn, const char* line) {
+                    log_runtime_message(warn ? VISE_LOG_WARN : VISE_LOG_INFO, line);
+                };
+                const char* const refused =
+                    vise::core::install_save_blob(matched_base, save_blob_log);
+                if (!refused) {
+                    log(VISE_LOG_INFO, "save blob installed (story saves carry the scripts' blobs)");
+                } else if (hustler_1021) {
+                    // Anachronic has no console runtime: it puts functions of its own
+                    // in place of the title's.
+                    if (const char* also_refused =
+                            vise::core::install_save_blob_over_title_functions(
+                                matched_base, vise::core::save_blob_title_functions_1021,
+                                hustler_module, save_blob_log)) {
+                        log(VISE_LOG_WARN, std::string("save blob not installed: ") + refused +
+                                               "; over the runner's functions: " + also_refused);
+                    } else {
+                        log(VISE_LOG_INFO, std::string("save blob: no console runtime (") + refused +
+                                               "); waiting for the runner's own save functions");
+                    }
+                } else {
+                    log(VISE_LOG_WARN, std::string("save blob not installed: ") + refused);
+                }
+            }
+
+            if (hustler_1021) {
+                std::string refused;
+                if (vise::core::install_vehicle_fit_guard(
+                        reinterpret_cast<void*>(static_cast<std::uintptr_t>(
+                            matched_base + vise::core::vehicle_fit_call_rva_1021)),
+                        vise::core::vehicle_fit_call_1021, &refused)) {
+                    log(VISE_LOG_INFO,
+                        "vehicle search guard installed (a vehicle without all its parts counts "
+                        "as one that does not fit)");
+                } else {
+                    log(VISE_LOG_WARN, "vehicle search guard not installed: " + refused);
+                }
             }
 
             // VISE::_SHOW_HINT, the game's own hint box: offered only when the
