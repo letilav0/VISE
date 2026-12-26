@@ -32,6 +32,8 @@ All tests are offline and isolated (never write to your real `%LOCALAPPDATA%\VIS
 
 ## Build the Windows app
 
+Set `VISE_RELEASE_PUBLIC_KEY` at build time to the publisher's trusted Minisign Ed25519 public key (the single Base64 line). Local builds without it work offline and refuse Manager and runner updates. See [release signing](../../docs/release-signing.md) for setup and rollout.
+
 ```powershell
 cargo build --release --manifest-path tools/vise-manager/src-tauri/Cargo.toml
 ```
@@ -69,6 +71,7 @@ tools/vise-manager/
 
 ## Safety model
 
+- **Signed updates:** Manager verifies the publisher signature on `SHA256SUMS.txt`, the release version, the exact asset name and the downloaded ZIP's SHA-256 before extraction. The same rules apply to GitHub and mirror downloads for Manager, the Windows runner and Kelvaroq/Coroq. Community mods have a separate trust model.
 - **No telemetry:** GitHub and `vise.website` are contacted only for release checks, Hub browsing, and user-initiated downloads.
 - **Native Windows TLS:** Uses Windows Schannel (`reqwest` `native-tls`) so system root CAs stay up to date automatically — no stale bundled OpenSSL CA stores and no `.NET`/Python Mark-of-the-Web crashes.
 - **Non-destructive updates:** Staged writes with rollback, SHA-256 verification of every listed bundle file, pre-update backup directory, and strict preservation of user config, mods, scripts, packages, custom plugins, and runner files.

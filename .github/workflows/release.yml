@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  VISE_RELEASE_PUBLIC_KEY: ${{ vars.VISE_RELEASE_PUBLIC_KEY }}
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -214,7 +217,7 @@ jobs:
           Copy-Item -LiteralPath $runnerPackages[0].FullName -Destination (Join-Path $assetsDir "VISE-Runner-Bundle-$version-windows-x64.zip") -Force
           Copy-Item -LiteralPath $offlinePackages[0].FullName -Destination (Join-Path $assetsDir "VISE-Developer-SDK-$version-windows-x64.zip") -Force
       - name: Upload Windows release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-release-assets
           path: build/release-assets/*.zip
@@ -322,7 +325,7 @@ jobs:
           "$bundle_root/Install-VISE.sh" --uninstall "$pengvin_root"
           test ! -e "${pengvin_root}/bin/libvise_core.so"
       - name: Upload Linux release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x64-release-assets
           path: build/release-assets/*.tar.gz
@@ -350,6 +353,9 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $version = if ($tag -match '^v(.+)$') { $Matches[1] } else { $tag }
           $manifest = 'tools/vise-manager/src-tauri/Cargo.toml'
+          if ($env:VISE_RELEASE_PUBLIC_KEY -cnotmatch '^RW[A-Za-z0-9+/]{54}$') {
+            throw 'Set VISE_RELEASE_PUBLIC_KEY to the base64 line of the Minisign Ed25519 public key.'
+          }
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'vise-manager-target'
 
           node --check tools/vise-manager/web/app.js
@@ -371,7 +377,7 @@ jobs:
           if ($pVer.ExitCode -ne 0) { throw "VISE-Manager.exe --version exited with $($pVer.ExitCode)" }
           $verOut = (Get-Content -LiteralPath $verLog -Raw).Trim()
           Write-Host "VISE-Manager --version: $verOut"
-          if ($verOut -notlike 'VISE Manager*') { throw "Unexpected --version output: $verOut" }
+          if ($verOut -cne "VISE Manager $version") { throw "Manager version does not match release tag: $verOut" }
 
           $stLog = Join-Path $env:RUNNER_TEMP 'vise-manager-selftest.txt'
           $pSt = Start-Process -FilePath $exePath -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stLog
@@ -389,7 +395,7 @@ jobs:
             throw "Missing packaged VISE Manager archive at '$zipPath'"
           }
       - name: Upload VISE Manager release asset
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vise-manager-windows-x64-release-assets
           path: build/release-assets/VISE-Manager-*-windows-x64.zip
@@ -397,7 +403,8 @@ jobs:
 
   publish:
     needs: [windows-x64, linux-x64, vise-manager-win]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    environment: release-signing
     timeout-minutes: 10
     permissions:
       contents: write
@@ -406,35 +413,54 @@ jobs:
         with:
           persist-credentials: false
       - name: Download Windows release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-x64-release-assets
           path: dist
       - name: Download Linux release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-x64-release-assets
           path: dist
       - name: Download VISE Manager release asset
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: vise-manager-windows-x64-release-assets
           path: dist
+      - name: Install Minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
       - name: Generate combined SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
-          (
-            cd dist
-            files="$(find . -maxdepth 1 -type f \( -name '*.zip' -o -name '*.tar.gz' \) | sed 's|^\./||' | LC_ALL=C sort)"
-            test -n "$files"
-            : > SHA256SUMS.txt
-            while IFS= read -r f; do
-              sha256sum "$f" >> SHA256SUMS.txt
-            done <<< "$files"
-            sha256sum -c SHA256SUMS.txt
-          )
-          cat dist/SHA256SUMS.txt
+          cd dist
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.]+)?$ ]]
+          sha256sum "VISE-Developer-SDK-$version-windows-x64.zip" \
+            "VISE-Kelvaroq-$version-windows-x64.zip" \
+            "VISE-Linux-Runner-Bundle-$version-linux-x64.tar.gz" \
+            "VISE-Manager-$version-windows-x64.zip" \
+            "VISE-Runner-Bundle-$version-windows-x64.zip" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Sign and verify release checksums
+        shell: bash
+        env:
+          VISE_RELEASE_SECRET_KEY: ${{ secrets.VISE_RELEASE_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          : "${VISE_RELEASE_SECRET_KEY:?Missing release signing key}"
+          : "${VISE_RELEASE_PUBLIC_KEY:?Missing release public key}"
+          umask 077
+          key="$(mktemp "$RUNNER_TEMP/vise-sign.XXXXXXXX")"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$VISE_RELEASE_SECRET_KEY" > "$key"
+          unset VISE_RELEASE_SECRET_KEY
+          cd dist
+          minisign -S -W -s "$key" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig \
+            -t "VISE release $GITHUB_REF_NAME"
+          minisign -V -P "$VISE_RELEASE_PUBLIC_KEY" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
       - name: Publish GitHub Release
         shell: bash
         env:
@@ -460,6 +486,7 @@ jobs:
             "${linux_bundle}#VISE ${TAG} for Linux / SteamOS"
             "${dev_sdk}#VISE ${TAG} Developer SDK"
             "dist/SHA256SUMS.txt"
+            "dist/SHA256SUMS.txt.minisig"
           )
           prerelease_args=()
           if [[ "$TAG" == *-* ]]; then

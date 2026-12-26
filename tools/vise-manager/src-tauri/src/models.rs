@@ -150,6 +150,7 @@ pub struct ReleaseInfo {
     pub asset_size: u64,
     pub prerelease: bool,
     pub sha256_url: Option<String>,
+    pub signature_url: Option<String>,
     #[serde(default)]
     pub kelvaroq_asset_name: Option<String>,
     #[serde(default)]
@@ -168,6 +169,7 @@ pub struct ManagerReleaseInfo {
     pub asset_url: String,
     pub asset_size: u64,
     pub sha256_url: Option<String>,
+    pub signature_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
