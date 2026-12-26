@@ -950,6 +950,28 @@ using JumpBytes = std::array<std::uint8_t, jump_len>;
 
 using Jumps = std::array<JumpBytes, tf_count>;
 
+// Whether a jump at `address` leads into `module`, straight or by one relay
+// near it (jmp [rip+0] and the address).
+bool leads_into(std::uintptr_t address, const JumpBytes& jump, HMODULE module) noexcept
+{
+    constexpr std::array<std::uint8_t, 6> relay_jump = {0xFFu, 0x25u, 0u, 0u, 0u, 0u};
+    constexpr std::size_t relay_len = relay_jump.size() + sizeof(std::uint64_t);
+    std::uint64_t to = hook_memory::rel32_target(address + jump_len, jump.data() + 1u);
+    if (!executable(to) || !executable(to + relay_len - 1u))
+        return false;
+    const auto* const code = reinterpret_cast<const std::uint8_t*>(static_cast<uintptr_t>(to));
+    if (std::memcmp(code, relay_jump.data(), relay_jump.size()) == 0) {
+        std::memcpy(&to, code + relay_jump.size(), sizeof(to));
+        if (!executable(to))
+            return false;
+    }
+    HMODULE owner = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                  GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(static_cast<uintptr_t>(to)), &owner) &&
+           owner == module;
+}
+
 // The first bytes of all the functions, once each begins with a jump.
 bool read_jumps(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas, Jumps& out) noexcept
 {
@@ -1025,6 +1047,7 @@ const char* redirect_jumps(std::uint64_t image_base, const SaveBlobTitleFunction
 
 struct TitleFunctionsJob {
     std::uint64_t image_base = 0u;
+    HMODULE runner = nullptr;
     SaveBlobTitleFunctions rvas{};
 };
 TitleFunctionsJob g_title_functions;
@@ -1034,19 +1057,20 @@ TitleFunctionsJob g_title_functions;
 // reads its first story save much later, behind its loading screens.
 DWORD WINAPI title_functions_thread(void*)
 {
-    const auto& [image_base, rvas] = g_title_functions;
-    // A jump's first byte is there before its destination, so the jumps count
-    // only when they read the same twice.
-    Jumps jumps{};
-    for (;;) {
-        Jumps again{};
-        if (read_jumps(image_base, rvas, again)) {
-            if (again == jumps)
-                break;
-            jumps = again;
+    const auto& [image_base, runner, rvas] = g_title_functions;
+    // A jump's first byte may be there before its destination, for any length of
+    // time: until then the title's own bytes stand for the destination. So all
+    // the jumps count only once each leads into the runner's module.
+    const auto complete = [&](const Jumps& jumps) {
+        for (std::size_t i = 0; i < tf_count; ++i) {
+            if (!leads_into(static_cast<uintptr_t>(image_base + rvas[i]), jumps[i], runner))
+                return false;
         }
+        return true;
+    };
+    Jumps jumps{};
+    while (!read_jumps(image_base, rvas, jumps) || !complete(jumps))
         Sleep(jump_poll_ms);
-    }
     if (const char* refused = redirect_jumps(image_base, rvas, jumps)) {
         logf(true, "save blob: not installed over the runner's save functions: %s", refused);
         return 0u;
@@ -1062,8 +1086,10 @@ DWORD WINAPI title_functions_thread(void*)
 
 const char* install_save_blob_over_title_functions(std::uint64_t image_base,
                                                    const SaveBlobTitleFunctions& rvas,
-                                                   SaveBlobLog log) noexcept
+                                                   void* runner_module, SaveBlobLog log) noexcept
 {
+    if (!runner_module)
+        return "the runner's module is not loaded";
     static std::atomic<bool> started{false};
     if (g_installed.load() || started.exchange(true))
         return "already installed";
@@ -1080,7 +1106,7 @@ const char* install_save_blob_over_title_functions(std::uint64_t image_base,
     g_write_blob = &to_runner::write_blob;
     g_delete_blob = &to_runner::delete_blob;
     g_submit_async = &to_runner::submit_async;
-    g_title_functions = {image_base, rvas};
+    g_title_functions = {image_base, static_cast<HMODULE>(runner_module), rvas};
 
     // The detours stay for the process's life, and so must the module.
     HMODULE self = nullptr;
@@ -1097,7 +1123,7 @@ const char* install_save_blob_over_title_functions(std::uint64_t image_base,
 #  else
 
 const char* install_save_blob_over_title_functions(std::uint64_t, const SaveBlobTitleFunctions&,
-                                                   SaveBlobLog) noexcept
+                                                   void*, SaveBlobLog) noexcept
 {
     return "the title's save functions can only be changed on Windows x64";
 }
@@ -1214,7 +1240,7 @@ const char* install_save_blob(std::uint64_t, SaveBlobLog, std::uint32_t) noexcep
 }
 
 const char* install_save_blob_over_title_functions(std::uint64_t, const SaveBlobTitleFunctions&,
-                                                   SaveBlobLog) noexcept
+                                                   void*, SaveBlobLog) noexcept
 {
     return "the game save API is Windows only";
 }

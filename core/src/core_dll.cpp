@@ -9517,9 +9517,10 @@ private:
 
             // Anachronic and other runners of the Hustler family, with the build whose
             // addresses are known.
+            const HMODULE hustler_module = GetModuleHandleW(L"hustler_game.dll");
             const bool hustler_1021 = matched_profile->build == "1.0.2.1" &&
                                       match->identity.coff_timestamp == 0x6AF783D4u &&
-                                      GetModuleHandleW(L"hustler_game.dll") != nullptr;
+                                      hustler_module != nullptr;
             if (!config.enable_save_blob) {
                 log(VISE_LOG_INFO, "save blob disabled by vise.ini (enable_save_blob = false)");
             } else {
@@ -9536,7 +9537,7 @@ private:
                     if (const char* also_refused =
                             vise::core::install_save_blob_over_title_functions(
                                 matched_base, vise::core::save_blob_title_functions_1021,
-                                save_blob_log)) {
+                                hustler_module, save_blob_log)) {
                         log(VISE_LOG_WARN, std::string("save blob not installed: ") + refused +
                                                "; over the runner's functions: " + also_refused);
                     } else {

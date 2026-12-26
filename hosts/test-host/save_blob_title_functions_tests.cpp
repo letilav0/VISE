@@ -155,17 +155,28 @@ struct Title {
             std::memset(image, 0xCC, 0x1000u);
     }
 
+    // As the runner does it: the opcode first, over the title's own bytes.
+    void begin_to_replace(std::size_t index) const
+    {
+        *const_cast<volatile std::uint8_t*>(image + rvas[index]) = 0xE9u;
+    }
+
+    void aim(std::size_t index, const std::uint8_t* to) const
+    {
+        std::uint8_t* const at = image + rvas[index];
+        const auto displacement = static_cast<std::int32_t>(to - (at + 5u));
+        std::memcpy(at + 1u, &displacement, sizeof(displacement));
+        FlushInstructionCache(GetCurrentProcess(), image, 0x2000u);
+    }
+
     void replace(std::size_t index) const
     {
         std::uint8_t* const stub = image + 0x1000u + index * 16u;
         const std::uint8_t jump_abs[6] = {0xFFu, 0x25u};
         std::memcpy(stub, jump_abs, sizeof(jump_abs));
         std::memcpy(stub + 6u, &g_runner_functions[index], sizeof(void*));
-        std::uint8_t* const at = image + rvas[index];
-        const auto displacement = static_cast<std::int32_t>(stub - (at + 5u));
-        std::memcpy(at + 1u, &displacement, sizeof(displacement));
-        at[0] = 0xE9u;
-        FlushInstructionCache(GetCurrentProcess(), image, 0x2000u);
+        begin_to_replace(index);
+        aim(index, stub);
     }
 
     template <typename Fn>
@@ -222,15 +233,28 @@ void test_over_title_functions()
         return;
     const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(title.image));
 
-    CHECK(install_save_blob_over_title_functions(base, title.rvas, nullptr) == nullptr);
-    CHECK(install_save_blob_over_title_functions(base, title.rvas, nullptr) != nullptr);
+    void* const runner = GetModuleHandleW(nullptr);
+    CHECK(install_save_blob_over_title_functions(base, title.rvas, nullptr, nullptr) != nullptr);
+    CHECK(install_save_blob_over_title_functions(base, title.rvas, runner, nullptr) == nullptr);
+    CHECK(install_save_blob_over_title_functions(base, title.rvas, runner, nullptr) != nullptr);
 
     // Nothing is touched until the runner has replaced all of them.
     for (std::size_t i = 0; i + 1u < title.rvas.size(); ++i)
         title.replace(i);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(!save_blob_installed());
-    title.replace(title.rvas.size() - 1u);
+    // The runner stops after the last jump's opcode: what follows is no
+    // destination yet, however long it stays the same.
+    const std::size_t last = title.rvas.size() - 1u;
+    title.begin_to_replace(last);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!save_blob_installed());
+    CHECK(title.image[title.rvas[last] + 1u] == 0xCCu);
+    // Nor is code that is not the runner's.
+    title.aim(last, title.image + 0x900u);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!save_blob_installed());
+    title.replace(last);
     for (int i = 0; i < 1000 && !save_blob_installed(); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(save_blob_installed());

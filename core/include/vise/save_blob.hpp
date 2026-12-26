@@ -75,10 +75,11 @@ inline constexpr SaveBlobTitleFunctions save_blob_title_functions_1021 = {
 // For a runner that has no console runtime and puts a jump to its own code at
 // the start of each of these functions (Anachronic / Hustler). Returns nullptr
 // when the wait for those jumps has begun on a thread of its own, else why not.
-// save_blob_installed() turns true once they lead through VISE. Windows x64 only.
+// save_blob_installed() turns true once they lead through VISE. A jump counts
+// when it leads into `runner_module` (its HMODULE). Windows x64 only.
 const char* install_save_blob_over_title_functions(std::uint64_t image_base,
                                                    const SaveBlobTitleFunctions& rvas,
-                                                   SaveBlobLog log) noexcept;
+                                                   void* runner_module, SaveBlobLog log) noexcept;
 
 bool save_blob_installed() noexcept;
 
