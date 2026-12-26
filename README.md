@@ -42,7 +42,7 @@ It works out of the box on **VODKA**, **LarpCity**, **CNF-Larp**, **DILIH**, **J
 
 ### Windows
 
-The installers recognize Aura, VODKA and VODKA RDNA, LarpCity, CNF-Larp, Larp-AMD, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, GIMZZY, ReVIctory, Vesper, VIctory, Foxhound, Darner, OceanDrive, and newer forks such as DarlingLucia, JustCity, Clancy, Kestrel-Next, and Project ReVIve.
+The installers recognize Aura, VODKA and VODKA RDNA, LarpCity, CNF-Larp, Larp-AMD, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, GIMZZY, ReVIctory, Vesper, VIctory, Foxhound, Darner, OceanDrive, Anachronic, and newer forks such as DarlingLucia, JustCity, Clancy, Kestrel-Next, and Project ReVIve.
 
 - **Using VODKA `0.7.0+` or Ignition `1.3.11`?** VODKA includes a built-in **Mods → VISE** manager tab, and Ignition's **Mods** tab can auto-install and update VISE in one click.
 - **Manual / 1-Click Installer:**

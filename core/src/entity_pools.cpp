@@ -17,11 +17,21 @@
 #include <windows.h>
 #endif
 
+// Where invoke_guarded catches an access violation (MSVC's SEH), the copy itself
+// is the check. VirtualQuery walks the whole run of equal pages around the
+// address: with a runner that keeps the title's memory in one block of several
+// gigabytes, one snapshot of the vehicles took a large part of a frame.
+#if defined(_WIN32) && !defined(_MSC_VER)
+#define VISE_ENTITY_POOLS_QUERY_MEMORY 1
+#else
+#define VISE_ENTITY_POOLS_QUERY_MEMORY 0
+#endif
+
 namespace vise::core {
 namespace {
 
 constexpr uintptr_t kMinValidPtr = 0x10000u;
-#ifdef _WIN32
+#if VISE_ENTITY_POOLS_QUERY_MEMORY
 constexpr uintptr_t kMaxUserAddr = 0x00007FFFFFFEFFFFull;
 #endif
 constexpr std::size_t kPageBytes = 0x1000u;
@@ -44,7 +54,7 @@ void guarded_memcpy_thunk(void* user)
     std::memcpy(args.dst, args.src, args.size);
 }
 
-#ifdef _WIN32
+#if VISE_ENTITY_POOLS_QUERY_MEMORY
 bool query_readable_span(uintptr_t addr,
                          std::size_t size,
                          uintptr_t& out_region_base,
@@ -95,8 +105,12 @@ bool query_readable_span(uintptr_t addr,
 // custom state.read_bytes hooks are always invoked directly).
 struct WalkReader {
     EntityPoolMemoryReadFn custom = nullptr;
+#if VISE_ENTITY_POOLS_QUERY_MEMORY
     std::array<std::pair<uintptr_t, uintptr_t>, 4> regions{};
     std::size_t cursor = 0u;
+#endif
+    // The method last found to be code: entities of one kind mostly share it.
+    uintptr_t known_method = 0u;
 
     bool read_bytes(uintptr_t addr, void* dst, std::size_t size) noexcept
     {
@@ -107,7 +121,7 @@ struct WalkReader {
         if (custom)
             return custom(addr, dst, size);
 
-#ifdef _WIN32
+#if VISE_ENTITY_POOLS_QUERY_MEMORY
         const uintptr_t end = addr + size;
         bool cached = false;
         for (const auto& [base, region_end] : regions) {
@@ -127,7 +141,9 @@ struct WalkReader {
 #endif
         GuardedMemcpyArgs args{dst, reinterpret_cast<const void*>(addr), size};
         if (invoke_guarded(guarded_memcpy_thunk, &args).faulted) {
+#if VISE_ENTITY_POOLS_QUERY_MEMORY
             regions.fill({0u, 0u});
+#endif
             return false;
         }
         return true;
@@ -312,8 +328,11 @@ bool read_valid_entity_header(const EntityPoolsNative& state,
         return false;
     if (!addr_in_image(exists_method, 1u, state.game.image_base, state.game.image_size))
         return false;
-    if (state.is_exec && !state.is_exec(exists_method))
-        return false;
+    if (state.is_exec && exists_method != reader.known_method) {
+        if (!state.is_exec(exists_method))
+            return false;
+        reader.known_method = exists_method;
+    }
 
     return true;
 }
@@ -770,7 +789,7 @@ bool default_entity_pool_read(uintptr_t addr, void* dst, std::size_t size) noexc
         addr > (std::numeric_limits<uintptr_t>::max)() - size) {
         return false;
     }
-#ifdef _WIN32
+#if VISE_ENTITY_POOLS_QUERY_MEMORY
     uintptr_t rbase = 0u;
     uintptr_t rend = 0u;
     if (!query_readable_span(addr, size, rbase, rend))

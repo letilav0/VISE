@@ -27,6 +27,8 @@
 #  include <cstdio>
 #  include <cstring>
 #  include <unordered_map>
+
+#  include "hook_memory.hpp"
 #endif
 
 namespace vise::core {
@@ -778,6 +780,308 @@ Import find_import(std::uint64_t image_base, const char* function)
 
 } // namespace
 
+#  if VISE_NEAR_HOOK_WIN64
+
+namespace {
+
+// A runner without the console runtime: it replaces the title's own small save
+// functions (each only fetches the runtime's object and calls one slot of its
+// table) by a jump to its own code. The detours above are put between the two.
+// They expect the object as first argument, which such functions do not have:
+// `from_title` adds it on the way in and `to_runner` drops it on the way out.
+enum TitleFunction : std::size_t {
+    tf_close_provider,
+    tf_create_container,
+    tf_close_container,
+    tf_read_blobs,
+    tf_read_async,
+    tf_create_update,
+    tf_close_update,
+    tf_write_blob,
+    tf_submit_async,
+    tf_count,
+};
+static_assert(tf_count == save_blob_title_function_count);
+
+constexpr std::size_t jump_len = 5u; // E9 rel32
+constexpr std::size_t stub_len = 16u;
+constexpr DWORD jump_poll_ms = 1u;
+
+std::array<std::atomic<void*>, tf_count> g_runner{};
+int g_no_runtime = 0; // its address stands in for the runtime's object
+
+template <TitleFunction Function, typename Fn>
+Fn runner_function() noexcept
+{
+    return reinterpret_cast<Fn>(g_runner[Function].load(std::memory_order_acquire));
+}
+
+namespace to_runner {
+
+void __stdcall close_provider(void*, void* provider)
+{
+    runner_function<tf_close_provider, void(__stdcall*)(void*)>()(provider);
+}
+
+HR __stdcall create_container(void*, void* provider, const char* name, void** out)
+{
+    return runner_function<tf_create_container, HR(__stdcall*)(void*, const char*, void**)>()(
+        provider, name, out);
+}
+
+void __stdcall close_container(void*, void* container)
+{
+    runner_function<tf_close_container, void(__stdcall*)(void*)>()(container);
+}
+
+HR __stdcall read_blobs(void*, void* container, const char* const* names, std::uint32_t* count,
+                        std::size_t size, std::uint8_t* out)
+{
+    const bool one_of_ours =
+        names && count && *count == 1u && names[0] && save_blob_name_ok(names[0]);
+    const HR hr =
+        runner_function<tf_read_blobs, HR(__stdcall*)(void*, const char* const*, std::uint32_t*,
+                                                      std::size_t, std::uint8_t*)>()(
+            container, names, count, size, out);
+    // delete_blob below leaves an empty blob behind: to scripts there is none.
+    if (hr >= 0 && one_of_ours && *count == 1u && out) {
+        std::uint32_t bytes = 0u;
+        std::memcpy(&bytes, out + 8u, sizeof(bytes));
+        if (bytes == 0u)
+            return blob_not_found;
+    }
+    return hr;
+}
+
+HR __stdcall read_async(void*, void* container, const char* const* names, std::uint32_t count,
+                        void* block)
+{
+    return runner_function<tf_read_async, HR(__stdcall*)(void*, const char* const*, std::uint32_t,
+                                                         void*)>()(container, names, count, block);
+}
+
+HR __stdcall create_update(void*, void* container, const char* display, void** out)
+{
+    return runner_function<tf_create_update, HR(__stdcall*)(void*, const char*, void**)>()(
+        container, display, out);
+}
+
+void __stdcall close_update(void*, void* update)
+{
+    runner_function<tf_close_update, void(__stdcall*)(void*)>()(update);
+}
+
+HR __stdcall write_blob(void*, void* update, const char* blob, const std::uint8_t* data,
+                        std::size_t size)
+{
+    return runner_function<tf_write_blob, HR(__stdcall*)(void*, const char*, const std::uint8_t*,
+                                                         std::size_t)>()(update, blob, data, size);
+}
+
+// The title never deletes a blob, so there is no function of the runner's for
+// it. An empty one takes the old one's place.
+HR __stdcall delete_blob(void* self, void* update, const char* blob)
+{
+    static constexpr std::uint8_t nothing = 0u;
+    return write_blob(self, update, blob, &nothing, 0u);
+}
+
+HR __stdcall submit_async(void*, void* update, void* block)
+{
+    return runner_function<tf_submit_async, HR(__stdcall*)(void*, void*)>()(update, block);
+}
+
+} // namespace to_runner
+
+namespace from_title {
+
+void __stdcall close_provider(void* provider)
+{
+    core::close_provider(&g_no_runtime, provider);
+}
+
+HR __stdcall create_container(void* provider, const char* name, void** out)
+{
+    return core::create_container(&g_no_runtime, provider, name, out);
+}
+
+void __stdcall close_container(void* container)
+{
+    core::close_container(&g_no_runtime, container);
+}
+
+HR __stdcall read_blobs(void* container, const char* const* names, std::uint32_t* count,
+                        std::size_t size, std::uint8_t* out)
+{
+    return core::read_blobs(&g_no_runtime, container, names, count, size, out);
+}
+
+HR __stdcall read_async(void* container, const char* const* names, std::uint32_t count, void* block)
+{
+    return core::read_async(&g_no_runtime, container, names, count, block);
+}
+
+HR __stdcall create_update(void* container, const char* display, void** out)
+{
+    return core::create_update(&g_no_runtime, container, display, out);
+}
+
+void __stdcall close_update(void* update)
+{
+    core::close_update(&g_no_runtime, update);
+}
+
+HR __stdcall write_blob(void* update, const char* blob, const std::uint8_t* data, std::size_t size)
+{
+    return core::write_blob(&g_no_runtime, update, blob, data, size);
+}
+
+HR __stdcall submit_async(void* update, void* block)
+{
+    return core::submit_async(&g_no_runtime, update, block);
+}
+
+} // namespace from_title
+
+using JumpBytes = std::array<std::uint8_t, jump_len>;
+
+bool all_replaced(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas) noexcept
+{
+    return std::all_of(rvas.begin(), rvas.end(), [&](std::uint32_t rva) {
+        return *reinterpret_cast<const volatile std::uint8_t*>(
+                   static_cast<uintptr_t>(image_base + rva)) == 0xE9u;
+    });
+}
+
+// Points the runner's jumps at `detours`, or back at the runner's code when
+// one of them cannot be changed.
+const char* redirect_jumps(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas) noexcept
+{
+    const std::array<void*, tf_count> detours = {
+        reinterpret_cast<void*>(&from_title::close_provider),
+        reinterpret_cast<void*>(&from_title::create_container),
+        reinterpret_cast<void*>(&from_title::close_container),
+        reinterpret_cast<void*>(&from_title::read_blobs),
+        reinterpret_cast<void*>(&from_title::read_async),
+        reinterpret_cast<void*>(&from_title::create_update),
+        reinterpret_cast<void*>(&from_title::close_update),
+        reinterpret_cast<void*>(&from_title::write_blob),
+        reinterpret_cast<void*>(&from_title::submit_async),
+    };
+    hook_memory::ExecutableBlock stubs(static_cast<uintptr_t>(image_base + rvas[0]));
+    if (!stubs.data())
+        return "no free memory near the title's save functions";
+
+    std::array<JumpBytes, tf_count> before{};
+    std::array<JumpBytes, tf_count> after{};
+    for (std::size_t i = 0; i < tf_count; ++i) {
+        const auto address = static_cast<uintptr_t>(image_base + rvas[i]);
+        std::memcpy(before[i].data(), reinterpret_cast<const void*>(address), jump_len);
+        g_runner[i].store(reinterpret_cast<void*>(hook_memory::rel32_target(
+                              address + jump_len, before[i].data() + 1u)),
+                          std::memory_order_release);
+        std::uint8_t* const stub = stubs.data() + i * stub_len;
+        hook_memory::write_abs_jmp64(stub, reinterpret_cast<uintptr_t>(detours[i]));
+        std::int32_t displacement = 0;
+        if (!hook_memory::rel32(address + jump_len, reinterpret_cast<uintptr_t>(stub),
+                                displacement))
+            return "a title save function is out of the stubs' range";
+        after[i] = before[i];
+        std::memcpy(after[i].data() + 1u, &displacement, sizeof(displacement));
+    }
+    if (!stubs.make_executable())
+        return "the title's save function stubs could not be made executable";
+
+    std::size_t changed = 0;
+    for (; changed < tf_count; ++changed) {
+        auto* const site =
+            reinterpret_cast<std::uint8_t*>(static_cast<uintptr_t>(image_base + rvas[changed]));
+        if (!hook_memory::patch_code(site, before[changed], 1u,
+                                     std::span(after[changed]).subspan(1u))
+                 .committed)
+            break;
+    }
+    // From here on a thread may be in a stub, whatever happens next.
+    stubs.retain();
+    if (changed == tf_count)
+        return nullptr;
+    for (std::size_t i = 0; i < changed; ++i) {
+        auto* const site =
+            reinterpret_cast<std::uint8_t*>(static_cast<uintptr_t>(image_base + rvas[i]));
+        (void)hook_memory::patch_code(site, after[i], 1u, std::span(before[i]).subspan(1u));
+    }
+    return "a title save function could not be changed";
+}
+
+struct TitleFunctionsJob {
+    std::uint64_t image_base = 0u;
+    SaveBlobTitleFunctions rvas{};
+};
+TitleFunctionsJob g_title_functions;
+
+// The runner replaces the functions once it has compiled the title's shaders,
+// which can take minutes, and starts the title right after that.
+DWORD WINAPI title_functions_thread(void*)
+{
+    while (!all_replaced(g_title_functions.image_base, g_title_functions.rvas))
+        Sleep(jump_poll_ms);
+    if (const char* refused = redirect_jumps(g_title_functions.image_base, g_title_functions.rvas)) {
+        logf(true, "save blob: not installed over the runner's save functions: %s", refused);
+        return 0u;
+    }
+    save_blob_state::set_late_reader(&late_read);
+    save_blob_state::set_log(g_log);
+    g_installed.store(true);
+    logf(false, "save blob: installed over the runner's save functions");
+    return 0u;
+}
+
+} // namespace
+
+const char* install_save_blob_over_title_functions(std::uint64_t image_base,
+                                                   const SaveBlobTitleFunctions& rvas,
+                                                   SaveBlobLog log) noexcept
+{
+    static std::atomic<bool> started{false};
+    if (g_installed.load() || started.exchange(true))
+        return "already installed";
+    g_log = log;
+    g_image_base = image_base;
+    g_object = &g_no_runtime;
+    g_close_provider = &to_runner::close_provider;
+    g_create_container = &to_runner::create_container;
+    g_close_container = &to_runner::close_container;
+    g_read_blobs = &to_runner::read_blobs;
+    g_read_async = &to_runner::read_async;
+    g_create_update = &to_runner::create_update;
+    g_close_update = &to_runner::close_update;
+    g_write_blob = &to_runner::write_blob;
+    g_delete_blob = &to_runner::delete_blob;
+    g_submit_async = &to_runner::submit_async;
+    g_title_functions = {image_base, rvas};
+
+    // The detours stay for the process's life, and so must the module.
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(&title_functions_thread), &self))
+        return "the module could not be kept loaded";
+    const HANDLE thread = CreateThread(nullptr, 0u, &title_functions_thread, nullptr, 0u, nullptr);
+    if (!thread)
+        return "no thread to wait for the runner's save functions";
+    CloseHandle(thread);
+    return nullptr;
+}
+
+#  else
+
+const char* install_save_blob_over_title_functions(std::uint64_t, const SaveBlobTitleFunctions&,
+                                                   SaveBlobLog) noexcept
+{
+    return "the title's save functions can only be changed on Windows x64";
+}
+
+#  endif
+
 const char* install_save_blob(std::uint64_t image_base, SaveBlobLog log,
                               std::uint32_t import_wait_ms) noexcept
 {
@@ -883,6 +1187,12 @@ std::uint64_t save_blob_story_write_count() noexcept
 #else
 
 const char* install_save_blob(std::uint64_t, SaveBlobLog, std::uint32_t) noexcept
+{
+    return "the game save API is Windows only";
+}
+
+const char* install_save_blob_over_title_functions(std::uint64_t, const SaveBlobTitleFunctions&,
+                                                   SaveBlobLog) noexcept
 {
     return "the game save API is Windows only";
 }

@@ -247,6 +247,17 @@ if(BUILD_TESTING)
     add_test(NAME vise.offline.core.save_blob COMMAND vise_save_blob_tests)
     set_tests_properties(vise.offline.core.save_blob PROPERTIES TIMEOUT 15)
 
+    if(WIN32)
+        foreach(test IN ITEMS save_blob_title_functions vehicle_fit_guard)
+            add_executable(vise_${test}_tests ${test}_tests.cpp)
+            target_link_libraries(vise_${test}_tests PRIVATE vise::offline_core)
+            vise_offline_warnings(vise_${test}_tests)
+            add_test(NAME vise.offline.core.${test} COMMAND vise_${test}_tests)
+            # Each patch snapshots system threads, like the hook tests above.
+            set_tests_properties(vise.offline.core.${test} PROPERTIES TIMEOUT 90)
+        endforeach()
+    endif()
+
     add_executable(vise_text_labels_tests text_labels_tests.cpp)
     target_link_libraries(vise_text_labels_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_text_labels_tests)

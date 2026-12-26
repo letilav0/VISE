@@ -124,6 +124,7 @@ const GUI_WRAPPER_EXE_PATTERNS: &[&str] = &[
     "cnf - inevitable build.exe",
     "larpslop.exe",
     "vibox.exe",
+    "anachronic.exe",
 ];
 
 /// Names that match the patterns above but are not runnable game runners.
@@ -213,6 +214,7 @@ const CURATED_GUI_EXES: &[&str] = &[
     "unvitect.exe",
     "cnf - inevitable build.exe",
     "leonida larp city.exe",
+    "anachronic.exe",
 ];
 
 const CLI_RUN_EXES: &[&str] = &["larp.exe", "off-record.exe", "vcrr.exe"];
@@ -278,6 +280,7 @@ const KNOWN_LAUNCHERS: &[(&str, &str)] = &[
     ("larp-dilih", "DILIH"),
     ("fidelity-hustler", "Fidelity-Hustler"),
     ("fidelity", "Fidelity"),
+    ("anachronic", "Anachronic"),
     ("hustler", "Hustler"),
     ("cointosser", "Hustler"),
     ("lmb", "LMB"),
@@ -3299,6 +3302,45 @@ mod tests {
         assert!(same_path(&target.cwd, &root));
         assert_eq!(target.kind, "cmd");
         assert!(target.needs_console);
+    }
+
+    #[test]
+    fn anachronic_installs_into_bin_and_launches_root_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("local");
+        let roaming = tmp.path().join("roaming");
+        let env = env_pair(&local, &roaming);
+
+        // Fresh archive: the launcher makes bin/larp.exe on its first start.
+        let root = local.join("Anachronic-1.0.1");
+        let bin = root.join("bin");
+        touch_exe(&root.join("Anachronic.exe"));
+        touch_exe(&bin.join("hustler.exe"));
+        touch_exe(&bin.join("hustler_game.dll"));
+        touch_exe(&bin.join("shadermaker.exe"));
+
+        for prepared in [false, true] {
+            if prepared {
+                touch_exe(&bin.join("larp.exe"));
+            }
+            let custom = add_custom_runner(&root).unwrap();
+            assert!(same_path(&custom.runner_dir, &bin));
+
+            let detected = detect_runners(Some(&env));
+            assert_eq!(detected.len(), 1);
+            assert!(same_path(&detected[0].runner_dir, &bin));
+            assert_eq!(detected[0].launcher, "Anachronic Native");
+
+            let target = find_launch_target(
+                &custom.runner_dir,
+                custom.runner_exe.as_deref(),
+                custom.launcher_dir.as_deref(),
+                Some(&env),
+            )
+            .unwrap();
+            assert!(same_path(&target.path, &root.join("Anachronic.exe")));
+            assert!(same_path(&target.cwd, &root));
+        }
     }
 
     #[test]
