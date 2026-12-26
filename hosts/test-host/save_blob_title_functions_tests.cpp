@@ -267,11 +267,33 @@ void test_over_title_functions()
     g_saves["SARC0002"].blobs["late"] = "found";
     CHECK(get("late").data == "found");
 
-    // A new game drops the blobs, and a save over the old slot empties them
-    // there. An emptied blob reads as none.
+    // An empty payload is a payload: it comes back as one.
+    got = get("mod");
+    CHECK(save_blob_set("mod", got.generation, "", 0u) == SaveBlobStatus::ok);
+    save(title, "SARC0003");
+    CHECK(g_saves["SARC0003"].blobs.count("mod") == 1u);
+    CHECK(g_saves["SARC0003"].blobs["mod"].empty());
+    load(title, "SARC0001");
+    CHECK(!get("mod").present);
+    load(title, "SARC0003");
+    got = get("mod");
+    CHECK(got.known && got.present && got.data.empty());
+
+    // So is the longest one, which is one byte shorter than the delete marker.
+    const std::string longest(save_blob_max_bytes, 'x');
+    CHECK(save_blob_set("mod", got.generation, longest.data(), longest.size()) ==
+          SaveBlobStatus::ok);
+    save(title, "SARC0003");
+    load(title, "SARC0001");
+    load(title, "SARC0003");
+    got = get("mod");
+    CHECK(got.known && got.present && got.data == longest);
+
+    // A new game drops the blobs, and a save over the old slot marks them as
+    // deleted there. A marked blob reads as none.
     (void)save_blob_state::reset_for_new_game();
     save(title, "SARC0002");
-    CHECK(g_saves["SARC0002"].blobs["mod"].empty());
+    CHECK(g_saves["SARC0002"].blobs["mod"].size() > save_blob_max_bytes);
     load(title, "SARC0002");
     got = get("mod");
     CHECK(got.known && !got.present);
@@ -282,7 +304,7 @@ void test_over_title_functions()
 
     title.at<void(__stdcall*)(void*)>(0u)(g_provider);
     CHECK(g_closed_providers == 1);
-    CHECK(g_closed_updates == 3);
+    CHECK(g_closed_updates == 5);
     CHECK(g_closed_containers >= 8);
 }
 

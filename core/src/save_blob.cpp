@@ -312,6 +312,13 @@ constexpr char data_blob[] = "Save Game Data";
 constexpr HR blob_not_found = static_cast<HR>(0x80830008u); // E_GS_BLOB_NOT_FOUND
 constexpr char story_prefix[] = "SARC";
 
+// Where a blob cannot be deleted, this is written in its place: one byte more
+// than any payload may have, so that no payload, an empty one included, can be
+// taken for it. Such saves may be loaded with another runner later, so every
+// read knows it.
+constexpr std::size_t delete_marker_bytes = save_blob_max_bytes + 1u;
+constexpr std::string_view delete_marker_text = "VISE: deleted";
+
 using CreateContainerFn = HR(__stdcall*)(void*, void*, const char*, void**);
 using CloseFn = void(__stdcall*)(void*, void*);
 using CloseProviderFn = void(__stdcall*)(void*, void*);
@@ -438,6 +445,9 @@ SaveBlobLateRead read_one(void* self, void* container, const std::string& blob,
         std::memcpy(&size, buffer.data() + 8u, sizeof(size));
         std::memcpy(&at, buffer.data() + 16u, sizeof(at));
     }
+    if (at && size == delete_marker_bytes &&
+        std::memcmp(at, delete_marker_text.data(), delete_marker_text.size()) == 0)
+        return SaveBlobLateRead::absent;
     if (!at || size > save_blob_max_bytes) {
         logf(true, "save blob: %s not read from %s (hr 0x%08lX, %u bytes), kept as it is",
              blob.c_str(), from.c_str(), static_cast<unsigned long>(hr), size);
@@ -837,20 +847,9 @@ void __stdcall close_container(void*, void* container)
 HR __stdcall read_blobs(void*, void* container, const char* const* names, std::uint32_t* count,
                         std::size_t size, std::uint8_t* out)
 {
-    const bool one_of_ours =
-        names && count && *count == 1u && names[0] && save_blob_name_ok(names[0]);
-    const HR hr =
-        runner_function<tf_read_blobs, HR(__stdcall*)(void*, const char* const*, std::uint32_t*,
-                                                      std::size_t, std::uint8_t*)>()(
-            container, names, count, size, out);
-    // delete_blob below leaves an empty blob behind: to scripts there is none.
-    if (hr >= 0 && one_of_ours && *count == 1u && out) {
-        std::uint32_t bytes = 0u;
-        std::memcpy(&bytes, out + 8u, sizeof(bytes));
-        if (bytes == 0u)
-            return blob_not_found;
-    }
-    return hr;
+    return runner_function<tf_read_blobs, HR(__stdcall*)(void*, const char* const*, std::uint32_t*,
+                                                         std::size_t, std::uint8_t*)>()(
+        container, names, count, size, out);
 }
 
 HR __stdcall read_async(void*, void* container, const char* const* names, std::uint32_t count,
@@ -879,11 +878,15 @@ HR __stdcall write_blob(void*, void* update, const char* blob, const std::uint8_
 }
 
 // The title never deletes a blob, so there is no function of the runner's for
-// it. An empty one takes the old one's place.
+// it. The marker takes the blob's place.
 HR __stdcall delete_blob(void* self, void* update, const char* blob)
 {
-    static constexpr std::uint8_t nothing = 0u;
-    return write_blob(self, update, blob, &nothing, 0u);
+    static const auto marker = [] {
+        std::array<std::uint8_t, delete_marker_bytes> bytes{};
+        std::memcpy(bytes.data(), delete_marker_text.data(), delete_marker_text.size());
+        return bytes;
+    }();
+    return write_blob(self, update, blob, marker.data(), marker.size());
 }
 
 HR __stdcall submit_async(void*, void* update, void* block)
@@ -945,17 +948,26 @@ HR __stdcall submit_async(void* update, void* block)
 
 using JumpBytes = std::array<std::uint8_t, jump_len>;
 
-bool all_replaced(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas) noexcept
+using Jumps = std::array<JumpBytes, tf_count>;
+
+// The first bytes of all the functions, once each begins with a jump.
+bool read_jumps(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas, Jumps& out) noexcept
 {
-    return std::all_of(rvas.begin(), rvas.end(), [&](std::uint32_t rva) {
-        return *reinterpret_cast<const volatile std::uint8_t*>(
-                   static_cast<uintptr_t>(image_base + rva)) == 0xE9u;
-    });
+    for (std::size_t i = 0; i < tf_count; ++i) {
+        const auto* const at = reinterpret_cast<const volatile std::uint8_t*>(
+            static_cast<uintptr_t>(image_base + rvas[i]));
+        for (std::size_t b = 0; b < jump_len; ++b)
+            out[i][b] = at[b];
+        if (out[i][0] != 0xE9u)
+            return false;
+    }
+    return true;
 }
 
 // Points the runner's jumps at `detours`, or back at the runner's code when
 // one of them cannot be changed.
-const char* redirect_jumps(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas) noexcept
+const char* redirect_jumps(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas,
+                           const Jumps& before) noexcept
 {
     const std::array<void*, tf_count> detours = {
         reinterpret_cast<void*>(&from_title::close_provider),
@@ -972,11 +984,9 @@ const char* redirect_jumps(std::uint64_t image_base, const SaveBlobTitleFunction
     if (!stubs.data())
         return "no free memory near the title's save functions";
 
-    std::array<JumpBytes, tf_count> before{};
-    std::array<JumpBytes, tf_count> after{};
+    Jumps after{};
     for (std::size_t i = 0; i < tf_count; ++i) {
         const auto address = static_cast<uintptr_t>(image_base + rvas[i]);
-        std::memcpy(before[i].data(), reinterpret_cast<const void*>(address), jump_len);
         g_runner[i].store(reinterpret_cast<void*>(hook_memory::rel32_target(
                               address + jump_len, before[i].data() + 1u)),
                           std::memory_order_release);
@@ -1020,12 +1030,24 @@ struct TitleFunctionsJob {
 TitleFunctionsJob g_title_functions;
 
 // The runner replaces the functions once it has compiled the title's shaders,
-// which can take minutes, and starts the title right after that.
+// which can take minutes, and starts the title right after that. The title
+// reads its first story save much later, behind its loading screens.
 DWORD WINAPI title_functions_thread(void*)
 {
-    while (!all_replaced(g_title_functions.image_base, g_title_functions.rvas))
+    const auto& [image_base, rvas] = g_title_functions;
+    // A jump's first byte is there before its destination, so the jumps count
+    // only when they read the same twice.
+    Jumps jumps{};
+    for (;;) {
+        Jumps again{};
+        if (read_jumps(image_base, rvas, again)) {
+            if (again == jumps)
+                break;
+            jumps = again;
+        }
         Sleep(jump_poll_ms);
-    if (const char* refused = redirect_jumps(g_title_functions.image_base, g_title_functions.rvas)) {
+    }
+    if (const char* refused = redirect_jumps(image_base, rvas, jumps)) {
         logf(true, "save blob: not installed over the runner's save functions: %s", refused);
         return 0u;
     }
