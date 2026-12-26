@@ -8,7 +8,7 @@ namespace vise::core {
 
 // vise.ini `frame_gen_compat`.
 //   automatic: when a frame-generation stack is loaded or sitting next to the
-//     host, or the host is the VODKA runner, leave the shared dxgi.dll /
+//     host, or the host is the VODKA or Tequila runner, leave the shared dxgi.dll /
 //     d3d12.dll vtables alone — unless an in-process overlay is required
 //     (a loaded ViceHook .asi such as Kerosene, or a HUD/UI callback registered
 //     during plugin init). Those draw through vise_core's DX12 overlay, so
@@ -103,7 +103,7 @@ inline constexpr std::size_t frame_gen_slot_count = 5u;
 // is required and frame generation is also present.
 [[nodiscard]] constexpr const char* frame_gen_overlay_keeps_hook_message() noexcept
 {
-    return "Frame generation or the VODKA runner is present, and an in-process "
+    return "Frame generation or the VODKA/Tequila runner is present, and an in-process "
            "overlay is required (ViceHook plugin such as Kerosene, or a registered "
            "HUD/UI callback). VISE will patch the shared dxgi.dll/d3d12.dll vtables "
            "so that overlay can draw. Frame generation stays off. Set "
@@ -182,19 +182,26 @@ inline constexpr std::size_t frame_gen_slot_count = 5u;
     return Dx12CodeModule::other_module;
 }
 
-// `vodka.exe` and `vodka-0.7.7.exe`. Not `vodka-launcher.exe` or `vodka-setup.exe`.
+[[nodiscard]] constexpr bool frame_gen_exe_has_prefix(std::string_view base, std::string_view prefix) noexcept
+{
+    constexpr std::string_view kSuffix{".exe"};
+    if (base.size() < prefix.size() + kSuffix.size())
+        return false;
+    if (!frame_gen_ascii_ieq(base.substr(0u, prefix.size()), prefix))
+        return false;
+    return frame_gen_ascii_ieq(base.substr(base.size() - kSuffix.size()), kSuffix);
+}
+
+// `vodka.exe` and `vodka-0.7.7.exe`, and the same names of its fork Tequila
+// (`tequila.exe`), which keeps VODKA's boot pipeline compile and its frame
+// generation. Not `*-launcher.exe` or `*-setup.exe`.
 [[nodiscard]] constexpr bool frame_gen_host_is_vodka_runner(std::string_view exe_file_name) noexcept
 {
     const std::string_view base = frame_gen_base_name(exe_file_name);
-    if (frame_gen_ascii_ieq(base, "vodka-launcher.exe") || frame_gen_ascii_ieq(base, "vodka-setup.exe"))
+    if (frame_gen_ascii_ieq(base, "vodka-launcher.exe") || frame_gen_ascii_ieq(base, "vodka-setup.exe") ||
+        frame_gen_ascii_ieq(base, "tequila-launcher.exe") || frame_gen_ascii_ieq(base, "tequila-setup.exe"))
         return false;
-    constexpr std::string_view kPrefix{"vodka"};
-    constexpr std::string_view kSuffix{".exe"};
-    if (base.size() < kPrefix.size() + kSuffix.size())
-        return false;
-    if (!frame_gen_ascii_ieq(base.substr(0u, kPrefix.size()), kPrefix))
-        return false;
-    return frame_gen_ascii_ieq(base.substr(base.size() - kSuffix.size()), kSuffix);
+    return frame_gen_exe_has_prefix(base, "vodka") || frame_gen_exe_has_prefix(base, "tequila");
 }
 
 // Accepts auto, automatic, safe, off. On failure `out` is left unchanged.
@@ -221,7 +228,7 @@ inline constexpr std::size_t frame_gen_slot_count = 5u;
     return false;
 }
 
-// Frame generation is loaded, sitting next to the host, or the host is VODKA
+// Frame generation is loaded, sitting next to the host, or the host is VODKA or Tequila
 // (Page Up enables DLSS-G / FSR FG later).
 [[nodiscard]] constexpr bool frame_gen_stack_detected(FrameGenSignals signals) noexcept
 {

@@ -203,7 +203,12 @@ MOD_PACKAGE_MAX_ID_BYTES = 64
 MOD_PACKAGE_RESERVED_IDS = frozenset({"lib", "examples", ".data", ".disabled"})
 MOD_PACKAGE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 TRAINER_PLUGIN = "plugins/vise-menu.asi"
-VODKA_NON_RUNNER_EXES = ("vodka-launcher.exe", "vodka-setup.exe")
+# VODKA and its fork Tequila share one launcher-config.json layout (paths.larpExe):
+# (settings folder, name, runner pattern, programs that are not the runner).
+VODKA_FAMILY: Tuple[Tuple[str, str, str, Tuple[str, ...]], ...] = (
+    ("app.skuza.vodka", "VODKA", "vodka*.exe", ("vodka-launcher.exe", "vodka-setup.exe")),
+    ("app.tequila.launcher", "Tequila", "tequila*.exe", ("tequila-launcher.exe", "tequila-setup.exe")),
+)
 
 WINDOWS_RUNNER_PATTERNS: Tuple[str, ...] = (
     "larp*.exe",
@@ -224,6 +229,7 @@ WINDOWS_RUNNER_PATTERNS: Tuple[str, ...] = (
     "jaxe*.exe",
     "sousa*.exe",
     "vodka*.exe",
+    "tequila*.exe",
     "gimzzy*.exe",
     "gimmzy*.exe",
     "minixs*.exe",
@@ -268,6 +274,8 @@ NOT_RUNNER_PATTERNS: Tuple[str, ...] = (
     "*setup*", "*install*", "unins*", "*crash*", "*updat*", "*launcher*", "*helper*",
     "vc_redist*", "build-script-*", "game_*", "gta6", "gtavi", "ignition", "xsemu",
     "revive", "larpgpufixer", "shadermaker*", "packtool*", "dxc", "cargo", "rustc",
+    # Tequila's native\tequila-native.exe starts its optional native version; tequila.exe is the runner.
+    "tequila-native*",
 )
 RUNNER_FOLDER_PATTERNS = (
     "cnf*", "app.skuza.vodka", "cgbj*", "sandbar*", "slaktarnvi*", "whiplash*",
@@ -2985,10 +2993,13 @@ def cmd_install(args: argparse.Namespace) -> int:
                 f"Raw GTA VI game data folder selected: '{target_dir}'. "
                 "Select the runner folder containing the executable that starts your runner."
             )
-        if not runner_exes and not native_mode and any((target_dir / name).is_file() for name in VODKA_NON_RUNNER_EXES):
-            raise CliError(
-                f"Select the folder containing vodka.exe. No VODKA runner was found in '{target_dir}'."
-            )
+        if not runner_exes and not native_mode:
+            for _folder, brand, pattern, non_runner_exes in VODKA_FAMILY:
+                if any((target_dir / name).is_file() for name in non_runner_exes):
+                    raise CliError(
+                        f"Select the folder containing {pattern.replace('*', '')}. "
+                        f"No {brand} runner was found in '{target_dir}'."
+                    )
         if not runner_exes and not native_mode:
             exes = [entry for entry in _runner_dir_entries(target_dir) if entry.suffix.lower() == ".exe" and entry.is_file()]
             if exes and all(_is_non_runner_exe(entry.name) for entry in exes):
@@ -3947,19 +3958,24 @@ def _find_runner_executables(
     return []
 
 
-def _vodka_config_paths() -> Iterable[Tuple[Path, Optional[Path]]]:
+def _vodka_config_paths(folder: Optional[str] = None) -> Iterable[Tuple[Path, Optional[Path]]]:
+    """Launcher settings of VODKA and Tequila, or of the one whose settings folder is given."""
+    folders = [folder] if folder else [item[0] for item in VODKA_FAMILY]
     appdata = os.environ.get("APPDATA")
     if appdata:
-        yield Path(appdata) / "app.skuza.vodka" / "launcher-config.json", None
+        for name in folders:
+            yield Path(appdata) / name / "launcher-config.json", None
     for root in _linux_vodka_config_roots():
-        yield root / "app.skuza.vodka" / "launcher-config.json", None
+        for name in folders:
+            yield root / name / "launcher-config.json", None
     for prefix in _wine_prefixes():
         for user in _runner_dir_entries(prefix / "drive_c" / "users"):
-            yield user / "AppData" / "Roaming" / "app.skuza.vodka" / "launcher-config.json", prefix
+            for name in folders:
+                yield user / "AppData" / "Roaming" / name / "launcher-config.json", prefix
 
 
-def _configured_vodka_exes() -> Iterable[Path]:
-    for config_path, prefix in _vodka_config_paths():
+def _configured_vodka_exes(folder: Optional[str] = None) -> Iterable[Path]:
+    for config_path, prefix in _vodka_config_paths(folder):
         try:
             config = json.loads(config_path.read_text(encoding="utf-8-sig"))
             paths = config.get("paths") if isinstance(config, dict) else None
@@ -3984,14 +4000,16 @@ def _configured_vodka_exes() -> Iterable[Path]:
             continue
 
 
-def _configured_vodka_exe() -> Optional[Path]:
-    return next(iter(_configured_vodka_exes()), None)
+def _configured_vodka_exe(folder: str = "app.skuza.vodka") -> Optional[Path]:
+    return next(iter(_configured_vodka_exes(folder)), None)
 
 
 def _configured_vodka_runners(*, linux_only: bool) -> Iterable[Path]:
     for exe in _configured_vodka_exes():
         try:
-            windows_runner = fnmatchcase(exe.name.lower(), "vodka*.exe") and not _is_non_runner_exe(exe.name)
+            windows_runner = not _is_non_runner_exe(exe.name) and any(
+                fnmatchcase(exe.name.lower(), pattern) for _folder, _brand, pattern, _tools in VODKA_FAMILY
+            )
             if exe.is_file() and (_is_linux_runner_bin(exe) if linux_only else windows_runner):
                 yield exe.parent.resolve()
         except (OSError, ValueError, RuntimeError):
@@ -5555,8 +5573,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "No known runner executable found in target directory (isolated/staged folder)",
         )
 
-    if platform == "windows" and any(fnmatchcase(name.lower(), "vodka*.exe") for name in runner_exes):
-        configured_exe = _configured_vodka_exe()
+    for folder, brand, pattern, _tools in VODKA_FAMILY:
+        if platform != "windows" or not any(fnmatchcase(name.lower(), pattern) for name in runner_exes):
+            continue
+        configured_exe = _configured_vodka_exe(folder)
         if configured_exe is not None:
             try:
                 configured_dir = configured_exe.parent.resolve()
@@ -5564,13 +5584,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 configured_dir = configured_exe.parent
             if configured_dir != target_dir:
                 add_check(
-                    "runner.vodka_launcher_target",
+                    f"runner.{brand.lower()}_launcher_target",
                     "warn",
-                    f"VODKA Launcher is configured to launch a different folder: '{configured_dir}'. "
+                    f"{brand} Launcher is configured to launch a different folder: '{configured_dir}'. "
                     f"VISE target: '{target_dir}'. VISE may not load or create vise.log when you click Play.",
-                    r"Update the runner path in VODKA Launcher or close it and rename %APPDATA%\app.skuza.vodka to reset its settings.",
+                    f"Update the runner path in {brand} Launcher or close it and rename %APPDATA%\\{folder} to reset its settings.",
                     path=str(configured_exe),
                 )
+    if platform == "windows" and any(fnmatchcase(name.lower(), "vodka*.exe") for name in runner_exes):
         for name in ("ViceHook.dll", "ViceMenu.asi"):
             legacy_file = target_dir / "bin" / name
             if legacy_file.is_file():
