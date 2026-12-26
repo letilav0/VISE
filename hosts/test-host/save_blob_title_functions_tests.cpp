@@ -225,6 +225,16 @@ Got get(const char* name)
     return got;
 }
 
+// Waits until the installing thread has begun and ended a look at all the
+// functions since the call: the first look that ends may have begun before it.
+bool looked_at_everything()
+{
+    const std::uint64_t enough = save_blob_title_function_polls() + 2u;
+    for (int i = 0; i < 3000 && save_blob_title_function_polls() < enough; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return save_blob_title_function_polls() >= enough;
+}
+
 void test_over_title_functions()
 {
     const Title title;
@@ -241,18 +251,18 @@ void test_over_title_functions()
     // Nothing is touched until the runner has replaced all of them.
     for (std::size_t i = 0; i + 1u < title.rvas.size(); ++i)
         title.replace(i);
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(looked_at_everything());
     CHECK(!save_blob_installed());
     // The runner stops after the last jump's opcode: what follows is no
     // destination yet, however long it stays the same.
     const std::size_t last = title.rvas.size() - 1u;
     title.begin_to_replace(last);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(looked_at_everything());
     CHECK(!save_blob_installed());
     CHECK(title.image[title.rvas[last] + 1u] == 0xCCu);
     // Nor is code that is not the runner's.
     title.aim(last, title.image + 0x900u);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(looked_at_everything());
     CHECK(!save_blob_installed());
     title.replace(last);
     for (int i = 0; i < 1000 && !save_blob_installed(); ++i)

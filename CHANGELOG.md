@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Hang after `GET_CLOSEST_VEHICLE` met a half-made vehicle (`core/src/vehicle_fit_guard.cpp`):** the title's vehicle search faults on a vehicle that is just being made or removed. The fault was caught, but the title's vehicle lock stayed taken and the game stopped for good. On Hustler-family runners the fault is now caught inside the search, and the vehicle counts as one that does not fit.
-- **Slow `VISE::_POOL_*` walks and ViceHook `worldGetAll` (`core/src/entity_pools.cpp`):** each walk asked `VirtualQuery` about the title's memory, which takes long when a runner keeps that memory in one block of several gigabytes. On Windows the guarded copy is now the only check, and the entity method check runs once per method instead of once per entity.
+- **Slow `VISE::_POOL_*` walks and ViceHook `worldGetAll` (`core/src/entity_pools.cpp`):** each walk asked `VirtualQuery` about the title's memory, which takes long when a runner keeps that memory in one block of several gigabytes. In MSVC Windows builds the guarded copy is now the only check, and a walk reuses the last accepted entity method check.
 
 ## [1.0.1] - 2026-12-26
 

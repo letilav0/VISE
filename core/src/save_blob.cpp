@@ -816,8 +816,10 @@ static_assert(tf_count == save_blob_title_function_count);
 constexpr std::size_t jump_len = 5u; // E9 rel32
 constexpr std::size_t stub_len = 16u;
 constexpr DWORD jump_poll_ms = 1u;
+constexpr ULONGLONG jump_warn_ms = 5u * 60u * 1000u;
 
 std::array<std::atomic<void*>, tf_count> g_runner{};
+std::atomic<std::uint64_t> g_title_function_polls{0u};
 int g_no_runtime = 0; // its address stands in for the runtime's object
 
 template <TitleFunction Function, typename Fn>
@@ -972,18 +974,28 @@ bool leads_into(std::uintptr_t address, const JumpBytes& jump, HMODULE module) n
            owner == module;
 }
 
-// The first bytes of all the functions, once each begins with a jump.
-bool read_jumps(std::uint64_t image_base, const SaveBlobTitleFunctions& rvas, Jumps& out) noexcept
+// Whether the function at `address` begins with a jump into `module`. A jump's
+// first byte may be there before its destination, for any length of time: until
+// then the title's own bytes stand for the destination, and lead elsewhere.
+bool read_jump(std::uintptr_t address, HMODULE module, JumpBytes& out) noexcept
 {
+    const auto* const at = reinterpret_cast<const volatile std::uint8_t*>(address);
+    for (std::size_t b = 0; b < jump_len; ++b)
+        out[b] = at[b];
+    return out[0] == 0xE9u && leads_into(address, out, module);
+}
+
+// The addresses of the functions that do not lead into the runner yet.
+void log_missing_jumps(const SaveBlobTitleFunctions& rvas, const std::array<bool, tf_count>& there)
+{
+    char list[tf_count * 12u + 1u]{};
+    std::size_t used = 0u;
     for (std::size_t i = 0; i < tf_count; ++i) {
-        const auto* const at = reinterpret_cast<const volatile std::uint8_t*>(
-            static_cast<uintptr_t>(image_base + rvas[i]));
-        for (std::size_t b = 0; b < jump_len; ++b)
-            out[i][b] = at[b];
-        if (out[i][0] != 0xE9u)
-            return false;
+        if (!there[i])
+            used += static_cast<std::size_t>(
+                std::snprintf(list + used, sizeof(list) - used, " +0x%08X", rvas[i]));
     }
-    return true;
+    logf(true, "save blob: still waiting for the runner's save functions, not replaced yet:%s", list);
 }
 
 // Points the runner's jumps at `detours`, or back at the runner's code when
@@ -1058,19 +1070,22 @@ TitleFunctionsJob g_title_functions;
 DWORD WINAPI title_functions_thread(void*)
 {
     const auto& [image_base, runner, rvas] = g_title_functions;
-    // A jump's first byte may be there before its destination, for any length of
-    // time: until then the title's own bytes stand for the destination. So all
-    // the jumps count only once each leads into the runner's module.
-    const auto complete = [&](const Jumps& jumps) {
-        for (std::size_t i = 0; i < tf_count; ++i) {
-            if (!leads_into(static_cast<uintptr_t>(image_base + rvas[i]), jumps[i], runner))
-                return false;
-        }
-        return true;
-    };
     Jumps jumps{};
-    while (!read_jumps(image_base, rvas, jumps) || !complete(jumps))
+    ULONGLONG warn_at = GetTickCount64() + jump_warn_ms;
+    for (;;) {
+        std::array<bool, tf_count> there{};
+        for (std::size_t i = 0; i < tf_count; ++i)
+            there[i] = read_jump(static_cast<uintptr_t>(image_base + rvas[i]), runner, jumps[i]);
+        const bool all = std::all_of(there.begin(), there.end(), [](bool t) { return t; });
+        if (!all && GetTickCount64() >= warn_at) {
+            log_missing_jumps(rvas, there);
+            warn_at = GetTickCount64() + jump_warn_ms;
+        }
+        g_title_function_polls.fetch_add(1u, std::memory_order_release);
+        if (all)
+            break;
         Sleep(jump_poll_ms);
+    }
     if (const char* refused = redirect_jumps(image_base, rvas, jumps)) {
         logf(true, "save blob: not installed over the runner's save functions: %s", refused);
         return 0u;
@@ -1120,7 +1135,17 @@ const char* install_save_blob_over_title_functions(std::uint64_t image_base,
     return nullptr;
 }
 
+std::uint64_t save_blob_title_function_polls() noexcept
+{
+    return g_title_function_polls.load(std::memory_order_acquire);
+}
+
 #  else
+
+std::uint64_t save_blob_title_function_polls() noexcept
+{
+    return 0u;
+}
 
 const char* install_save_blob_over_title_functions(std::uint64_t, const SaveBlobTitleFunctions&,
                                                    void*, SaveBlobLog) noexcept
@@ -1237,6 +1262,11 @@ std::uint64_t save_blob_story_write_count() noexcept
 const char* install_save_blob(std::uint64_t, SaveBlobLog, std::uint32_t) noexcept
 {
     return "the game save API is Windows only";
+}
+
+std::uint64_t save_blob_title_function_polls() noexcept
+{
+    return 0u;
 }
 
 const char* install_save_blob_over_title_functions(std::uint64_t, const SaveBlobTitleFunctions&,
