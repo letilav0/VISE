@@ -2124,6 +2124,7 @@ _OFFICIAL_LOCALE_FILES = frozenset({
     "plugins/locales/ru.json",
     "plugins/locales/tr.json",
     "plugins/locales/vi.json",
+    "plugins/locales/zh-cn.json",
     "plugins/locales/zh-tw.json",
     "plugins/locales/readme.txt",
 })
@@ -2132,6 +2133,7 @@ _OFFICIAL_LOCALE_FILES = frozenset({
 _FORMER_COMMUNITY_LOCALES = frozenset({
     "plugins/locales/ko-kr.json",
     "plugins/locales/vi.json",
+    "plugins/locales/zh-cn.json",
 })
 
 
