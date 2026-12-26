@@ -429,6 +429,7 @@ class ViseManageTests(unittest.TestCase):
             "plugins/locales/ru.json",
             "plugins/locales/tr.json",
             "plugins/locales/vi.json",
+            "plugins/locales/zh-CN.json",
             "plugins/locales/zh-TW.json",
             "plugins/locales/readme.txt",
             "plugins/locales/README.txt",
@@ -3909,7 +3910,7 @@ local api = require( --[[ shared API ]] "api")
             )
 
     def test_former_community_locale_install_preserves_active_overrides(self) -> None:
-        for rel in ("plugins/locales/ko-KR.json", "plugins/locales/vi.json"):
+        for rel in ("plugins/locales/ko-KR.json", "plugins/locales/vi.json", "plugins/locales/zh-CN.json"):
             with self.subTest(rel=rel):
                 self._check_locale_install_preserves_active_overrides(rel)
 

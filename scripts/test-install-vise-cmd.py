@@ -989,6 +989,9 @@ class InstallViseCmdTests(unittest.TestCase):
     def test_vietnamese_locale_preserves_community_override(self) -> None:
         self.check_locale_preserves_community_override("plugins/locales/vi.json")
 
+    def test_simplified_chinese_locale_preserves_community_override(self) -> None:
+        self.check_locale_preserves_community_override("plugins/locales/zh-CN.json")
+
     def check_locale_preserves_community_override(self, rel: str) -> None:
         self.make_bundle("1")
         pack = self.bundle / rel
@@ -1006,6 +1009,9 @@ class InstallViseCmdTests(unittest.TestCase):
 
     def test_vietnamese_locale_upgrade_and_local_edits(self) -> None:
         self.check_locale_upgrade_and_local_edits("plugins/locales/vi.json")
+
+    def test_simplified_chinese_locale_upgrade_and_local_edits(self) -> None:
+        self.check_locale_upgrade_and_local_edits("plugins/locales/zh-CN.json")
 
     def check_locale_upgrade_and_local_edits(self, rel: str) -> None:
         self.make_bundle("1")
@@ -1027,6 +1033,9 @@ class InstallViseCmdTests(unittest.TestCase):
 
     def test_vietnamese_locale_in_place_without_inventory(self) -> None:
         self.check_locale_in_place_without_inventory("plugins/locales/vi.json")
+
+    def test_simplified_chinese_locale_in_place_without_inventory(self) -> None:
+        self.check_locale_in_place_without_inventory("plugins/locales/zh-CN.json")
 
     def check_locale_in_place_without_inventory(self, rel: str) -> None:
         self.make_bundle("1")

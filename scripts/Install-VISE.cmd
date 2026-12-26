@@ -2053,7 +2053,7 @@ function Wait-ForRunnerClosed {
 # Packs that players had already added by hand before VISE shipped them.
 function Test-FormerCommunityLocale {
     param([Parameter(Mandatory = $true)][string]$Rel)
-    return $Rel -in @('plugins/locales/ko-KR.json', 'plugins/locales/vi.json')
+    return $Rel -in @('plugins/locales/ko-KR.json', 'plugins/locales/vi.json', 'plugins/locales/zh-CN.json')
 }
 
 # Old in-place installs could record unrelated runner files. Apply the same
