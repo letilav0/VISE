@@ -4,6 +4,7 @@ use crate::models::{
     UpdatePlan, UpdateResult, ViseError, ViseResult, CORE_PLUGIN_NAMES,
 };
 use crate::mods::summarize_existing_mods;
+use crate::release_signature::{proof_urls, verified_checksum};
 use crate::settings::{normalize_hub_url, DEFAULT_HUB_URL};
 use chrono::Utc;
 use once_cell::sync::Lazy;
@@ -496,7 +497,7 @@ fn parse_runner_release_json_with_mirror(
 
     let mut selected: Option<&serde_json::Map<String, serde_json::Value>> = None;
     let mut kelvaroq_selected: Option<&serde_json::Map<String, serde_json::Value>> = None;
-    let mut checksums: Option<&serde_json::Map<String, serde_json::Value>> = None;
+    let (sha256_url, signature_url) = proof_urls(assets, mirror_url)?;
     for asset in assets {
         let Some(aobj) = asset.as_object() else {
             continue;
@@ -504,9 +505,7 @@ fn parse_runner_release_json_with_mirror(
         let Some(name) = aobj.get("name").and_then(|v| v.as_str()).map(str::trim) else {
             continue;
         };
-        if name == SHA256SUMS_NAME {
-            checksums = Some(aobj);
-        } else if selected.is_none() && WINDOWS_ASSET_RE.is_match(name) {
+        if selected.is_none() && WINDOWS_ASSET_RE.is_match(name) {
             selected = Some(aobj);
         } else if kelvaroq_selected.is_none() && KELVAROQ_ASSET_RE.is_match(name) {
             kelvaroq_selected = Some(aobj);
@@ -540,22 +539,6 @@ fn parse_runner_release_json_with_mirror(
         .to_string();
     let asset_size = selected.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
 
-    let sha256_url = match checksums {
-        Some(cobj) => {
-            let url = cobj
-                .get("browser_download_url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    ViseError::update(format!("{} has no browser_download_url", SHA256SUMS_NAME))
-                })?
-                .to_string();
-            Some(url)
-        }
-        None => None,
-    };
-
     let (kelvaroq_asset_name, kelvaroq_asset_url, kelvaroq_asset_size) = match kelvaroq_selected {
         Some(kobj) => {
             let kname = kobj
@@ -584,9 +567,6 @@ fn parse_runner_release_json_with_mirror(
         validate_release_url(&asset_url, Some(mirror))?;
         if let Some(ref kurl) = kelvaroq_asset_url {
             validate_release_url(kurl, Some(mirror))?;
-        }
-        if let Some(ref sums) = sha256_url {
-            validate_release_url(sums, Some(mirror))?;
         }
     }
 
@@ -621,6 +601,7 @@ fn parse_runner_release_json_with_mirror(
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         sha256_url,
+        signature_url,
         kelvaroq_asset_name,
         kelvaroq_asset_url,
         kelvaroq_asset_size,
@@ -1227,63 +1208,16 @@ pub(crate) fn parse_checksums_bytes(raw: &[u8]) -> ViseResult<Vec<(String, Strin
 }
 
 pub(crate) fn find_asset_checksum(asset_name: &str, checksums_raw: &[u8]) -> ViseResult<String> {
-    let parsed = parse_checksums_bytes(checksums_raw)?;
-    for (digest, path) in parsed {
-        let base = path.rsplit('/').next().unwrap_or(&path);
-        if base.eq_ignore_ascii_case(asset_name) {
-            return Ok(digest);
-        }
+    let mut matches = parse_checksums_bytes(checksums_raw)?
+        .into_iter()
+        .filter(|(_, path)| path == asset_name);
+    let Some((digest, _)) = matches.next() else {
+        return Err(ViseError::update(format!("{SHA256SUMS_NAME} does not list {asset_name}")));
+    };
+    if matches.next().is_some() {
+        return Err(ViseError::update(format!("Duplicate checksum for {asset_name}")));
     }
-    Err(ViseError::update(format!(
-        "{} does not list {}",
-        SHA256SUMS_NAME, asset_name
-    )))
-}
-
-pub(crate) fn download_checksums_for_asset(
-    sums_url: &str,
-    asset_name: &str,
-) -> ViseResult<String> {
-    validate_release_url(sums_url, None)?;
-    let client = http_client::build_client(30)?;
-    let resp = client
-        .get(sums_url)
-        .header(reqwest::header::ACCEPT, "text/plain, application/octet-stream")
-        .send()
-        .map_err(|e| ViseError::update(format!("Failed to download {}: {}", SHA256SUMS_NAME, e)))?;
-    if !resp.status().is_success() {
-        return Err(ViseError::update(format!(
-            "HTTP {} while downloading {}",
-            resp.status().as_u16(),
-            SHA256SUMS_NAME
-        )));
-    }
-    let mut raw = Vec::new();
-    resp.take(MAX_CHECKSUMS_BYTES + 1)
-        .read_to_end(&mut raw)
-        .map_err(|e| ViseError::update(format!("Failed to read {}: {}", SHA256SUMS_NAME, e)))?;
-    if raw.len() as u64 > MAX_CHECKSUMS_BYTES {
-        return Err(ViseError::update(format!(
-            "{} exceeds {} byte safety limit.",
-            SHA256SUMS_NAME, MAX_CHECKSUMS_BYTES
-        )));
-    }
-    find_asset_checksum(asset_name, &raw)
-}
-
-pub(crate) fn safe_asset_filename(asset_name: &str, fallback_name: &str) -> String {
-    let name = asset_name.trim();
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains('\0')
-    {
-        fallback_name.to_string()
-    } else {
-        name.to_string()
-    }
+    Ok(digest)
 }
 
 /// Return updated `ViceHook.ini` bytes with `reload_key=145` under `[keys]`,
@@ -2330,7 +2264,16 @@ fn unique_stage_suffix(counter: usize) -> String {
 // perform_update & offline-testable core
 // ---------------------------------------------------------------------------
 
-/// Download, SHA-256 verify, back up, and atomically apply a VISE release bundle.
+fn reject_downgrade(plan: &UpdatePlan) -> ViseResult<()> {
+    if let Some(current) = &plan.current_version {
+        if compare_versions(&plan.latest_version, current) == Ordering::Less {
+            return Err(ViseError::update("Refusing to downgrade the installed VISE bundle."));
+        }
+    }
+    Ok(())
+}
+
+/// Authenticate, download, verify, back up, and atomically apply a VISE release bundle.
 pub fn perform_update(
     install: &RunnerInstall,
     release: &ReleaseInfo,
@@ -2352,30 +2295,13 @@ pub fn perform_update(
 
     let hook_host = is_script_hook_install(install);
 
-    if !install.runner_dir.is_dir() {
-        if hook_host.is_some()
-            && install
-                .launcher_dir
-                .as_deref()
-                .is_some_and(Path::is_dir)
-        {
-            fs::create_dir_all(&install.runner_dir).map_err(|e| {
-                let msg = format!(
-                    "Failed to create script-hook folder {}: {}",
-                    install.runner_dir.display(),
-                    e
-                );
-                emit(&format!("Update failed: {}", msg));
-                ViseError::update(msg)
-            })?;
-        } else {
-            let msg = format!(
-                "Runner directory does not exist: {}",
-                install.runner_dir.display()
-            );
-            emit(&format!("Update failed: {}", msg));
-            return Err(ViseError::update(msg));
-        }
+    // Create a missing hook folder only inside the verified install path.
+    if !install.runner_dir.is_dir()
+        && !(hook_host.is_some() && install.launcher_dir.as_deref().is_some_and(Path::is_dir))
+    {
+        return Err(ViseError::update(format!(
+            "Runner directory does not exist: {}", install.runner_dir.display()
+        )));
     }
 
     let mut running = find_running_runner_processes(&install.runner_dir);
@@ -2397,6 +2323,7 @@ pub fn perform_update(
 
     let old_bundle = read_installed_bundle_local(&install.runner_dir);
     let plan = plan_update(install, &old_bundle, release);
+    reject_downgrade(&plan)?;
     if !plan.needs_update && !force {
         let mut log = Vec::new();
         log.push(plan.reason.clone());
@@ -2412,7 +2339,7 @@ pub fn perform_update(
         });
     }
 
-    let (target_asset_name, target_asset_url, fallback_name) = if let Some(host) = hook_host {
+    let (target_asset_name, target_asset_url, expected_name) = if let Some(host) = hook_host {
         let kurl = release
             .kelvaroq_asset_url
             .as_deref()
@@ -2426,15 +2353,15 @@ pub fn perform_update(
                 emit(&format!("Update failed: {}", msg));
                 ViseError::update(msg)
             })?;
-        let fallback = format!("VISE-Kelvaroq-{}-windows-x64.zip", release.version);
+        let expected = format!("VISE-Kelvaroq-{}-windows-x64.zip", release.version);
         let kname = release
             .kelvaroq_asset_name
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&fallback)
+            .ok_or_else(|| ViseError::update("Missing Kelvaroq release filename"))?
             .to_string();
-        (kname, kurl.to_string(), fallback)
+        (kname, kurl.to_string(), expected)
     } else {
         (
             release.asset_name.clone(),
@@ -2445,29 +2372,25 @@ pub fn perform_update(
 
     validate_release_url(&target_asset_url, None)?;
 
-    let expected_sha256: Option<String> = match release
-        .sha256_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(sums_url) => {
-            emit("Fetching SHA256SUMS.txt for release verification...");
-            Some(download_checksums_for_asset(sums_url, &target_asset_name)?)
-        }
-        None => None,
-    };
+    emit("Verifying VISE publisher signature...");
+    let expected_sha256 = verified_checksum(
+        &release.version,
+        &target_asset_name,
+        &expected_name,
+        release.sha256_url.as_deref(),
+        release.signature_url.as_deref(),
+    )?;
+    emit("VISE publisher signature verified.");
 
     let downloads_dir = work_dir.join("downloads");
     fs::create_dir_all(&downloads_dir)?;
-    let asset_filename = safe_asset_filename(&target_asset_name, &fallback_name);
-    let zip_path = downloads_dir.join(&asset_filename);
+    let zip_path = downloads_dir.join(&target_asset_name);
 
-    emit(&format!("Downloading {}...", asset_filename));
+    emit(&format!("Downloading {}...", target_asset_name));
     http_client::download_to_file_verified(
         &target_asset_url,
         &zip_path,
-        expected_sha256.as_deref(),
+        Some(&expected_sha256),
         MAX_BUNDLE_BYTES,
         120,
     )
@@ -2489,8 +2412,9 @@ pub fn perform_update(
     )
 }
 
-/// Apply an already-downloaded local bundle ZIP atomically (used by `perform_update` and offline tests).
-pub fn perform_update_from_zip(
+// Offline archive fixtures only. Production updates always go through perform_update.
+#[cfg(test)]
+fn perform_update_from_zip(
     install: &RunnerInstall,
     release: &ReleaseInfo,
     zip_path: &Path,
@@ -2585,6 +2509,7 @@ fn perform_update_from_zip_inner(
 
     let old_bundle = read_installed_bundle_local(runner_dir);
     let plan = plan_update(install, &old_bundle, release);
+    reject_downgrade(&plan)?;
     result.from_version = plan.current_version.clone();
 
     if !plan.needs_update && !force {
@@ -3306,6 +3231,10 @@ mod tests {
                     "name": "SHA256SUMS.txt",
                     "browser_download_url": "https://github.com/letilav0/VISE/releases/download/v1.0.1/SHA256SUMS.txt",
                     "size": 128
+                },
+                {
+                    "name": "SHA256SUMS.txt.minisig",
+                    "browser_download_url": "https://github.com/letilav0/VISE/releases/download/v1.0.1/SHA256SUMS.txt.minisig"
                 }
             ]
         });
@@ -3314,6 +3243,7 @@ mod tests {
         assert_eq!(rel.asset_name, "VISE-Runner-Bundle-1.0.1-windows-x64.zip");
         assert_eq!(rel.asset_size, 4096);
         assert!(rel.sha256_url.as_deref().unwrap().ends_with("SHA256SUMS.txt"));
+        assert!(rel.signature_url.as_deref().unwrap().ends_with("SHA256SUMS.txt.minisig"));
 
         assert!(validate_release_url(
             "https://github.com/letilav0/VISE/releases/download/v1.0.1/bundle.zip",
@@ -3338,6 +3268,38 @@ mod tests {
         )
         .is_err());
         assert!(validate_release_url("file:///api/v1/releases/v1.0/file", None).is_err());
+    }
+
+    #[test]
+    fn forced_download_requires_signed_matching_release_and_blocks_downgrade() {
+        let tmp = TempDir::new().unwrap();
+        let runner = tmp.path().join("runner");
+        seed_existing_runner(&runner, "1.0.1", true);
+        let install = make_install(&runner, "runner");
+        let work = tmp.path().join("work");
+        let blocked = |release: &ReleaseInfo| {
+            perform_update(&install, release, &work, true, None).unwrap_err().message
+        };
+        assert!(blocked(&make_release("1.0.0")).contains("downgrade"));
+        let mut release = make_release("1.0.1");
+        assert!(blocked(&release).contains(SHA256SUMS_NAME));
+        release.sha256_url = Some(format!("{}/SHA256SUMS.txt", release.html_url));
+        assert!(blocked(&release).contains("SHA256SUMS.txt.minisig"));
+        release.asset_name = "VISE-Runner-Bundle-1.0.0-windows-x64.zip".into();
+        assert!(blocked(&release).contains("filename"));
+        assert!(!work.exists());
+        assert_eq!(fs::read(runner.join("vise_core.dll")).unwrap(), b"MZ core");
+    }
+
+    #[test]
+    fn release_checksum_requires_a_single_exact_archive_name() {
+        let digest = "a".repeat(64);
+        let sums = format!("{digest}  file.zip\n{digest}  file.zip\n");
+        assert!(find_asset_checksum("file.zip", sums.as_bytes()).is_err());
+        for path in ["nested/file.zip", "FILE.zip"] {
+            let sums = format!("{digest}  {path}\n");
+            assert!(find_asset_checksum("file.zip", sums.as_bytes()).is_err());
+        }
     }
 
     #[test]
