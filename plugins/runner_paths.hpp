@@ -89,20 +89,33 @@ inline std::filesystem::path find_game_root(const std::filesystem::path& base_di
         if (auto found = probe(read_game_dir_txt(file)); !found.empty()) return found;
     }
     // Unbranded hosts can also run VODKA or its fork Tequila. Check their
-    // settings after runner paths, the running host's own launcher first.
-    if (roaming.is_absolute()) {
-        const bool tequila_host = host_is_tequila();
-        for (const bool tequila : {tequila_host, !tequila_host}) {
-            record(roaming / (tequila ? L"app.tequila.launcher/launcher-config.json"
-                                      : L"app.skuza.vodka/launcher-config.json"));
-            if (auto found = probe(tequila ? tequilaFolder() : vodkaFolder()); !found.empty()) return found;
+    // settings after runner paths. A Tequila host reads Tequila's settings
+    // first. Any other host reads every VODKA settings file before Tequila's.
+    const auto probe_tequila = [&]() -> fs::path {
+        if (!roaming.is_absolute()) return {};
+        record(roaming / L"app.tequila.launcher/launcher-config.json");
+        return probe(tequilaFolder());
+    };
+    const auto probe_vodka = [&]() -> fs::path {
+        if (roaming.is_absolute()) {
+            record(roaming / L"app.skuza.vodka/launcher-config.json");
+            if (auto found = probe(vodkaFolder()); !found.empty()) return found;
         }
+        for (const auto& dir : {local / L"VODKA", local / L"app.skuza.vodka"}) {
+            if (!dir.is_absolute()) continue;
+            const auto file = dir / L"launcher-config.json";
+            record(file);
+            if (auto found = probe(read_vodka_config(file)); !found.empty()) return found;
+        }
+        return {};
+    };
+    const bool tequila_host = host_is_tequila();
+    if (tequila_host) {
+        if (auto found = probe_tequila(); !found.empty()) return found;
     }
-    for (const auto& dir : {local / L"VODKA", local / L"app.skuza.vodka"}) {
-        if (!dir.is_absolute()) continue;
-        const auto file = dir / L"launcher-config.json";
-        record(file);
-        if (auto found = probe(read_vodka_config(file)); !found.empty()) return found;
+    if (auto found = probe_vodka(); !found.empty()) return found;
+    if (!tequila_host) {
+        if (auto found = probe_tequila(); !found.empty()) return found;
     }
     std::error_code ec;
     return probe(fs::current_path(ec));

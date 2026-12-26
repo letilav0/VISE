@@ -53,7 +53,7 @@ int main(int argc, char** argv)
         SetEnvironmentVariableW(name, nullptr);
     SetEnvironmentVariableW(L"APPDATA", root.c_str());
     SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "Local").c_str());
-    for (int scenario = 0; scenario < 12; ++scenario) {
+    for (int scenario = 0; scenario < 13; ++scenario) {
         if (scenario == 1) {
             std::ofstream invalid(textures / "broken.dgtex", std::ios::binary);
             invalid << "invalid texture";
@@ -86,6 +86,12 @@ int main(int argc, char** argv)
             }
             if (scenario == 3)
                 std::ofstream(roaming) << R"({"game_dir":")" << (root / "game").generic_string() << R"("})";
+            // On a host that is not Tequila, VODKA's local settings are read before Tequila's.
+            if (scenario == 12) {
+                fs::create_directories(root / "other-game" / "data" / "ttdb");
+                std::ofstream(local) << R"({"gamePath":")" << (root / "game").generic_string() << R"("})";
+                std::ofstream(tequila) << R"({"paths":{"gameDir":")" << (root / "other-game").generic_string() << R"("}})";
+            }
             if (scenario == 4 || scenario == 8)
                 std::ofstream(local) << R"({"gamePath":")" << (root / (scenario == 4 ? "game" : "missing-title")).generic_string() << R"("})";
             if (scenario == 5)
@@ -122,6 +128,8 @@ int main(int argc, char** argv)
             else
                 standby = standby || line.find(expect_game ? "no texture files" : "standby: no .dgtex") != std::string::npos;
             game_data = game_data || line.find("game folder:") != std::string::npos;
+            if (scenario == 12 && line.find("other-game") != std::string::npos)
+                ++failures;
         }
         if (!standby || game_data != expect_game || factory_calls != 0 ||
             *slot != reinterpret_cast<void*>(&factory))

@@ -1677,13 +1677,14 @@ fn detect_vodka(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
             runner_dir.to_string_lossy()
         )
         .to_lowercase();
-        let brand = if origin.contains("vodka-rdna") {
-            "VODKA-RDNA"
-        } else if origin.contains("app.tequila.launcher")
+        // Tequila's own settings or runner name decide before the folder-name hint for RDNA.
+        let brand = if origin.contains("app.tequila.launcher")
             || find_runner_exe(&runner_dir)
                 .is_some_and(|exe| path_name_lower(&exe).starts_with("tequila"))
         {
             "Tequila"
+        } else if origin.contains("vodka-rdna") {
+            "VODKA-RDNA"
         } else {
             "VODKA"
         };
@@ -3222,6 +3223,21 @@ mod tests {
         assert_eq!(installs[0].launcher, "VODKA");
         assert_eq!(installs[1].launcher, "Tequila");
         assert!(same_path(&installs[1].runner_dir, &tequila));
+
+        // A folder named after VODKA-RDNA does not rename a Tequila install.
+        let nested = tmp.path().join("vodka-rdna").join("tequila");
+        touch_exe(&nested.join("tequila.exe"));
+        let payload = serde_json::json!({
+            "paths": { "larpExe": nested.join("tequila.exe").to_string_lossy().to_string() }
+        });
+        touch_text(&cfg, &payload.to_string());
+        let installs = detect_runners(Some(&env));
+        let nested_install = installs
+            .iter()
+            .find(|i| same_path(&i.runner_dir, &nested))
+            .unwrap();
+        assert_eq!(nested_install.launcher, "Tequila");
+        assert_eq!(nested_install.id, "tequila");
     }
 
     #[test]
