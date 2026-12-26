@@ -88,10 +88,15 @@ inline std::filesystem::path find_game_root(const std::filesystem::path& base_di
         record(file);
         if (auto found = probe(read_game_dir_txt(file)); !found.empty()) return found;
     }
-    // Unbranded hosts can also run VODKA. Check its settings after runner paths.
+    // Unbranded hosts can also run VODKA or its fork Tequila. Check their
+    // settings after runner paths, the running host's own launcher first.
     if (roaming.is_absolute()) {
-        record(roaming / L"app.skuza.vodka/launcher-config.json");
-        if (auto found = probe(vodkaFolder()); !found.empty()) return found;
+        const bool tequila_host = host_is_tequila();
+        for (const bool tequila : {tequila_host, !tequila_host}) {
+            record(roaming / (tequila ? L"app.tequila.launcher/launcher-config.json"
+                                      : L"app.skuza.vodka/launcher-config.json"));
+            if (auto found = probe(tequila ? tequilaFolder() : vodkaFolder()); !found.empty()) return found;
+        }
     }
     for (const auto& dir : {local / L"VODKA", local / L"app.skuza.vodka"}) {
         if (!dir.is_absolute()) continue;

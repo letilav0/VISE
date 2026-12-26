@@ -475,7 +475,7 @@ class ViseManageTests(unittest.TestCase):
             release.mkdir(parents=True)
             env = dict(os.environ, APPDATA=str(root / "roaming"), LOCALAPPDATA=str(root))
             for prefix in ("larp", "scarlett", "thanos", "kittygasm", "dilih", "jaxe",
-                           "vodka", "gimzzy", "minixs", "darner", "victory", "oceandrive"):
+                           "vodka", "tequila", "gimzzy", "minixs", "darner", "victory", "oceandrive"):
                 with self.subTest(prefix=prefix):
                     exe = release / f"{prefix.upper()}-custom.exe"
                     exe.touch()
@@ -658,6 +658,74 @@ class ViseManageTests(unittest.TestCase):
             result = run_cli(*args, env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(Path(json.loads(result.stdout)["target"]), runtime.parent)
+
+    def test_install_detects_tequila_runtime_and_launcher_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bundle = root / "bundle.zip"
+            self._create_windows_bundle_zip(bundle)
+            # The layout of a Tequila release: the runner beside its launcher, and the
+            # starter of the optional native version one folder down.
+            runner = root / "custom runtime"
+            (runner / "native").mkdir(parents=True)
+            for name in ("tequila.exe", "tequila-launcher.exe", "native/tequila-native.exe"):
+                (runner / name).touch()
+            launcher_only = root / "launcher"
+            launcher_only.mkdir()
+            (launcher_only / "tequila-launcher.exe").touch()
+            appdata = root / "roaming"
+            config = appdata / "app.tequila.launcher" / "launcher-config.json"
+            config.parent.mkdir(parents=True)
+            env = dict(os.environ, APPDATA=str(appdata), LOCALAPPDATA=str(root / "local"))
+            args = ("install", "--bundle", str(bundle), "--dry-run", "--json")
+
+            config.write_text(json.dumps({"paths": {"larpExe": str(runner / "tequila-launcher.exe")}}), encoding="utf-8")
+            result = run_cli(*args, env=env)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("No runner folder was auto-detected", json.loads(result.stdout)["error"])
+
+            result = run_cli("install", "--target", str(launcher_only), "--bundle", str(bundle), env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Select the folder containing tequila.exe", result.stderr)
+            self.assertIn("No Tequila runner", result.stderr)
+
+            # The launcher's own settings name the runner (the same file as VODKA's, in its own folder).
+            config.write_text(json.dumps({"paths": {"larpExe": str(runner / "tequila.exe")}}), encoding="utf-8-sig")
+            result = run_cli(*args, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(Path(json.loads(result.stdout)["target"]), runner)
+
+            # A chosen folder stays the folder of tequila.exe, not native/.
+            config.unlink()
+            result = run_cli(*args, "--target", str(runner), env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(Path(json.loads(result.stdout)["target"]), runner)
+
+            install = run_cli("install", "--target", str(runner), "--bundle", str(bundle), env=env)
+            self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+            self.assertTrue((runner / "xinput1_4.dll").is_file())
+            self.assertFalse((runner / "native" / "xinput1_4.dll").exists())
+
+            def warnings() -> dict:
+                doc = run_cli("doctor", "--target", str(runner), "--json", env=env)
+                self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
+                return {check["id"]: check for check in json.loads(doc.stdout)["checks"] if check["status"] == "warn"}
+
+            self.assertFalse(any(key.startswith("runner.tequila_") for key in warnings()))
+            other = root / "old tequila"
+            other.mkdir()
+            (other / "tequila.exe").touch()
+            config.write_text(json.dumps({"paths": {"larpExe": str(other / "tequila.exe")}}), encoding="utf-8")
+            # VODKA's settings do not speak for a Tequila runner.
+            vodka_config = appdata / "app.skuza.vodka" / "launcher-config.json"
+            vodka_config.parent.mkdir(parents=True)
+            vodka_config.write_text(json.dumps({"paths": {"larpExe": str(runner / "tequila.exe")}}), encoding="utf-8")
+            checks = warnings()
+            mismatch = checks["runner.tequila_launcher_target"]
+            self.assertIn("Tequila Launcher", mismatch["message"])
+            self.assertIn(str(other), mismatch["message"])
+            self.assertIn(r"%APPDATA%\app.tequila.launcher", mismatch["fix"])
+            self.assertNotIn("runner.vodka_launcher_target", checks)
 
     def test_doctor_warns_about_stale_vodka_path_and_bin_mods(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

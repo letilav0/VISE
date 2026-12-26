@@ -42,18 +42,19 @@ It works out of the box on **VODKA**, **LarpCity**, **CNF-Larp**, **DILIH**, **J
 
 ### Windows
 
-The installers recognize Aura, VODKA and VODKA RDNA, LarpCity, CNF-Larp, Larp-AMD, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, GIMZZY, ReVIctory, Vesper, VIctory, Foxhound, Darner, OceanDrive, and newer forks such as DarlingLucia, JustCity, Clancy, Kestrel-Next, and Project ReVIve.
+The installers recognize Aura, VODKA and VODKA RDNA, Tequila, LarpCity, CNF-Larp, Larp-AMD, DILIH, Jaxe, Sousa, MiniXS, LARPSLOP, GIMZZY, ReVIctory, Vesper, VIctory, Foxhound, Darner, OceanDrive, and newer forks such as DarlingLucia, JustCity, Clancy, Kestrel-Next, and Project ReVIve.
 
 - **Using VODKA `0.7.0+` or Ignition `1.3.11`?** VODKA includes a built-in **Mods → VISE** manager tab, and Ignition's **Mods** tab can auto-install and update VISE in one click.
 - **Manual / 1-Click Installer:**
   1. Go to [**Releases**](https://github.com/letilav0/VISE/releases/latest) and download **`VISE-Runner-Bundle-*-windows-x64.zip`** *(includes VISE Core + built-in **VISE Menu** + **PC Mouse & Keyboard (`vise-mnk.asi`)** + **Runtime VFS (`vise-vfs.asi`)** + **Runtime Textures (`vise-textures.asi`)** + **Luau script loader** + **ViceHook/ScriptHook-VI compatibility** + **`Install-VISE.cmd`**)*.
   2. **Extract the entire ZIP and double-click `Install-VISE.cmd`.** It backs up any pre-existing `xinput1_4.dll` and preserves `vise.ini`, plugin settings, and custom mods. You can also use `Install-VISE.cmd /install "<dir>"` and `/uninstall "<dir>"` or copy the files next to your runner executable.
 
-Automatic detection includes VODKA Launcher, AmericasLauncher, Ignition, XSEmu, VILauncher, ViceLauncher, MiniXS Launcher, and LARP Launcher. It can also find a renamed runner when a marked `bin\` folder or an AmericasLauncher build directory contains a single eligible executable. If a folder contains only raw GTA VI game data, select the folder that holds the runner instead.
+Automatic detection includes VODKA Launcher, Tequila Launcher, AmericasLauncher, Ignition, XSEmu, VILauncher, ViceLauncher, MiniXS Launcher, and LARP Launcher. It can also find a renamed runner when a marked `bin\` folder or an AmericasLauncher build directory contains a single eligible executable. If a folder contains only raw GTA VI game data, select the folder that holds the runner instead.
 
 | Runner | Where to drop the files |
 | :--- | :--- |
 | **VODKA / VODKA Launcher** | Folder containing `vodka.exe` *(auto-detected by `Install-VISE.cmd`)* |
+| **Tequila / Tequila Launcher** | Folder containing `tequila.exe`, beside `tequila-launcher.exe` *(auto-detected by `Install-VISE.cmd`; not the `native\` folder)* |
 | **Aura** | `AURA\engine\` in v1.1.0, beside `aura.exe` |
 | **LarpCity / CNF-Larp / Larp** | `Larp\bin\` *(same folder as `larp.exe`)* |
 | **DILIH / Jaxe / Sousa / MiniXS** | Folder containing the runner executable, such as a package's `bin\` folder |

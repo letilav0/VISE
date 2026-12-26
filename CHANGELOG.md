@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Tequila Runner Support (`core/`, `plugins/`, `scripts/`, `tools/vise-manager/`):** recognizes Tequila, a VODKA fork, as a runner of its own. `Install-VISE.cmd`, `vise-manage` and VISE Manager accept `tequila*.exe`, read the runner folder from `paths.larpExe` in `%APPDATA%\app.tequila.launcher\launcher-config.json`, install beside `tequila.exe` instead of into `native\`, refuse a folder that holds only `tequila-launcher.exe`, and warn when Tequila Launcher is set to another folder. VISE Manager lists it as **Tequila** and starts `tequila-launcher.exe` from the Play button. VISE Textures and the VISE Menu preview art find the game folder from Tequila's launcher settings (the running host's own launcher is read first when VODKA is installed too), and `frame_gen_compat = auto` treats `tequila.exe` like `vodka.exe`.
+
 ## [1.0.1] - 2026-12-26
 
 [Full release notes](docs/releases/v1.0.1.md)

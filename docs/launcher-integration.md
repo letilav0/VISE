@@ -282,7 +282,7 @@ Alias flags `--install`, `-install`, `--uninstall`, `-uninstall`, `--help`, `-h`
 
 `Install-VISE.cmd` and `vise-manage install` look for a runner executable in the supplied directory, then in its `bin\`, `engine\`, or Rust `target\release\` and `target\diag\` subdirectories. They also check nested fork packages, including layouts such as `Ignition\larp\bin\` and `AmericasLauncher\sources\<fork>\target\release\`. If a launcher contains several runner folders, pass the desired runner folder explicitly.
 
-Automatic discovery reads VODKA's `paths.larpExe` from `%APPDATA%\app.skuza.vodka\launcher-config.json` and AmericasLauncher's `CustomRunnersDir` from its `config.json`. A `bin\` folder with runner markers such as `config.toml` or XInput DLLs, or an AmericasLauncher build directory, can also qualify when it contains exactly one eligible executable. Setup programs, launcher executables, updaters, and crash reporters are excluded. Folders containing raw GTA VI data without a detected runner are rejected.
+Automatic discovery reads VODKA's `paths.larpExe` from `%APPDATA%\app.skuza.vodka\launcher-config.json`, Tequila's from `%APPDATA%\app.tequila.launcher\launcher-config.json`, and AmericasLauncher's `CustomRunnersDir` from its `config.json`. A `bin\` folder with runner markers such as `config.toml` or XInput DLLs, or an AmericasLauncher build directory, can also qualify when it contains exactly one eligible executable. Setup programs, launcher executables, updaters, and crash reporters are excluded. Folders containing raw GTA VI data without a detected runner are rejected.
 
 ### Install Manifest & Backup Guarantees
 

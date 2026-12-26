@@ -69,6 +69,7 @@ $RUNNER_PATTERNS = @(
     'jaxe*.exe',
     'sousa*.exe',
     'vodka*.exe',
+    'tequila*.exe',
     'gimzzy*.exe',
     'gimmzy*.exe',
     'minixs*.exe',
@@ -135,7 +136,9 @@ $NOT_RUNNER_PATTERNS = @(
     'vc_redist*', 'build-script-*', 'game_*', 'gta6', 'gtavi', 'ignition', 'xsemu',
     'revive', 'larpgpufixer', 'shadermaker*', 'packtool*', 'dxc', 'cargo', 'rustc',
     '*trainer*', 'probe', 'larp-pack', 'sixm-server*', 'buildengine*',
-    'play-series-*', 'play-ps5-*', 'quicksilver*'
+    'play-series-*', 'play-ps5-*', 'quicksilver*',
+    # Tequila's native\tequila-native.exe starts its optional native version; tequila.exe is the runner.
+    'tequila-native*'
 )
 
 function Test-MatchesPattern {
@@ -165,7 +168,13 @@ function Test-IsNotRunnerName {
     if (Test-IsBogdyLauncherExeName $Name) { return $true }
     return Test-MatchesPattern ([System.IO.Path]::GetFileNameWithoutExtension($Name)) $NOT_RUNNER_PATTERNS
 }
-$VODKA_NON_RUNNER_EXES = @('vodka-launcher.exe', 'vodka-setup.exe')
+# VODKA and its fork Tequila share one launcher-config.json layout (paths.larpExe).
+$VODKA_FAMILY = @(
+    @{ Folder = 'app.skuza.vodka'; Brand = 'VODKA'; Pattern = 'vodka*.exe'
+       NonRunnerExes = @('vodka-launcher.exe', 'vodka-setup.exe'); LocalFolders = @('VODKA', 'app.skuza.vodka') }
+    @{ Folder = 'app.tequila.launcher'; Brand = 'Tequila'; Pattern = 'tequila*.exe'
+       NonRunnerExes = @('tequila-launcher.exe', 'tequila-setup.exe'); LocalFolders = @('app.tequila.launcher') }
+)
 $BOGDY_LAUNCHER_MARKER = '.victory-launcher-bogdy-menu.txt'
 $TRAINER_PLUGIN = 'plugins/vise-menu.asi'
 
@@ -608,20 +617,23 @@ function Test-IsAmericasBuildDir {
     return $false
 }
 
-function Test-HasVodkaLauncherOrSetup {
+# The VODKA or Tequila entry whose launcher or setup program is in the folder.
+function Get-VodkaFamilyLauncherOrSetup {
     param([string]$Dir)
-    foreach ($name in $VODKA_NON_RUNNER_EXES) {
-        if ([System.IO.File]::Exists((Join-Path $Dir $name))) { return $true }
+    foreach ($family in $VODKA_FAMILY) {
+        foreach ($name in $family.NonRunnerExes) {
+            if ([System.IO.File]::Exists((Join-Path $Dir $name))) { return $family }
+        }
     }
-    return $false
+    return $null
 }
 
 function Get-ConfiguredVodkaExe {
+    param([hashtable]$Family = $VODKA_FAMILY[0])
     $configs = @(
-        if ($env:APPDATA) { Join-Path $env:APPDATA 'app.skuza.vodka\launcher-config.json' }
+        if ($env:APPDATA) { Join-Path $env:APPDATA "$($Family.Folder)\launcher-config.json" }
         if ($env:LOCALAPPDATA) {
-            Join-Path $env:LOCALAPPDATA 'VODKA\launcher-config.json'
-            Join-Path $env:LOCALAPPDATA 'app.skuza.vodka\launcher-config.json'
+            foreach ($folder in $Family.LocalFolders) { Join-Path $env:LOCALAPPDATA "$folder\launcher-config.json" }
         }
     )
     $stale = $null
@@ -644,10 +656,11 @@ function Get-ConfiguredVodkaExe {
 }
 
 function Get-ConfiguredVodkaRunner {
-    $path = Get-ConfiguredVodkaExe
+    param([hashtable]$Family = $VODKA_FAMILY[0])
+    $path = Get-ConfiguredVodkaExe -Family $Family
     if (-not $path) { return }
     $name = [System.IO.Path]::GetFileName($path)
-    if ($name -like 'vodka*.exe' -and -not (Test-IsNotRunnerName $name) -and
+    if ($name -like $Family.Pattern -and -not (Test-IsNotRunnerName $name) -and
         [System.IO.File]::Exists($path)) {
         return $path
     }
@@ -655,15 +668,18 @@ function Get-ConfiguredVodkaRunner {
 
 function Write-VodkaLauncherWarnings {
     param([string]$TargetDir, [string[]]$RunnerExes)
-    if (-not ($RunnerExes -like 'vodka*.exe')) { return }
-    $configuredExe = Get-ConfiguredVodkaExe
-    if ($configuredExe) {
-        $configuredDir = Normalize-DirPath ([System.IO.Path]::GetDirectoryName($configuredExe))
-        if ($configuredDir -and $configuredDir -ine $TargetDir) {
-            Write-Warn "VODKA Launcher is configured to launch a different folder: '$configuredDir'. VISE target: '$TargetDir'."
-            Write-Warn 'VISE may not load or create vise.log when you click Play. Update the runner path in VODKA Launcher or close it and rename %APPDATA%\app.skuza.vodka to reset its settings.'
+    foreach ($family in $VODKA_FAMILY) {
+        if (-not ($RunnerExes -like $family.Pattern)) { continue }
+        $configuredExe = Get-ConfiguredVodkaExe -Family $family
+        if ($configuredExe) {
+            $configuredDir = Normalize-DirPath ([System.IO.Path]::GetDirectoryName($configuredExe))
+            if ($configuredDir -and $configuredDir -ine $TargetDir) {
+                Write-Warn "$($family.Brand) Launcher is configured to launch a different folder: '$configuredDir'. VISE target: '$TargetDir'."
+                Write-Warn "VISE may not load or create vise.log when you click Play. Update the runner path in $($family.Brand) Launcher or close it and rename %APPDATA%\$($family.Folder) to reset its settings."
+            }
         }
     }
+    if (-not ($RunnerExes -like 'vodka*.exe')) { return }
     foreach ($name in @('ViceHook.dll', 'ViceMenu.asi')) {
         if ([System.IO.File]::Exists((Join-Path $TargetDir "bin\$name"))) {
             Write-Warn "Standalone bin\$name can conflict with VISE. Move it out of the runner's bin\ folder before launching with VISE."
@@ -1730,10 +1746,12 @@ function Find-CandidateRunnerFolders {
         & $addCandidate $rr.DirPath $rr.Name $true 'running process'
     }
 
-    # 2. Configured VODKA runner and known runner/launcher locations.
-    $vodkaRunner = Get-ConfiguredVodkaRunner
-    if ($vodkaRunner) {
-        & $addCandidate (Split-Path -Parent $vodkaRunner) (Split-Path -Leaf $vodkaRunner) $false 'VODKA settings'
+    # 2. Configured VODKA and Tequila runners, and known runner/launcher locations.
+    foreach ($family in $VODKA_FAMILY) {
+        $vodkaRunner = Get-ConfiguredVodkaRunner -Family $family
+        if ($vodkaRunner) {
+            & $addCandidate (Split-Path -Parent $vodkaRunner) (Split-Path -Leaf $vodkaRunner) $false "$($family.Brand) settings"
+        }
     }
     foreach ($runtime in @(Get-BogdyRuntimeDirectories -LauncherRoot (Get-EnvBogdyLauncherRoot))) {
         $bogdyExe = Get-BogdyRunnerExeName $runtime
@@ -1836,7 +1854,7 @@ function Find-CandidateRunnerFolders {
 }
 
 function Show-FolderBrowserDialog {
-    param([string]$Description = 'Select your runner folder (containing larp.exe, vodka.exe, minixs.exe, jaxe.exe, vesper.exe, victory.exe, or another fork .exe)')
+    param([string]$Description = 'Select your runner folder (containing larp.exe, vodka.exe, tequila.exe, minixs.exe, jaxe.exe, vesper.exe, victory.exe, or another fork .exe)')
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         $owner = New-Object System.Windows.Forms.Form
@@ -1911,9 +1929,12 @@ function Resolve-ExplicitTargetPath {
         Write-GameDataTargetError -Dir $targetDir
         return $null
     }
-    if (-not $nativeMode -and $runnerExes.Count -eq 0 -and $Mode -eq 'install' -and (Test-HasVodkaLauncherOrSetup -Dir $targetDir)) {
-        Write-Err "Select the folder containing vodka.exe. No VODKA runner was found in '$targetDir'."
-        return $null
+    if (-not $nativeMode -and $runnerExes.Count -eq 0 -and $Mode -eq 'install') {
+        $launcherOnly = Get-VodkaFamilyLauncherOrSetup -Dir $targetDir
+        if ($launcherOnly) {
+            Write-Err "Select the folder containing $($launcherOnly.Pattern.Replace('*', '')). No $($launcherOnly.Brand) runner was found in '$targetDir'."
+            return $null
+        }
     }
     if (-not $nativeMode -and $runnerExes.Count -eq 0 -and $Mode -eq 'install' -and (Test-HasBogdyLauncherExe -Dir $targetDir)) {
         $runtime = Resolve-BogdyRuntimeFromEnv

@@ -105,7 +105,7 @@ class InstallViseCmdTests(unittest.TestCase):
         sources = self.root / "local" / "AmericasLauncher" / "sources"
         releases = []
         for prefix in ("larp", "scarlett", "thanos", "kittygasm", "dilih", "jaxe",
-                       "vodka", "gimzzy", "minixs", "darner", "victory", "oceandrive"):
+                       "vodka", "tequila", "gimzzy", "minixs", "darner", "victory", "oceandrive"):
             release = sources / prefix / "target" / "release"
             release.mkdir(parents=True)
             (release / f"{prefix.upper()}-custom.exe").touch()
@@ -376,6 +376,50 @@ class InstallViseCmdTests(unittest.TestCase):
         self.assertNotIn("[vodka-launcher.exe]", output)
         self.assertTrue((runtime.parent / "xinput1_4.dll").is_file())
         self.assertFalse(self.exists("xinput1_4.dll"))
+
+    def test_tequila_uses_its_launcher_settings_and_installs_beside_tequila_exe(self) -> None:
+        self.make_bundle("1")
+        (self.runner / "larp.exe").unlink()
+        (self.runner / "tequila-launcher.exe").touch()
+        output = self.run_installer("/install", 1)
+        self.assertIn("Select the folder containing tequila.exe", output)
+        self.assertIn("No Tequila runner", output)
+        self.assertFalse(self.exists("xinput1_4.dll"))
+
+        # The layout of a Tequila release: the runner beside its launcher, and the
+        # starter of the optional native version one folder down.
+        runtime = self.root / "custom" / "runtime" / "tequila.exe"
+        (runtime.parent / "native").mkdir(parents=True)
+        for name in ("tequila.exe", "tequila-launcher.exe", "native/tequila-native.exe"):
+            (runtime.parent / name).touch()
+        appdata = self.root / "roaming"
+        config = appdata / "app.tequila.launcher" / "launcher-config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"paths": {"larpExe": str(runtime)}}), encoding="utf-8")
+        result = subprocess.run(
+            ["cmd.exe", "/c", str(self.bundle / INSTALLER.name)],
+            env=dict(os.environ, APPDATA=str(appdata), LOCALAPPDATA=str(self.root / "local")),
+            input=f"1\n{runtime.parent}\n\n\n0\n",
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertRegex(output, r"\[\d+\]\s+" + re.escape(str(runtime.parent)) + r"\s+\[tequila\.exe\]")
+        self.assertNotIn("[tequila-launcher.exe]", output)
+        self.assertNotIn("[tequila-native.exe]", output)
+        self.assertTrue((runtime.parent / "xinput1_4.dll").is_file())
+        self.assertFalse((runtime.parent / "native" / "xinput1_4.dll").exists())
+
+        # Settings that name another folder are reported with Tequila's own name and folder.
+        self.runner = runtime.parent
+        other = self.root / "old tequila"
+        config.write_text(json.dumps({"paths": {"larpExe": str(other / "tequila.exe")}}), encoding="utf-8")
+        output = self.run_installer("/install")
+        self.assertIn(f"Tequila Launcher is configured to launch a different folder: '{other}'", output)
+        self.assertIn(r"%APPDATA%\app.tequila.launcher", output)
+        self.assertNotIn("VODKA Launcher", output)
 
     def test_vodka_install_warns_about_stale_launcher_path_and_bin_mods(self) -> None:
         self.make_bundle("1")

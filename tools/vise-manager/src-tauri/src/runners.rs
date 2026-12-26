@@ -49,6 +49,7 @@ const RUNNER_EXE_PATTERNS: &[&str] = &[
     "jaxe*.exe",
     "sousa*.exe",
     "vodka*.exe",
+    "tequila*.exe",
     "gimzzy*.exe",
     "gimmzy*.exe",
     "minixs*.exe",
@@ -159,6 +160,8 @@ const NON_RUNNER_EXE_PATTERNS: &[&str] = &[
     "play-series-*",
     "play-ps5-*",
     "quicksilver*",
+    // Tequila's native\tequila-native.exe starts its optional native version; tequila.exe is the runner.
+    "tequila-native*",
 ];
 
 /// Subfolders an external runner folder may use for the actual runner directory.
@@ -1265,6 +1268,9 @@ fn has_victory_exe(directory: &Path) -> bool {
     })
 }
 
+/// Runner executables of VODKA and of its fork Tequila, which keeps VODKA's launcher settings layout.
+const VODKA_FAMILY_EXE_PATTERNS: &[&str] = &["vodka*.exe", "tequila*.exe"];
+
 fn has_vodka_exe(directory: &Path) -> bool {
     iter_files(directory).into_iter().any(|entry| {
         let name = entry
@@ -1272,7 +1278,11 @@ fn has_vodka_exe(directory: &Path) -> bool {
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
         let low = name.to_lowercase();
-        low.ends_with(".exe") && glob_match(&low, "vodka*.exe") && !is_non_runner_exe(&name)
+        low.ends_with(".exe")
+            && VODKA_FAMILY_EXE_PATTERNS
+                .iter()
+                .any(|&pattern| glob_match(&low, pattern))
+            && !is_non_runner_exe(&name)
     })
 }
 
@@ -1562,7 +1572,8 @@ fn vodka_layout_roots(env: Option<&EnvMap>) -> Vec<PathBuf> {
     for base_path in [local, roaming].into_iter().flatten() {
         for container in [base_path.clone(), base_path.join("Programs")] {
             for child in appdata_children(&container) {
-                if !path_name_lower(&child).contains("vodka") {
+                let low = path_name_lower(&child);
+                if !(low.contains("vodka") || low.contains("tequila")) {
                     continue;
                 }
                 let key = norm_path_key(&child);
@@ -1599,6 +1610,7 @@ fn detect_vodka(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
                 .join("launcher-config.json"),
         );
         configs.push(r.join("vodka-continued").join("launcher-config.json"));
+        configs.push(r.join("app.tequila.launcher").join("launcher-config.json"));
     }
     if let Some(ref l) = local {
         for name in [
@@ -1606,6 +1618,7 @@ fn detect_vodka(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
             "app.skuza.vodka",
             "app.vglalala.vodka-rdna",
             "vodka-continued",
+            "app.tequila.launcher",
         ] {
             configs.push(l.join(name).join("launcher-config.json"));
         }
@@ -1656,12 +1669,8 @@ fn detect_vodka(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
 
     let single = candidates.len() == 1;
     let mut installs = Vec::new();
-    for (index, (runner_dir, source_path)) in candidates.into_iter().enumerate() {
-        let install_id = if index == 0 {
-            "vodka".to_string()
-        } else {
-            format!("vodka-{}", short_path_hash(&runner_dir))
-        };
+    let mut seen_id_bases = HashSet::new();
+    for (runner_dir, source_path) in candidates {
         let origin = format!(
             "{} {}",
             source_path.to_string_lossy(),
@@ -1670,8 +1679,20 @@ fn detect_vodka(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
         .to_lowercase();
         let brand = if origin.contains("vodka-rdna") {
             "VODKA-RDNA"
+        } else if origin.contains("app.tequila.launcher")
+            || find_runner_exe(&runner_dir)
+                .is_some_and(|exe| path_name_lower(&exe).starts_with("tequila"))
+        {
+            "Tequila"
         } else {
             "VODKA"
+        };
+        // The first install of VODKA and the first of Tequila keep the plain id.
+        let id_base = if brand == "Tequila" { "tequila" } else { "vodka" };
+        let install_id = if seen_id_bases.insert(id_base) {
+            id_base.to_string()
+        } else {
+            format!("{}-{}", id_base, short_path_hash(&runner_dir))
         };
         let dir_name = runner_dir
             .file_name()
@@ -2012,6 +2033,7 @@ fn detect_other_runners(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
             for child in appdata_children(&container) {
                 let low = path_name_lower(&child);
                 if low.contains("vodka")
+                    || low.contains("tequila")
                     || low.contains("bogdy")
                     || low.starts_with("revictory")
                     || low.starts_with("victory")
@@ -2156,7 +2178,7 @@ fn detect_script_hook_hosts(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
 
 /// Auto-detect VISE runner installs using `env` (or OS environment when `None`).
 ///
-/// Order is deterministic: Bogdy (selected first), VODKA, VIKit, ReVictory/Rodrion,
+/// Order is deterministic: Bogdy (selected first), VODKA and Tequila, VIKit, ReVictory/Rodrion,
 /// other launcher folders, then Coroq/Kelvaroq script-hook hosts. Deduplicated by normalized `runner_dir`.
 pub fn detect_runners(env: Option<&EnvMap>) -> Vec<RunnerInstall> {
     let mut installs = Vec::new();
@@ -2473,6 +2495,19 @@ fn find_exe_named(folders: &[PathBuf], filename: &str) -> Option<PathBuf> {
     None
 }
 
+/// Tequila ships `tequila-launcher.exe` beside `tequila.exe`.
+fn tequila_gui_target(runner_dir: &Path, exe: &Path) -> Option<LaunchTarget> {
+    let mut sibling_dirs = vec![runner_dir.to_path_buf()];
+    if let Some(parent) = runner_dir.parent() {
+        sibling_dirs.push(parent.to_path_buf());
+    }
+    let launcher = find_exe_named(&sibling_dirs, "tequila-launcher.exe")?;
+    if same_path(&launcher, exe) {
+        return None;
+    }
+    Some(gui_target(&launcher))
+}
+
 fn vodka_gui_target(
     runner_dir: &Path,
     exe: &Path,
@@ -2781,6 +2816,11 @@ pub fn find_launch_target(
         if glob_match(&name.to_lowercase(), "vodka*.exe") && !is_non_runner_exe(&name) {
             if let Some(vodka_gui) = vodka_gui_target(runner_dir, e, env) {
                 return Some(vodka_gui);
+            }
+        }
+        if glob_match(&name.to_lowercase(), "tequila*.exe") && !is_non_runner_exe(&name) {
+            if let Some(tequila_gui) = tequila_gui_target(runner_dir, e) {
+                return Some(tequila_gui);
             }
         }
     }
@@ -3124,6 +3164,64 @@ mod tests {
         assert!(target.needs_console);
         assert_eq!(path_name_lower(&target.path), "play.cmd");
         assert!(same_path(&target.cwd, &runner_a));
+    }
+
+    #[test]
+    fn detect_tequila_config_beside_vodka() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("local");
+        let roaming = tmp.path().join("roaming");
+        let env = env_pair(&local, &roaming);
+
+        // The layout of a Tequila release: the runner beside its launcher, and the
+        // starter of the optional native version one folder down.
+        let tequila = tmp.path().join("tequila-win64");
+        touch_exe(&tequila.join("tequila.exe"));
+        touch_exe(&tequila.join("tequila-launcher.exe"));
+        touch_exe(&tequila.join("native").join("tequila-native.exe"));
+        let cfg = roaming
+            .join("app.tequila.launcher")
+            .join("launcher-config.json");
+        let payload = serde_json::json!({
+            "paths": { "larpExe": tequila.join("tequila.exe").to_string_lossy().to_string() }
+        });
+        touch_text(&cfg, &payload.to_string());
+
+        let installs = detect_runners(Some(&env));
+        assert_eq!(installs.len(), 1);
+        assert_eq!(installs[0].id, "tequila");
+        assert_eq!(installs[0].launcher, "Tequila");
+        assert_eq!(installs[0].label, "Tequila");
+        assert!(same_path(&installs[0].runner_dir, &tequila));
+        let exe = installs[0].runner_exe.clone().unwrap();
+        assert_eq!(path_name_lower(&exe), "tequila.exe");
+        assert!(find_runner_exe(&tequila.join("native")).is_none());
+
+        // Play starts Tequila's own launcher, not the runner without its settings.
+        let target = find_launch_target(
+            &installs[0].runner_dir,
+            installs[0].runner_exe.as_deref(),
+            installs[0].launcher_dir.as_deref(),
+            Some(&env),
+        )
+        .unwrap();
+        assert_eq!(target.kind, "exe");
+        assert_eq!(path_name_lower(&target.path), "tequila-launcher.exe");
+
+        // VODKA beside it keeps its own id and name.
+        let vodka = make_runner(tmp.path(), "vodka_runtime", "1.0.0");
+        touch_exe(&vodka.join("vodka.exe"));
+        let vodka_cfg = roaming.join("app.skuza.vodka").join("launcher-config.json");
+        let payload = serde_json::json!({
+            "paths": { "larpExe": vodka.join("vodka.exe").to_string_lossy().to_string() }
+        });
+        touch_text(&vodka_cfg, &payload.to_string());
+        let installs = detect_runners(Some(&env));
+        let ids: Vec<&str> = installs.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["vodka", "tequila"]);
+        assert_eq!(installs[0].launcher, "VODKA");
+        assert_eq!(installs[1].launcher, "Tequila");
+        assert!(same_path(&installs[1].runner_dir, &tequila));
     }
 
     #[test]

@@ -53,7 +53,7 @@ int main(int argc, char** argv)
         SetEnvironmentVariableW(name, nullptr);
     SetEnvironmentVariableW(L"APPDATA", root.c_str());
     SetEnvironmentVariableW(L"LOCALAPPDATA", (root / "Local").c_str());
-    for (int scenario = 0; scenario < 11; ++scenario) {
+    for (int scenario = 0; scenario < 12; ++scenario) {
         if (scenario == 1) {
             std::ofstream invalid(textures / "broken.dgtex", std::ios::binary);
             invalid << "invalid texture";
@@ -68,6 +68,7 @@ int main(int argc, char** argv)
             if (scenario == 5) active_runner = root / "Hustler" / "bin";
             if (scenario == 6) active_runner = root / "VictoryBogdy" / "versions" / "v3";
             if (scenario == 7) active_runner = root / "LMB" / "bin";
+            if (scenario == 11) active_runner = root / "Local" / "Tequila";
             fs::create_directories(active_runner / "mods" / "textures");
             std::ofstream(active_runner / "mods" / "textures" / "broken.dgtex") << "invalid";
             const auto roaming = root / "app.skuza.vodka" / "launcher-config.json";
@@ -75,6 +76,14 @@ int main(int argc, char** argv)
             fs::create_directories(roaming.parent_path());
             fs::remove(roaming);
             fs::remove(local);
+            // Tequila (a VODKA fork) keeps the same settings file in its own folder.
+            const auto tequila = root / "app.tequila.launcher" / "launcher-config.json";
+            fs::create_directories(tequila.parent_path());
+            fs::remove(tequila);
+            if (scenario == 11) {
+                fs::remove(root / "Local" / "Darner" / "game-dir.txt");
+                std::ofstream(tequila) << R"({"paths":{"gameDir":")" << (root / "game").generic_string() << R"("}})";
+            }
             if (scenario == 3)
                 std::ofstream(roaming) << R"({"game_dir":")" << (root / "game").generic_string() << R"("})";
             if (scenario == 4 || scenario == 8)

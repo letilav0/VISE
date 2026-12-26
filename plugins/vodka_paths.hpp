@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #ifdef _WIN32
 #include <windows.h>
 #include <cstdio>
@@ -88,6 +89,27 @@ inline std::wstring vodkaFolder() {
     const auto app = env(L"APPDATA");
     if (app.empty()) return {};
     return read_vodka_config(app + L"\\app.skuza.vodka\\launcher-config.json");
+}
+
+// Tequila is a VODKA fork. Its launcher writes the same launcher-config.json
+// layout under its own settings folder.
+inline std::wstring tequilaFolder() {
+    const auto app = env(L"APPDATA");
+    if (app.empty()) return {};
+    return read_vodka_config(app + L"\\app.tequila.launcher\\launcher-config.json");
+}
+
+// `tequila.exe` and `Tequila-2.exe`. With both launchers installed, the
+// running host decides whose settings are read first.
+inline bool host_is_tequila() {
+    wchar_t buf[4096]{};
+    const DWORD n = GetModuleFileNameW(nullptr, buf, 4096);
+    if (!n || n >= 4096) return false;
+    std::wstring_view name(buf, n);
+    const auto slash = name.find_last_of(L"/\\");
+    if (slash != name.npos) name.remove_prefix(slash + 1);
+    constexpr std::wstring_view prefix{L"tequila"};
+    return name.size() >= prefix.size() && _wcsnicmp(name.data(), prefix.data(), prefix.size()) == 0;
 }
 #endif
 } // namespace vise::launcher
