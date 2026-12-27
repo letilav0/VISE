@@ -4017,7 +4017,7 @@ void test_xml_patch_store_and_layer1_skips() {
     std::filesystem::remove_all(tmp, ec);
 }
 
-void test_psin_publish_merged() {
+std::string make_local_psin() {
     class Blob {
     public:
         void u8(unsigned value) { buf.push_back(static_cast<unsigned char>(value)); }
@@ -4143,7 +4143,62 @@ void test_psin_publish_merged() {
     blob.pad(0x50u - 0x3Eu);
     blob.end_chunk(lrsc);
     blob.seal();
-    const std::string psin_bytes = blob.str();
+    return blob.str();
+}
+
+void test_plain_psin_zmt_bind() {
+    using namespace vise_vfs;
+    const auto file = std::filesystem::temp_directory_path() / "vise_vfs_plain_psin.zmt";
+    const auto utf8 = file.u8string();
+    const std::string path(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+    const auto bytes = make_local_psin();
+    const auto write = [&](const std::string& data) {
+        std::ofstream out(file, std::ios::binary);
+        out << data;
+        out.close();
+        check(out.good(), "write ZMT fixture");
+    };
+    write(bytes);
+    StreamIndex index;
+    MockStreamBackend backend;
+    check(index.add_entry(path, "vise_vfs_plain_psin", "zmt", bytes.size()), "index plain PSIN");
+    const StreamAssetMeta meta{kZmtFileTypeId, 42u, 84u, false};
+    backend.raw_files[path] = {103u, meta};
+    backend.existing_slots[MockStreamBackend::slot_key(kZmtFileTypeId, 42u)] = {true, 55u, 777u, false};
+    StreamRouter router(&index, &backend);
+    const auto sync = router.sync_pending();
+    check(sync.bound_now == 1u && sync.failures == 0u && sync.late_replacements == 1u &&
+          backend.replace_calls.size() == 1u && !backend.replace_calls.front().is_resource,
+          "validated PSIN replaces metadata without changing the resource flag");
+
+    auto entry = index.snapshot_entries().front();
+    entry.is_resource = true;
+    check(resource_bind_error(entry, meta) != nullptr, "PSIN cannot replace a known resource");
+    entry.is_resource = false;
+    check(resource_bind_error(entry, {4u, 42u, 84u, false}) != nullptr, "wrong store rejects PSIN");
+    entry.ext = "zft";
+    check(resource_bind_error(entry, meta) != nullptr, "wrong extension rejects PSIN");
+    entry.ext = "zmt";
+    entry.file_size++;
+    check(resource_bind_error(entry, meta) != nullptr, "stale scan size rejects PSIN");
+    entry.file_size = bytes.size();
+    auto corrupt = bytes;
+    corrupt[24] ^= 1;
+    write(corrupt);
+    check(resource_bind_error(entry, meta) != nullptr, "bad PSIN checksum rejects ZMT");
+    write(std::string("RBF0") + bytes.substr(4));
+    check(resource_bind_error(entry, meta) != nullptr, "other metadata formats still require validation");
+    write(std::string("RSC8") + bytes.substr(4));
+    check(resource_bind_error(entry, meta) != nullptr, "unreadable RSC8 still fails");
+    write(bytes.substr(0, bytes.size() - 1u));
+    entry.file_size--;
+    check(resource_bind_error(entry, meta) != nullptr, "truncated PSIN rejects ZMT");
+    std::filesystem::remove(file);
+    check(resource_bind_error(entry, meta) != nullptr, "missing ZMT still fails");
+}
+
+void test_psin_publish_merged() {
+    const std::string psin_bytes = make_local_psin();
 
     const auto tmp = std::filesystem::temp_directory_path() / "vise_vfs_psin_publish_test";
     std::error_code ec;
@@ -4577,6 +4632,7 @@ int main() {
     test_xml_patch_store_and_layer1_skips();
     test_xml_patch_store_skips_disabled_presets();
     test_package_assets_overrides_stream_and_patches();
+    test_plain_psin_zmt_bind();
     test_psin_publish_merged();
     test_directory_scan_and_hot_rescan();
     test_loose_device_vtable_routing();

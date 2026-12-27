@@ -2,6 +2,8 @@
 
 #include <vise/atomic_shared_ptr.hpp>
 
+#include "psin_transcoder.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -37,6 +39,7 @@ inline constexpr uint32_t kInvalidStrIndex      = 0xFFFFFFFFu;
 inline constexpr uint32_t kGameInvalidStrIndex  = 0x0FFFFFFFu;
 inline constexpr uint32_t kDrawableType           = 0x02u;
 inline constexpr uint32_t kStaticBoundsFileTypeId = 0x06u;
+inline constexpr uint32_t kZmtFileTypeId        = 0x0Bu;
 inline constexpr uint32_t kMapDataFileTypeId    = 0x49u;
 inline constexpr uint32_t kMapTypesFileTypeId   = 0x4Au;
 inline constexpr uint32_t kRsc8Magic            = 0x38435352u; // "RSC8"
@@ -1341,11 +1344,33 @@ struct StreamAssetMeta {
     return "RawStreamer returned rsc=0 (unreadable resource header). Check the file and runner path.";
 }
 
+// A loose .zmt can be a plain PSIN catalogue. RawStreamer correctly reports
+// rsc=0 for these. Check the complete frame before publishing either hash.
+[[nodiscard]] inline bool is_plain_psin_zmt(const StreamEntry& entry, const StreamAssetMeta& raw) {
+    if (entry.is_resource || raw.file_type_id != kZmtFileTypeId ||
+        !anim_detail::ext_is(entry.ext, "zmt") || !entry.file_size || entry.file_size > psin::kMaxBlobBytes) {
+        return false;
+    }
+    const auto& path = entry.local_utf8_path;
+    const auto file = anim_detail::read_file_prefix(
+        std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.data()), path.size())),
+        static_cast<std::size_t>(entry.file_size));
+    if (!file.ok || file.file_size != entry.file_size || file.bytes.size() != entry.file_size) {
+        return false;
+    }
+    const std::string_view bytes(reinterpret_cast<const char*>(file.bytes.data()), file.bytes.size());
+    psin::PsinInfo info;
+    std::string error;
+    // Only the local catalogue layout is known to stream as plain metadata.
+    return psin::inspect_psin(bytes, info, error) && !info.pmap_layout &&
+           info.platform_tag == 0x7A707070u && info.sections.front().length >= 24u; // zppp, root descriptor
+}
+
 // A valid raw index does not imply GetResourceInfo could read the header.
 // Reject before publishing either hash so mount and late replacement agree.
 [[nodiscard]] inline const char* resource_bind_error(const StreamEntry& entry,
                                                      const StreamAssetMeta& raw) {
-    if (raw.is_resource) {
+    if (raw.is_resource || is_plain_psin_zmt(entry, raw)) {
         return nullptr;
     }
     bool required = entry.is_resource || raw.file_type_id == kDrawableType || raw.file_type_id == 4u ||
