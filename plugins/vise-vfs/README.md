@@ -58,7 +58,7 @@ max_files = 65536
 When `vise-menu.asi` is loaded, `vise-vfs.asi` automatically registers a **VFS Loose-File Loader (`mods/`)** submenu under **Extensions & Custom Menus**:
 - **Enable Loose-File Redirection** — toggle Layer 1 `mods/` mount redirection live without restarting
 - **Enable Stream Overrides (`mods/stream/`)** — toggle Layer 2 `mods/stream/` streaming interception live
-- **Rescan `mods/` & `mods/stream/`** — hot-reload added or removed files in `mods/` and `mods/stream/`
+- **Rescan `mods/` & `mods/stream/`** — refresh the index for added or removed files in `mods/` and `mods/stream/`. Removing a plain PSIN `.zmt` and rescanning drops its VFS entry. A native add-on slot or replacement handle can remain active for the session. Restart the game with the file removed to withdraw the catalogue fully.
 - **Verbose Redirect Logging** — log every redirected file open to `vise.log`
 - **Log VFS Status & Hit Stats** — print Layer 1 stats (active mounts, overrides, lookups, hits) and Layer 2 stats (`stream_files`, `mount_intercepts`, `addons`, `late_replacements`, `skipped_loaded`) to `vise.log`
 

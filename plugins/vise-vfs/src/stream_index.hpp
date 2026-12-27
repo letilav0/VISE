@@ -1361,9 +1361,9 @@ struct StreamAssetMeta {
     const std::string_view bytes(reinterpret_cast<const char*>(file.bytes.data()), file.bytes.size());
     psin::PsinInfo info;
     std::string error;
-    // Only the local catalogue layout is known to stream as plain metadata.
+    // The 24-byte minimum covers the first PSIN chunk including its header. This is a framing check.
     return psin::inspect_psin(bytes, info, error) && !info.pmap_layout &&
-           info.platform_tag == 0x7A707070u && info.sections.front().length >= 24u; // zppp, root descriptor
+           info.platform_tag == 0x7A707070u && info.sections.front().length >= 24u; // zppp
 }
 
 // A valid raw index does not imply GetResourceInfo could read the header.
