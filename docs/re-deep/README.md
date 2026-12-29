@@ -16,6 +16,7 @@ One line per report. **Static** reports come from disassembly. **In game** repor
 | [world-doors](world-doors-1.0.2.1.md) | in game | door registry, record layout, unlocking from a script |
 | [blips-and-cash](blips-and-cash-1.0.2.1.md) | in game | blip styles that draw, player-marker style/modifiers, waypoint queries, robbery cash props |
 | [hud-visibility-tree](hud-visibility-tree-1.0.2.1.md) | in game | `g_HudVisibilityTree`, `CHudContextManager`, 17 verified HUD component IDs, reveal clock (`UpdateRevealClock`) |
+| [ui-widget-trees](ui-widget-trees-1.0.2.1.md) | in game | on-screen widget trees, `SetVisible` (`0xB844A0`), hiding the mod shop's bottom right prompts, what did not work |
 | [pause-map-and-minimap](pause-map-and-minimap-1.0.2.1.md) | in game | Pause Map camera/zoom/far-clip, native 2D flag (`g_minimapMgr + 0x484`), minimap heading spring |
 | [ambient-speech](ambient-speech-1.0.2.1.md) | in game | triggering and forcing ambient ped speech; `SubtitleData` bottom-center subtitles (`VISE::_SHOW_SUBTITLE`) and per-line viseme clips |
 | [skeleton-pose](skeleton-pose-1.0.2.1.md) | in game | writing ped pose, what gets overwritten |
