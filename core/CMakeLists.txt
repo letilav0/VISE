@@ -198,7 +198,7 @@ if(WIN32 AND (VISE_BUILD_ADAPTERS OR (VISE_BUILD_HOSTS AND VISE_BUILD_PLUGINS)))
         winhttp
     )
     if(MSVC)
-        target_link_options(vise_core_dll PRIVATE "/DELAYLOAD:winhttp.dll")
+        target_link_options(vise_core_dll PRIVATE "/DELAYLOAD:winhttp.dll" "/DELAYLOAD:d3d12.dll")
         target_link_libraries(vise_core_dll PRIVATE delayimp)
     endif()
     if(VISE_ENABLE_IMGUI_OVERLAY)
