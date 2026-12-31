@@ -3676,26 +3676,37 @@ void gpu_try_install() noexcept
     }
 }
 
-// The upload scratch is a ring: two pictures can go up in the same tick (the
-// screen picture and the video pictures), so a copy may still be reading its
-// buffer when the next upload arrives. Each upload takes the next slot and
-// only waits for the copy that used that slot kGpuUploadSlots uploads ago;
-// eight slots keep four game frames of slack, which covers the GPU queue the
-// game keeps between its own submissions.
-constexpr std::size_t kGpuUploadSlots = 8u;
+// The upload scratch is one upload-heap arena plus a ring of command
+// allocators. Two pictures can go up in the same tick (the screen picture and
+// the video pictures), so an upload must never wait for the GPU while the
+// queue is only a few frames deep. Each upload bumps the arena and records the
+// fence value of its copy; the space is reclaimed once that copy completed,
+// and the arena wraps only when nothing is in flight. When the arena is full
+// the upload reports failure and the caller falls back to the slow path, which
+// is correct by construction (it creates a real texture).
+constexpr std::size_t kGpuUploadSlots = 32u;
+constexpr UINT64 kGpuArenaBytes = 64ull << 20;
 
 struct GpuUploadSlot {
-    ID3D12Resource* buffer = nullptr;
-    uint8_t* mapped = nullptr;
-    UINT64 size = 0u;
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* list = nullptr;
+    UINT64 fence_value = 0u;
+};
+
+struct GpuUploadBlock {
+    UINT64 offset = 0u;
+    UINT64 size = 0u;
     UINT64 fence_value = 0u;
 };
 
 struct GpuUploadState {
     GpuUploadSlot slots[kGpuUploadSlots];
     std::size_t next = 0u;
+    ID3D12Resource* arena = nullptr;
+    uint8_t* arena_mapped = nullptr;
+    UINT64 arena_size = 0u;
+    UINT64 arena_tail = 0u;
+    std::vector<GpuUploadBlock> blocks;
     ID3D12Fence* fence = nullptr;
     UINT64 fence_value = 0u;
     HANDLE event = nullptr;
@@ -3703,12 +3714,18 @@ struct GpuUploadState {
 
 GpuUploadState g_gpu_upload;
 
-// Call with g_gpu_mutex held. Waits for one fence value; false on timeout.
-bool gpu_wait_value(UINT64 value) noexcept
+// Call with g_gpu_mutex held.
+bool gpu_value_done(UINT64 value) noexcept
 {
     if (g_gpu_upload.fence == nullptr || value == 0u)
         return true;
-    if (g_gpu_upload.fence->GetCompletedValue() >= value)
+    return g_gpu_upload.fence->GetCompletedValue() >= value;
+}
+
+// Call with g_gpu_mutex held. Waits for one fence value; false on timeout.
+bool gpu_wait_value(UINT64 value) noexcept
+{
+    if (gpu_value_done(value))
         return true;
     if (g_gpu_upload.event == nullptr)
         return false;
@@ -3723,64 +3740,114 @@ bool gpu_wait_idle() noexcept
     return gpu_wait_value(g_gpu_upload.fence_value);
 }
 
-void gpu_release_slot(GpuUploadSlot& slot) noexcept
+// Drop the arena blocks whose copy completed.
+void gpu_reclaim_blocks() noexcept
 {
-    if (slot.buffer != nullptr) {
-        slot.buffer->Release();
-        slot.buffer = nullptr;
-        slot.mapped = nullptr;
-        slot.size = 0u;
-    }
+    auto& blocks = g_gpu_upload.blocks;
+    std::size_t drop = 0u;
+    while (drop < blocks.size() && gpu_value_done(blocks[drop].fence_value))
+        ++drop;
+    if (drop > 0u)
+        blocks.erase(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(drop));
 }
 
-bool gpu_ensure_slot(ID3D12Device* device, GpuUploadSlot& slot, UINT64 row_pitch,
-                     uint32_t height) noexcept
+bool gpu_ensure_arena(ID3D12Device* device, UINT64 need) noexcept
 {
-    const UINT64 size = row_pitch * height;
-    // Grow only: the buffer is a scratch copy, so a smaller row pitch simply
-    // uses a prefix of it. Recreating on every pitch change (the screen
-    // picture and the video pictures differ) would wait for the GPU on every
-    // upload and stall the game.
-    if (slot.buffer != nullptr && slot.size < size) {
-        if (!gpu_wait_value(slot.fence_value))
+    if (g_gpu_upload.arena != nullptr && g_gpu_upload.arena_size >= need)
+        return true;
+    if (g_gpu_upload.arena != nullptr) {
+        if (!gpu_wait_idle())
             return false;
-        gpu_release_slot(slot);
+        g_gpu_upload.arena->Release();
+        g_gpu_upload.arena = nullptr;
+        g_gpu_upload.arena_mapped = nullptr;
+        g_gpu_upload.arena_size = 0u;
+        g_gpu_upload.arena_tail = 0u;
+        g_gpu_upload.blocks.clear();
     }
-    if (slot.buffer == nullptr) {
-        D3D12_HEAP_PROPERTIES heap{};
-        heap.Type = D3D12_HEAP_TYPE_UPLOAD;
-        heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-        heap.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-        heap.CreationNodeMask = 1u;
-        heap.VisibleNodeMask = 1u;
-        D3D12_RESOURCE_DESC desc{};
-        desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        desc.Alignment = 0u;
-        desc.Width = size;
-        desc.Height = 1u;
-        desc.DepthOrArraySize = 1u;
-        desc.MipLevels = 1u;
-        desc.Format = DXGI_FORMAT_UNKNOWN;
-        desc.SampleDesc.Count = 1u;
-        desc.SampleDesc.Quality = 0u;
-        desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-        ID3D12Resource* buffer = nullptr;
-        const HRESULT hr = device->CreateCommittedResource(
-            &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-            IID_PPV_ARGS(&buffer));
-        if (FAILED(hr) || buffer == nullptr)
-            return false;
-        D3D12_RANGE read_range{0u, 0u};
-        void* mapped = nullptr;
-        if (FAILED(buffer->Map(0u, &read_range, &mapped)) || mapped == nullptr) {
-            buffer->Release();
-            return false;
+    const UINT64 size = need > kGpuArenaBytes ? need : kGpuArenaBytes;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    heap.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+    heap.CreationNodeMask = 1u;
+    heap.VisibleNodeMask = 1u;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Alignment = 0u;
+    desc.Width = size;
+    desc.Height = 1u;
+    desc.DepthOrArraySize = 1u;
+    desc.MipLevels = 1u;
+    desc.Format = DXGI_FORMAT_UNKNOWN;
+    desc.SampleDesc.Count = 1u;
+    desc.SampleDesc.Quality = 0u;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    ID3D12Resource* buffer = nullptr;
+    const HRESULT hr = device->CreateCommittedResource(
+        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+        IID_PPV_ARGS(&buffer));
+    if (FAILED(hr) || buffer == nullptr)
+        return false;
+    D3D12_RANGE read_range{0u, 0u};
+    void* mapped = nullptr;
+    if (FAILED(buffer->Map(0u, &read_range, &mapped)) || mapped == nullptr) {
+        buffer->Release();
+        return false;
+    }
+    g_gpu_upload.arena = buffer;
+    g_gpu_upload.arena_mapped = static_cast<uint8_t*>(mapped);
+    g_gpu_upload.arena_size = size;
+    g_gpu_upload.arena_tail = 0u;
+    return true;
+}
+
+bool gpu_arena_overlaps(UINT64 start, UINT64 size) noexcept
+{
+    for (const auto& block : g_gpu_upload.blocks) {
+        if (block.offset < start + size && start < block.offset + block.size)
+            return true;
+    }
+    return false;
+}
+
+// Reserve a 512-byte aligned block; false when the arena cannot make room
+// without a long wait (the caller then takes the slow path).
+bool gpu_arena_alloc(ID3D12Device* device, UINT64 size, UINT64* out_offset) noexcept
+{
+    if (size == 0u || out_offset == nullptr)
+        return false;
+    if (!gpu_ensure_arena(device, size))
+        return false;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        gpu_reclaim_blocks();
+        if (g_gpu_upload.arena_tail + size <= g_gpu_upload.arena_size &&
+            !gpu_arena_overlaps(g_gpu_upload.arena_tail, size)) {
+            *out_offset = g_gpu_upload.arena_tail;
+            g_gpu_upload.arena_tail += size;
+            return true;
         }
-        slot.buffer = buffer;
-        slot.mapped = static_cast<uint8_t*>(mapped);
-        slot.size = size;
+        // Wrap to the start of the arena as soon as that range is free; the
+        // copies still reading the high end are not waited for.
+        if (!gpu_arena_overlaps(0u, size)) {
+            *out_offset = 0u;
+            g_gpu_upload.arena_tail = size;
+            return true;
+        }
+        if (g_gpu_upload.blocks.empty()) {
+            g_gpu_upload.arena_tail = 0u;
+            continue;
+        }
+        // Wait for the oldest copy still reading the arena.
+        if (!gpu_wait_value(g_gpu_upload.blocks.front().fence_value))
+            return false;
     }
+    return false;
+}
+
+bool gpu_ensure_slot(ID3D12Device* device, GpuUploadSlot& slot) noexcept
+{
     if (slot.allocator == nullptr) {
         if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                   IID_PPV_ARGS(&slot.allocator))))
@@ -3842,17 +3909,23 @@ bool gpu_update_texture(void* texture, const uint8_t* pixels, std::size_t bytes,
     ID3D12Resource* const target = entry->resource;
     const UINT64 row_pitch = ((static_cast<UINT64>(width) * 4u + 255u) / 256u) * 256u;
     GpuUploadSlot& slot = g_gpu_upload.slots[g_gpu_upload.next];
-    if (!gpu_ensure_slot(dev, slot, row_pitch, height))
+    if (!gpu_ensure_slot(dev, slot))
+        return false;
+    // The slot's allocator and command list are free once its last copy
+    // completed; with 32 slots that is 16 ticks of slack.
+    if (!gpu_wait_value(slot.fence_value))
         return false;
 
-    // The slot's previous copy (kGpuUploadSlots uploads ago) must be done
-    // before its buffer is overwritten and its allocator reset.
-    if (!gpu_wait_value(slot.fence_value))
+    const UINT64 copy_size = row_pitch * height;
+    const UINT64 aligned = (copy_size + 511u) & ~static_cast<UINT64>(511u);
+    UINT64 offset = 0u;
+    if (!gpu_arena_alloc(dev, aligned, &offset))
         return false;
 
     const std::size_t row_bytes = static_cast<std::size_t>(width) * 4u;
     for (uint32_t y = 0u; y < height; ++y)
-        std::memcpy(slot.mapped + row_pitch * y, pixels + row_bytes * y, row_bytes);
+        std::memcpy(g_gpu_upload.arena_mapped + offset + row_pitch * y, pixels + row_bytes * y,
+                    row_bytes);
 
     if (FAILED(slot.allocator->Reset()))
         return false;
@@ -3872,9 +3945,9 @@ bool gpu_update_texture(void* texture, const uint8_t* pixels, std::size_t bytes,
     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.SubresourceIndex = 0u;
     D3D12_TEXTURE_COPY_LOCATION src{};
-    src.pResource = slot.buffer;
+    src.pResource = g_gpu_upload.arena;
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src.PlacedFootprint.Offset = 0u;
+    src.PlacedFootprint.Offset = offset;
     src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     src.PlacedFootprint.Footprint.Width = width;
     src.PlacedFootprint.Footprint.Height = height;
@@ -3904,6 +3977,10 @@ bool gpu_update_texture(void* texture, const uint8_t* pixels, std::size_t bytes,
         if (target_value != 0u && SUCCEEDED(q->Signal(g_gpu_upload.fence, target_value))) {
             g_gpu_upload.fence_value = target_value;
             slot.fence_value = target_value;
+            try {
+                g_gpu_upload.blocks.push_back({offset, aligned, target_value});
+            } catch (...) {
+            }
             entry->state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         }
     }
@@ -3936,8 +4013,15 @@ void gpu_shutdown() noexcept
     try {
         std::lock_guard<std::recursive_mutex> lock(g_gpu_mutex);
         (void)gpu_wait_idle();
+        if (g_gpu_upload.arena != nullptr) {
+            g_gpu_upload.arena->Release();
+            g_gpu_upload.arena = nullptr;
+            g_gpu_upload.arena_mapped = nullptr;
+            g_gpu_upload.arena_size = 0u;
+            g_gpu_upload.arena_tail = 0u;
+        }
+        g_gpu_upload.blocks.clear();
         for (auto& slot : g_gpu_upload.slots) {
-            gpu_release_slot(slot);
             if (slot.list != nullptr) {
                 slot.list->Release();
                 slot.list = nullptr;
