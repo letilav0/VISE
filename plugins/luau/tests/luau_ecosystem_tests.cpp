@@ -769,7 +769,8 @@ bool unit_storage_and_input()
             (void)vise::core::read_game_input_pad(0x1000u, gi_pad);
             const std::uint64_t polls_before_drop = vise::core::game_input_poll_count_for_tests();
             s_gi.connected.store(false, std::memory_order_release);
-            CHECK(wait_until([&s_gi, polls_before_drop]() noexcept {
+            CHECK(wait_until([&s_gi, &gi_pad, polls_before_drop]() noexcept {
+                (void)vise::core::read_game_input_pad(0x1000u, gi_pad);
                 return s_gi.device_releases.load(std::memory_order_acquire) >= 1 &&
                        vise::core::game_input_poll_count_for_tests() > polls_before_drop;
             }));
