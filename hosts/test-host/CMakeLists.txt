@@ -230,6 +230,12 @@ constexpr auto early_hook_fixture_path = u8R"vise($<TARGET_FILE:vise_early_hook_
     add_test(NAME vise.offline.core.map_sprite_variants COMMAND vise_game_ui_tests --map-sprite-variants)
     set_tests_properties(vise.offline.core.map_sprite_variants PROPERTIES TIMEOUT 90)
 
+    add_executable(vise_radio_frame_tests radio_frame_tests.cpp radio_frame_fixture.c)
+    target_link_libraries(vise_radio_frame_tests PRIVATE vise::offline_core)
+    vise_offline_warnings(vise_radio_frame_tests)
+    add_test(NAME vise.offline.core.radio_frame COMMAND vise_radio_frame_tests)
+    set_tests_properties(vise.offline.core.radio_frame PROPERTIES TIMEOUT 15)
+
     add_executable(vise_map_shapes_tests map_shapes_tests.cpp)
     target_link_libraries(vise_map_shapes_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_map_shapes_tests)
