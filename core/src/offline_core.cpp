@@ -670,11 +670,22 @@ void Core::note_script_pool_exhausted() noexcept
         log(VISE_LOG_WARN, message);
 }
 
-void Core::log_callback_limit(const char* kind, std::size_t capacity) const noexcept
+void Core::log_callback_limit(const char* kind, std::size_t capacity,
+                              const Plugin* owner) const noexcept
 {
-    char message[128];
-    const int wrote = std::snprintf(message, sizeof(message),
-                                    "%s callback limit reached (%zu)", kind, capacity);
+    char message[192];
+    const vise_plugin_info_v1* const info = owner ? owner->info() : nullptr;
+    const bool has_name = info && info->name.data && info->name.len > 0u;
+    int wrote = 0;
+    if (has_name) {
+        const int name_len = static_cast<int>(std::min<std::size_t>(info->name.len, 64u));
+        wrote = std::snprintf(message, sizeof(message),
+                              "plugin '%.*s': %s callback limit reached (%zu)",
+                              name_len, info->name.data, kind, capacity);
+    } else {
+        wrote = std::snprintf(message, sizeof(message),
+                              "%s callback limit reached (%zu)", kind, capacity);
+    }
     if (wrote > 0)
         log(VISE_LOG_WARN, message);
 }
@@ -732,7 +743,7 @@ vise_status_t Core::add_hud(Plugin& owner, vise_hud_fn callback, void* user,
             return VISE_OK;
         }
     }
-    log_callback_limit("hud", hud_capacity);
+    log_callback_limit("hud", hud_capacity, &owner);
     return VISE_ERR_OUT_OF_MEMORY;
 }
 
@@ -790,7 +801,7 @@ vise_status_t Core::add_key(Plugin& owner, vise_key_fn callback, void* user,
             return VISE_OK;
         }
     }
-    log_callback_limit("key", key_capacity);
+    log_callback_limit("key", key_capacity, &owner);
     return VISE_ERR_OUT_OF_MEMORY;
 }
 
@@ -895,7 +906,7 @@ vise_status_t Core::add_pause_entry(Plugin& owner, const vise_pause_entry_desc_v
     }
     if (!available) {
         lock.unlock();
-        log_callback_limit("pause", pause_capacity);
+        log_callback_limit("pause", pause_capacity, &owner);
         return VISE_ERR_OUT_OF_MEMORY;
     }
 
@@ -1070,7 +1081,7 @@ vise_status_t Core::add_hook(Plugin& owner, const vise_hook_desc_v1& desc,
         }
     }
     if (hook_limit_hit) {
-        log_callback_limit("hook", hook_capacity);
+        log_callback_limit("hook", hook_capacity, &owner);
         return VISE_ERR_OUT_OF_MEMORY;
     }
 
@@ -1542,7 +1553,7 @@ vise_status_t Core::add_event(Plugin& owner, vise_str_view_t name, vise_event_fn
             return VISE_OK;
         }
     }
-    log_callback_limit("event", event_capacity);
+    log_callback_limit("event", event_capacity, &owner);
     return VISE_ERR_OUT_OF_MEMORY;
 }
 
@@ -1734,7 +1745,7 @@ vise_status_t Core::add(Plugin& owner, vise_tick_fn callback, void* user,
     }
 
     if (!available) {
-        log_callback_limit("tick", tick_capacity);
+        log_callback_limit("tick", tick_capacity, &owner);
         return VISE_ERR_OUT_OF_MEMORY;
     }
 
@@ -1764,7 +1775,7 @@ vise_status_t Core::add_ui(Plugin& owner, vise_str_view_t tab_name, vise_ui_fn c
     }
 
     if (!available) {
-        log_callback_limit("ui", ui_capacity);
+        log_callback_limit("ui", ui_capacity, &owner);
         return VISE_ERR_OUT_OF_MEMORY;
     }
 

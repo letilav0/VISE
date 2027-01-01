@@ -14,6 +14,39 @@ namespace vise_menu::wardrobe_logic {
 inline constexpr uint32_t kWardrobeBodyMaleItem   = 0x28B9713Fu;
 inline constexpr uint32_t kWardrobeBodyFemaleItem = 0xF31883A7u;
 
+// Synthetic menu strip tag that removes all worn clothing slots in one pass.
+inline constexpr uint32_t kStripAllClothesTag = natives::joaat32("all_clothes");
+
+// Verified 1.0.2.1 MetaPed modeled anatomy categories & fallback items
+// (character_kits_streamed.rpf / character_kits_streamed.zmt / kit_settings.zmt).
+inline constexpr uint32_t kMetaCatBodyNipples        = 0x560BFB65u; // joaat32("bodynipples")
+inline constexpr uint32_t kMetaCatBodyGenitalsFemale = 0xC8BC4E01u; // female bodygenitalsgen_fr1_008 slot
+inline constexpr uint32_t kMetaCatBodyGenitalsMale   = 0x2A7A13A4u; // joaat32("bodygenitals")
+inline constexpr uint32_t kOutfitVariantBase         = 0x44E21C90u; // joaat32("base")
+inline constexpr uint32_t kOutfitVariantHidden       = 0x6E40CCF6u; // scextrahiddenpoly_fr1_001
+
+inline constexpr uint32_t kFemaleNipplesFallbackItems[3] = {
+    0xC4A50FF5u, // player_story000_00 / global skin-textured bodynipplesgen_fr1_000
+    0x0156DBABu, // bodynipplesgen_fr1_000_regular_ws00_full
+    0x74E793F4u, // nudist female bodynipplesgen_fr1_000_regular_ws00_full
+};
+inline constexpr uint32_t kFemaleGenitalsFallbackItems[3] = {
+    0x5BA5864Bu, // player_story000_00 / global skin-textured bodygenitalsgen_fr1_008
+    0x1DA907AFu, // bodygenitalsgen_fr1_008_regular_ws00_full
+    0x7F6CD8ADu, // nudist female bodygenitalsgen_fr1_008_regular_ws00_full
+};
+inline constexpr uint32_t kMaleGenitalsFallbackItems[3] = {
+    0x7D49E472u, // player_story000_01 / global skin-textured bodygenitalsgen_mr1_000
+    0x8D68149Du, // bodygenitalsgen_mr1_000_regular_ws00_full
+    0xDC0F0754u, // nudist male bodygenitalsgen_mr1_000_regular_ws00_full
+};
+
+[[nodiscard]] inline constexpr bool is_modeled_anatomy_category(uint32_t cat_hash) noexcept {
+    return cat_hash == kMetaCatBodyNipples ||
+           cat_hash == kMetaCatBodyGenitalsFemale ||
+           cat_hash == kMetaCatBodyGenitalsMale;
+}
+
 [[nodiscard]] inline constexpr bool is_wardrobe_body_item(uint32_t item_hash) noexcept {
     return item_hash == kWardrobeBodyMaleItem || item_hash == kWardrobeBodyFemaleItem;
 }
@@ -28,7 +61,8 @@ inline constexpr uint32_t kWardrobeBodyFemaleItem = 0xF31883A7u;
 
 // Strip tags that visually overlap full-body outfits (jumpsuits, dresses, uniforms).
 [[nodiscard]] inline constexpr bool strip_tag_affects_full_body(uint32_t tag_hash) noexcept {
-    return (tag_hash == natives::joaat32("outfits")) ||
+    return (tag_hash == kStripAllClothesTag) ||
+           (tag_hash == natives::joaat32("outfits")) ||
            (tag_hash == natives::joaat32("shirts_full")) ||
            (tag_hash == natives::joaat32("pants"));
 }
@@ -36,6 +70,9 @@ inline constexpr uint32_t kWardrobeBodyFemaleItem = 0xF31883A7u;
 [[nodiscard]] inline constexpr bool wardrobe_category_matches_strip_tag(
     uint32_t tag_hash,
     uint16_t cat) noexcept {
+    if (tag_hash == kStripAllClothesTag) {
+        return cat <= 30u; // All 31 clothing categories; never hair/face/tattoos (>= 31).
+    }
     if (tag_hash == natives::joaat32("outfits")) {
         return is_full_body_wardrobe_category(cat);
     }

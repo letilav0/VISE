@@ -308,12 +308,18 @@ export function mount(ctx) {
             "Stage Config Edit",
             () =>
               ctx.run(async () => {
-                if (!fields.valid())
-                  return ctx.toast("Check parameter ranges.");
+                const updates = fields.dirtyUpdates();
+                if (!updates.length) {
+                  status.textContent =
+                    "Modify at least one field before staging.";
+                  return ctx.toast("No modified fields to stage.");
+                }
+                if (!fields.valid(true))
+                  return ctx.toast("Check modified parameter ranges.");
                 await ctx.invoke("studio_apply_config_fields", {
                   ...args(config),
                   itemKey: config.entryKey,
-                  updates: fields.updates(),
+                  updates,
                   stage: true,
                 });
                 await ctx.refreshStaged();

@@ -595,6 +595,23 @@ class ViseManageTests(unittest.TestCase):
                 if marker:
                     (root / marker).unlink()
 
+    def test_lmb_081_native_bin_preferred_over_root_wrapper(self) -> None:
+        root = Path(os.environ["LOCALAPPDATA"]) / "MYLMB"
+        bundle = root.parent.parent / "bundle-lmb081.zip"
+        self._create_windows_bundle_zip(bundle, "enable_overlay = true\n")
+        native_bin = root / "bin"
+        (native_bin / "D3D12").mkdir(parents=True)
+        (root / "larp-launcher.exe").touch()
+        (root / "larp.exe").touch()
+        (native_bin / "larp.exe").touch()
+        (native_bin / "larp-znver5.exe").touch()
+        (native_bin / "SDL3.dll").touch()
+        result = run_cli("install", "--target", str(root), "--bundle", str(bundle), "--platform", "windows", "--json")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(Path(json.loads(result.stdout)["target"]), native_bin.resolve())
+        self.assertTrue((native_bin / "vise_core.dll").is_file())
+        self.assertFalse((root / "vise_core.dll").exists())
+
     def test_missing_checksummed_binary_has_quarantine_guidance(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             bundle = Path(tmp) / "bundle.zip"

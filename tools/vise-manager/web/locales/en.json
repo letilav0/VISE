@@ -347,6 +347,18 @@
     "hub.sort_trending": "Trending",
     "hub.sort_updated": "Updated",
     "hub.sort_downloads": "Downloads",
+    "hub.filter_installed": "Installed",
+    "hub.update_badge": "Update",
+    "hub.installed_empty_title": "No installed Hub mods",
+    "hub.installed_empty_desc": "Mods you install from the Hub for the selected runner will appear here.",
+    "hub.installed_count": {
+      "one": "{count} installed Hub mod",
+      "other": "{count} installed Hub mods"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} update available",
+      "other": "{count} updates available"
+    },
     "hub.refresh_title": "Refresh catalog",
     "hub.source_select": "Select an installation on Play",
     "hub.loading": "Loading catalog...",

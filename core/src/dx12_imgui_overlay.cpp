@@ -49,7 +49,7 @@ void vise_picture_note_overlay_device(void* device, void* queue) noexcept;
 using PictureGpuExecuteListsFn =
     bool (*)(void* queue, unsigned int count, void* const* lists) noexcept;
 void picture_gpu_set_execute_lists_fn(PictureGpuExecuteListsFn fn) noexcept;
-bool picture_gpu_submit_lock() noexcept;
+bool picture_gpu_submit_lock_for(void* queue) noexcept;
 void picture_gpu_submit_unlock() noexcept;
 
 Dx12ImGuiOverlay* g_active_overlay = nullptr;
@@ -234,8 +234,10 @@ bool overlay_picture_gpu_execute_lists(void* queue, unsigned int count,
     return true;
 }
 
-// Game submissions and the picture upload share one command queue; run both
-// through the same gate so ExecuteCommandLists is never called concurrently.
+// Game submissions and the picture upload share one command queue; only gate
+// submissions on that specific queue once dynamic picture updates are armed so
+// unrelated queues (copy, async compute, frame-gen proxies) and boot/loading
+// stay completely lock-free.
 void picture_submit_call(QueueExecuteCommandListsFn original,
                          ID3D12CommandQueue* queue,
                          UINT count,
@@ -243,7 +245,7 @@ void picture_submit_call(QueueExecuteCommandListsFn original,
 {
     if (original == nullptr)
         return;
-    if (picture_gpu_submit_lock()) {
+    if (picture_gpu_submit_lock_for(queue)) {
         original(queue, count, lists);
         picture_gpu_submit_unlock();
     } else {
@@ -4916,7 +4918,10 @@ HRESULT Dx12ImGuiOverlay::initialize_renderer(IDXGISwapChain3* swap_chain,
         apply_vise_dark_theme();
         add_crisp_default_font(io, font_ui_scale_);
 
-        if (!ImGui_ImplWin32_Init(sc_desc.OutputWindow)) {
+        HWND target_hwnd = sc_desc.OutputWindow;
+        if (target_hwnd == nullptr && hwnd_ != nullptr && IsWindow(hwnd_))
+            target_hwnd = hwnd_;
+        if (target_hwnd == nullptr || !ImGui_ImplWin32_Init(target_hwnd)) {
             shutdown_renderer();
             return E_FAIL;
         }
@@ -4957,7 +4962,10 @@ HRESULT Dx12ImGuiOverlay::initialize_renderer(IDXGISwapChain3* swap_chain,
     }
     renderer_ready_.store(true, std::memory_order_release);
 
-    hook_wndproc(sc_desc.OutputWindow);
+    if (sc_desc.OutputWindow != nullptr)
+        hook_wndproc(sc_desc.OutputWindow);
+    else if (hwnd_ != nullptr && IsWindow(hwnd_))
+        hook_wndproc(hwnd_);
     return S_OK;
 #endif
 }
@@ -6059,6 +6067,7 @@ void Dx12ImGuiOverlay::shutdown_renderer() noexcept
     ScopedInternalGuard internal_guard(g_in_overlay_internal);
 
     renderer_ready_.store(false, std::memory_order_release);
+    vise_picture_note_overlay_device(nullptr, nullptr);
     abort_pending_screenshot("DX12 overlay renderer shutting down");
 
     if (command_queue_ && fence_ && fence_event_)
@@ -6224,7 +6233,11 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
         if (target_swap_chain_ == nullptr && renderer_ready_.load(std::memory_order_acquire) &&
             hwnd_ != nullptr && swap_chain != nullptr) {
             DXGI_SWAP_CHAIN_DESC sc_desc{};
-            if (SUCCEEDED(swap_chain->GetDesc(&sc_desc)) && sc_desc.OutputWindow == hwnd_) {
+            const bool bound_hwnd_valid = (IsWindow(hwnd_) != FALSE);
+            if (SUCCEEDED(swap_chain->GetDesc(&sc_desc)) &&
+                swapchain_rebind_output_matches(sc_desc.OutputWindow != nullptr,
+                                                sc_desc.OutputWindow == hwnd_,
+                                                bound_hwnd_valid)) {
                 if (rebind_candidate_ == swap_chain) {
                     if (rebind_candidate_hits_ < (std::numeric_limits<uint32_t>::max)())
                         ++rebind_candidate_hits_;
@@ -6232,7 +6245,6 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
                     rebind_candidate_ = swap_chain;
                     rebind_candidate_hits_ = 1u;
                 }
-                const bool bound_hwnd_valid = (IsWindow(hwnd_) != FALSE);
                 const uint64_t quiet_ms =
                     (last_bound_present_ms_ != 0u && now_ms >= last_bound_present_ms_)
                         ? static_cast<uint64_t>(now_ms - last_bound_present_ms_)
@@ -6247,8 +6259,19 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
                 }
                 rebind_candidate_ = nullptr;
                 rebind_candidate_hits_ = 0u;
-                unhook_wndproc();
+                // Composition swapchains (CreateSwapChainForComposition) have
+                // OutputWindow == nullptr; preserve the live game HWND and its
+                // WndProc hook for input and client sizing instead of dropping it.
+                if (sc_desc.OutputWindow != nullptr)
+                    unhook_wndproc();
                 shutdown_renderer();
+                // Rediscover the new swapchain's command queue cleanly.
+                observed_queue_.Reset();
+                present_queue_authoritative_ = false;
+                queue_rebind_pending_.store(false, std::memory_order_release);
+                queue_latched_.store(false, std::memory_order_release);
+                g_execute_lists_latched.store(false, std::memory_order_release);
+                invalidate_tls_direct_queues();
             } else {
                 return;
             }
@@ -6263,10 +6286,14 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
 
     if (swap_chain != nullptr && renderer_ready_.load(std::memory_order_acquire)) {
         DXGI_SWAP_CHAIN_DESC sc_desc{};
-        if (SUCCEEDED(swap_chain->GetDesc(&sc_desc)))
-            retarget_output_window(sc_desc.OutputWindow);
-        else if (hwnd_ != nullptr && !IsWindow(hwnd_))
+        if (SUCCEEDED(swap_chain->GetDesc(&sc_desc))) {
+            if (sc_desc.OutputWindow != nullptr)
+                retarget_output_window(sc_desc.OutputWindow);
+            else if (hwnd_ != nullptr && !IsWindow(hwnd_))
+                retarget_output_window(nullptr);
+        } else if (hwnd_ != nullptr && !IsWindow(hwnd_)) {
             retarget_output_window(nullptr);
+        }
     }
 
     if (device_lost_.load(std::memory_order_acquire)) {
@@ -6434,11 +6461,12 @@ void Dx12ImGuiOverlay::on_before_resize() noexcept
     // A frame-gen proxy queue is not the queue the game waits on, so a resize
     // during the loading-menu transition would otherwise destroy resources
     // still referenced by our command list and leave the swapchain black.
-    (void)wait_for_gpu();
+    const HRESULT wait_hr = wait_for_gpu();
     for (auto& slot : buffers_)
         slot.render_target.Reset();
     buffers_need_recreate_ = true;
-    imgui_frame_fences_.fill(0u);
+    if (should_clear_overlay_fences_after_wait(wait_hr))
+        imgui_frame_fences_.fill(0u);
 }
 
 void Dx12ImGuiOverlay::on_after_resize_succeeded() noexcept

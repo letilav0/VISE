@@ -59,7 +59,7 @@ using PictureGpuExecuteListsFn =
     bool (*)(void* queue, unsigned int count, void* const* lists) noexcept;
 void picture_gpu_set_execute_lists_fn(PictureGpuExecuteListsFn fn) noexcept;
 bool picture_gpu_execute_lists(void* queue, unsigned int count, void* const* lists) noexcept;
-bool picture_gpu_submit_lock() noexcept;
+bool picture_gpu_submit_lock_for(void* queue) noexcept;
 void picture_gpu_submit_unlock() noexcept;
 
 // Defined in code_locator.cpp. Clancy's spin-fix detour at a verified entry.
@@ -3427,6 +3427,7 @@ std::vector<GpuTextureEntry> g_gpu_textures;
 std::vector<GpuPendingTexture> g_gpu_pending;
 std::atomic<void*> g_gpu_device{nullptr};
 std::atomic<void*> g_gpu_queue{nullptr};
+std::atomic<bool> g_gpu_submit_armed{false};
 std::atomic<int> g_gpu_hook_state{0};
 std::atomic<int> g_gpu_hook_failed{0};
 
@@ -3495,6 +3496,7 @@ void gpu_note_texture(void* texture, uint32_t width, uint32_t height) noexcept
 {
     if (texture == nullptr || width < kGpuMinTextureSide || height < kGpuMinTextureSide)
         return;
+    g_gpu_submit_armed.store(true, std::memory_order_release);
     try {
         std::lock_guard<std::recursive_mutex> lock(g_gpu_mutex);
         // A recycled address may still carry an older binding.
@@ -4102,6 +4104,7 @@ void gpu_shutdown() noexcept
         }
         g_gpu_textures.clear();
         g_gpu_pending.clear();
+        g_gpu_submit_armed.store(false, std::memory_order_release);
     } catch (...) {
     }
 }
@@ -4453,8 +4456,14 @@ vise_status_t insert_txd_pixels(
     out_insert.height = height;
     out_insert.pixels = pixels;
     out_insert.replacing = replacing;
-    if (width == 512u && height == 1024u && name.size() == 12u &&
-        name.starts_with("gd_display_") && name.back() >= '0' && name.back() <= '3')
+    // Runner texture refresh (Tequila Native / Darner Native): notify the runner
+    // on every replaced picture (reused guest memory can otherwise keep stale
+    // GPU pixels) as well as initial creation of the rotating gd_display_0..3
+    // phone screens.
+    const bool is_gd_display = width == 512u && height == 1024u && name.size() == 12u &&
+                               name.starts_with("gd_display_") && name.back() >= '0' &&
+                               name.back() <= '3';
+    if (replacing != nullptr || is_gd_display)
         out_insert.handset_frame = runtime.handset_frame.load(std::memory_order_acquire);
     const auto insert_report = invoke_guarded(picture_insert_thunk, &out_insert);
     const auto written = std::chrono::steady_clock::now();
@@ -24009,9 +24018,20 @@ void game_ui_set_phone_ready(GameUiRuntime& runtime, bool hooks_installed) noexc
     runtime.handset_reports.store(0u, std::memory_order_relaxed);
     GameUiRuntime::HandsetFrame refresh = nullptr;
 #ifdef _WIN32
-    if (hooks_installed)
-        refresh = phone_win_proc<GameUiRuntime::HandsetFrame>(
-            GetModuleHandleW(L"tequila_native.dll"), "tequila_handset_texture_v1");
+    if (hooks_installed) {
+        if (HMODULE darner = GetModuleHandleW(L"darner_native.dll")) {
+            refresh = phone_win_proc<GameUiRuntime::HandsetFrame>(darner, "darner_handset_texture_v1");
+            if (!refresh)
+                refresh = phone_win_proc<GameUiRuntime::HandsetFrame>(darner, "tequila_handset_texture_v1");
+        }
+        if (!refresh) {
+            if (HMODULE tequila = GetModuleHandleW(L"tequila_native.dll")) {
+                refresh = phone_win_proc<GameUiRuntime::HandsetFrame>(tequila, "tequila_handset_texture_v1");
+                if (!refresh)
+                    refresh = phone_win_proc<GameUiRuntime::HandsetFrame>(tequila, "darner_handset_texture_v1");
+            }
+        }
+    }
 #endif
     runtime.handset_frame.store(refresh, std::memory_order_release);
     runtime.phone_ready.store(runtime.phone_symbols_ok && hooks_installed, std::memory_order_release);
@@ -24938,6 +24958,7 @@ extern "C" void VISE_CALL game_ui_map_row_event_deliver(
         }
     }
     MapRowHeard heard = MapRowHeard::Title;
+    std::optional<uint32_t> prime_stock_row;
     bool handled = false;
     uint64_t captured_gen = 0u;
     {
@@ -24946,8 +24967,11 @@ extern "C" void VISE_CALL game_ui_map_row_event_deliver(
             handled = true;
             captured_gen = runtime->map_rows_session_gen.load(std::memory_order_acquire);
             heard = runtime->map_rows_list_state.hear(read_call.words);
-            runtime->map_rows_due_pending.store(
-                runtime->map_rows_list_state.has_due(), std::memory_order_release);
+            prime_stock_row = runtime->map_rows_list_state.take_prime_stock_row();
+            if (!prime_stock_row.has_value()) {
+                runtime->map_rows_due_pending.store(
+                    runtime->map_rows_list_state.has_due(), std::memory_order_release);
+            }
         }
     }
     if (!handled) {
@@ -24955,8 +24979,24 @@ extern "C" void VISE_CALL game_ui_map_row_event_deliver(
             original(listener, event);
         return;
     }
-    if (heard != MapRowHeard::Title)
+    if (heard != MapRowHeard::Title) {
+        if (prime_stock_row.has_value()) {
+            if (original) {
+                std::array<uint32_t, 6> prime_words = read_call.words;
+                prime_words[0] = kMapRowItemFocused;
+                prime_words[1] = *prime_stock_row;
+                prime_words[2] = kMapRowEventList;
+                original(listener, prime_words.data());
+            }
+            std::lock_guard<std::mutex> guard(runtime->map_rows_session_mutex);
+            if (!runtime->map_rows_closing &&
+                runtime->map_rows_session_gen.load(std::memory_order_acquire) == captured_gen) {
+                runtime->map_rows_due_pending.store(
+                    runtime->map_rows_list_state.has_due(), std::memory_order_release);
+            }
+        }
         return;
+    }
 
     if (original)
         original(listener, event);
@@ -29679,9 +29719,13 @@ bool picture_gpu_execute_lists(void* queue, unsigned int count, void* const* lis
 #endif
 }
 
-bool picture_gpu_submit_lock() noexcept
+bool picture_gpu_submit_lock_for(void* queue) noexcept
 {
 #ifdef _WIN32
+    if (!g_gpu_submit_armed.load(std::memory_order_acquire))
+        return false;
+    if (queue == nullptr || queue != g_gpu_queue.load(std::memory_order_acquire))
+        return false;
     try {
         g_gpu_submit_mutex.lock();
         return true;
@@ -29689,7 +29733,8 @@ bool picture_gpu_submit_lock() noexcept
         return false;
     }
 #else
-    return true;
+    (void)queue;
+    return false;
 #endif
 }
 

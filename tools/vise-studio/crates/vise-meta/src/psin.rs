@@ -130,7 +130,8 @@ fn read_as(runtime: u8) -> (&'static str, usize) {
 }
 
 fn read_value(kind: &str, inst: &[u8], offset: usize, width: usize) -> Option<String> {
-    if width == 0 || offset.saturating_add(width) > inst.len() {
+    let end = offset.checked_add(width)?;
+    if width == 0 || end > inst.len() {
         return None;
     }
     let s = &inst[offset..];
@@ -142,6 +143,9 @@ fn read_value(kind: &str, inst: &[u8], offset: usize, width: usize) -> Option<St
         "f32" => format_f32(f32(s, 0)),
         "u64" => format!("0x{:X}", u64(s, 0)),
         "vec3" => {
+            if s.len() < 12 {
+                return None;
+            }
             let v = [f32(s, 0), f32(s, 4), f32(s, 8)];
             format!("{} {} {}", format_f32(v[0]), format_f32(v[1]), format_f32(v[2]))
         }
@@ -150,10 +154,10 @@ fn read_value(kind: &str, inst: &[u8], offset: usize, width: usize) -> Option<St
 }
 
 fn hex_slice(inst: &[u8], offset: usize, width: usize) -> String {
-    let end = (offset + width.max(1)).min(inst.len());
     if offset >= inst.len() {
         return String::new();
     }
+    let end = offset.saturating_add(width.max(1)).min(inst.len());
     inst[offset..end].iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -258,9 +262,14 @@ fn walk_chunks(data: &[u8]) -> StudioResult<Vec<Section>> {
         if !tag_bytes.iter().all(|b| b.is_ascii_alphabetic()) {
             return Err(invalid(format!("bad chunk tag at {pos}")));
         }
-        let tag = std::str::from_utf8(tag_bytes).unwrap().to_string();
+        let tag = std::str::from_utf8(tag_bytes)
+            .map_err(|_| invalid(format!("bad chunk tag at {pos}")))?
+            .to_string();
         let length = be_u32(data, pos + 4) as usize;
-        if length < 8 || pos + length > data.len() {
+        let next = pos.checked_add(length).ok_or_else(|| {
+            crate::bounds(format!("chunk {tag} length overflow at {pos}"), pos as u64)
+        })?;
+        if length < 8 || next > data.len() {
             return Err(crate::bounds(
                 format!("chunk {tag} length {length} at {pos}"),
                 pos as u64,
@@ -271,8 +280,8 @@ fn walk_chunks(data: &[u8]) -> StudioResult<Vec<Section>> {
             offset: pos,
             length,
         });
-        let is_chks = sections.last().unwrap().tag == "CHKS";
-        pos += length;
+        let is_chks = sections.last().is_some_and(|s| s.tag == "CHKS");
+        pos = next;
         if is_chks {
             break;
         }
@@ -367,13 +376,18 @@ fn lrsc_counts(data: &[u8], sec: (usize, usize)) -> StudioResult<(u16, u16, u16)
 
 fn parse_lsch(data: &[u8], sec: (usize, usize), struct_count: u16) -> StudioResult<Vec<StructDef>> {
     let (off, length) = sec;
-    let mut cursor = off + 8;
+    let chunk_end = off
+        .checked_add(length)
+        .ok_or_else(|| invalid("LSCH extent overflow"))?;
+    let mut cursor = off
+        .checked_add(8)
+        .ok_or_else(|| invalid("LSCH header overflow"))?;
     let mut defs = Vec::with_capacity(struct_count as usize);
     for _ in 0..struct_count {
-        need(data, cursor, 0x20)?;
-        if cursor + 0x20 > off + length {
+        if cursor.checked_add(0x20).map(|end| end > chunk_end).unwrap_or(true) {
             return Err(invalid("LSCH struct directory exceeds chunk"));
         }
+        need(data, cursor, 0x20)?;
         let hash = u32(data, cursor);
         let size = u32(data, cursor + 0x18);
         let members_n = u16(data, cursor + 0x1E);
@@ -384,6 +398,9 @@ fn parse_lsch(data: &[u8], sec: (usize, usize), struct_count: u16) -> StudioResu
     for (hash, size, members_n) in defs {
         let mut members = Vec::new();
         for _ in 0..members_n {
+            if cursor.checked_add(0x10).map(|end| end > chunk_end).unwrap_or(true) {
+                return Err(invalid("LSCH member directory exceeds chunk"));
+            }
             need(data, cursor, 0x10)?;
             let h = u32(data, cursor);
             if h >= MARKER_HASH {
@@ -402,21 +419,41 @@ fn parse_lsch(data: &[u8], sec: (usize, usize), struct_count: u16) -> StudioResu
 
 fn parse_rows(data: &[u8], sec: (usize, usize), count: u16) -> StudioResult<Vec<Row>> {
     let (off, length) = sec;
-    let payload = off + 8;
-    let end = off + length;
+    let payload = off
+        .checked_add(8)
+        .ok_or_else(|| invalid("PSIN header overflow"))?;
+    let end = off
+        .checked_add(length)
+        .ok_or_else(|| invalid("PSIN extent overflow"))?;
     need(data, payload, 0)?;
     let count = count as usize;
-    let mut cursor = payload + align16(count * 0x10);
+    let dir = count
+        .checked_mul(0x10)
+        .ok_or_else(|| invalid("PSIN schema directory overflow"))?;
+    let mut cursor = payload
+        .checked_add(align16(dir)?)
+        .ok_or_else(|| invalid("PSIN schema cursor overflow"))?;
     let mut rows = Vec::with_capacity(count);
     for i in 0..count {
-        let rec = payload + i * 0x10;
-        need(data, rec, 0x10)?;
-        if rec + 0x10 > end {
+        let step = i
+            .checked_mul(0x10)
+            .ok_or_else(|| invalid("PSIN schema row overflow"))?;
+        let rec = payload
+            .checked_add(step)
+            .ok_or_else(|| invalid("PSIN schema row overflow"))?;
+        if rec.checked_add(0x10).map(|row_end| row_end > end).unwrap_or(true) {
             return Err(invalid("PSIN schema row exceeds chunk"));
         }
+        need(data, rec, 0x10)?;
         let hash = u32(data, rec);
         let size = u32(data, rec + 4) as usize;
-        if cursor + size > end || cursor + size > data.len() {
+        let inst_end = cursor.checked_add(size).ok_or_else(|| {
+            crate::bounds(
+                format!("schema instance {size} bytes at {cursor}"),
+                cursor as u64,
+            )
+        })?;
+        if inst_end > end || inst_end > data.len() {
             return Err(crate::bounds(
                 format!("schema instance {size} bytes at {cursor}"),
                 cursor as u64,
@@ -424,15 +461,19 @@ fn parse_rows(data: &[u8], sec: (usize, usize), count: u16) -> StudioResult<Vec<
         }
         rows.push(Row {
             hash,
-            instance: data[cursor..cursor + size].to_vec(),
+            instance: data[cursor..inst_end].to_vec(),
         });
-        cursor += align16(size);
+        cursor = cursor
+            .checked_add(align16(size)?)
+            .ok_or_else(|| invalid("PSIN schema cursor overflow"))?;
     }
     Ok(rows)
 }
 
-fn align16(n: usize) -> usize {
-    (n + 0x0F) & !0x0F
+fn align16(n: usize) -> StudioResult<usize> {
+    n.checked_add(0x0F)
+        .map(|bumped| bumped & !0x0F)
+        .ok_or_else(|| invalid("alignment overflow"))
 }
 
 fn u16(data: &[u8], o: usize) -> u16 {
@@ -454,17 +495,25 @@ fn be_u32(data: &[u8], o: usize) -> u32 {
     u32::from_be_bytes(data[o..o + 4].try_into().unwrap())
 }
 
+/// Shortest round-trip decimal. Non-finite values stay visible (`NaN`, `Inf`,
+/// `-Inf`) so a later numeric op cannot treat them as zero. The old
+/// `v * 1e6` scale overflowed to `inf` for large finite magnitudes.
 pub(crate) fn format_f32(v: f32) -> String {
-    if v.is_finite() {
-        let rounded = (v * 1_000_000.0).round() / 1_000_000.0;
-        let text = format!("{rounded}");
-        if text.contains('.') {
-            text.trim_end_matches('0').trim_end_matches('.').to_string()
+    if v.is_nan() {
+        return "NaN".into();
+    }
+    if v.is_infinite() {
+        return if v.is_sign_negative() {
+            "-Inf".into()
         } else {
-            text
-        }
-    } else {
+            "Inf".into()
+        };
+    }
+    let text = format!("{v}");
+    if text == "-0" || text == "-0.0" {
         "0".into()
+    } else {
+        text
     }
 }
 
@@ -554,5 +603,47 @@ mod tests {
         let mut blob = synthetic_psin();
         blob[10] ^= 0xFF;
         assert!(psin_to_meta_tree(&blob).is_err());
+    }
+
+    #[test]
+    fn rejects_empty_truncated_huge_and_non_utf8() {
+        assert!(psin_to_meta_tree(&[]).is_err());
+        assert!(psin_to_meta_tree(b"PSIN").is_err());
+        assert!(psin_to_meta_tree(b"PSI").is_err());
+        let mut huge = b"PSIN".to_vec();
+        huge.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert!(psin_to_meta_tree(&huge).is_err());
+        let mut bad_tag = b"PSIN".to_vec();
+        bad_tag.extend_from_slice(&16u32.to_be_bytes());
+        bad_tag.extend_from_slice(&[0u8; 8]);
+        bad_tag.extend_from_slice(&[0xFF, 0xFE, 0xFD, 0xFC, 0, 0, 0, 8]);
+        assert!(psin_to_meta_tree(&bad_tag).is_err());
+
+        let mut blob = synthetic_psin();
+        let lrsc = blob.windows(4).position(|w| w == b"LRSC").unwrap();
+        blob[lrsc + 8 + 0x38..lrsc + 8 + 0x3A].copy_from_slice(&50u16.to_le_bytes());
+        seal_chks(&mut blob);
+        assert!(psin_to_meta_tree(&blob).is_err());
+    }
+
+    #[test]
+    fn floats_keep_magnitude_and_do_not_panic_on_a_short_slice() {
+        assert_eq!(format_f32(f32::NAN), "NaN");
+        assert_eq!(format_f32(f32::INFINITY), "Inf");
+        assert_eq!(format_f32(f32::NEG_INFINITY), "-Inf");
+        assert_eq!(format_f32(-0.0), "0");
+        let big = 3.4028234e33_f32;
+        let text = format_f32(big);
+        assert_ne!(text.to_ascii_lowercase(), "inf");
+        assert_eq!(text.parse::<f32>().unwrap(), big);
+        let mut inst = [0u8; 12];
+        inst[0..4].copy_from_slice(&1.5f32.to_le_bytes());
+        inst[4..8].copy_from_slice(&2.25f32.to_le_bytes());
+        inst[8..12].copy_from_slice(&(-3.0f32).to_le_bytes());
+        assert_eq!(read_value("vec3", &inst, 0, 12).as_deref(), Some("1.5 2.25 -3"));
+        assert!(read_value("u32", &inst, 100, 4).is_none());
+        assert!(read_value("vec3", &inst, usize::MAX - 4, 12).is_none());
+        assert_eq!(hex_slice(&inst, usize::MAX - 2, 8), "");
+        assert_eq!(format_f32(20.0), "20");
     }
 }

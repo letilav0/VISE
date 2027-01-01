@@ -82,18 +82,25 @@ export function fieldsEditor(fields, onChange = () => {}) {
     root.append(row);
     inputs.set(f.key, { f, input, slider, row, initial });
   }
+  const isDirty = ({ f, input, initial }) => {
+    const current = f.kind === "bool" ? input.checked : input.value;
+    return String(current) !== String(initial);
+  };
+  const serialize = ([key, { f, input }]) => ({
+    key,
+    value:
+      f.kind === "bool"
+        ? input.checked
+        : f.kind === "string"
+          ? input.value
+          : Number(input.value),
+  });
   return {
     root,
-    updates: () =>
-      [...inputs].map(([key, { f, input }]) => ({
-        key,
-        value:
-          f.kind === "bool"
-            ? input.checked
-            : f.kind === "string"
-              ? input.value
-              : Number(input.value),
-      })),
+    updates: () => [...inputs].map(serialize),
+    dirtyUpdates: () =>
+      [...inputs].filter(([, entry]) => isDirty(entry)).map(serialize),
+    hasDirty: () => [...inputs.values()].some(isDirty),
     reset: () => {
       for (const { f, input, slider, row, initial } of inputs.values()) {
         if (f.kind === "bool") input.checked = !!initial;
@@ -103,8 +110,10 @@ export function fieldsEditor(fields, onChange = () => {}) {
       }
       onChange();
     },
-    valid: () =>
-      [...inputs.values()].every(({ input }) => input.checkValidity()),
+    valid: (dirtyOnly = false) =>
+      [...inputs.values()]
+        .filter((entry) => !dirtyOnly || isDirty(entry))
+        .every(({ input }) => input.checkValidity()),
   };
 }
 export function mountConfig(ctx, host, doc, args, onXml = () => {}) {
@@ -133,8 +142,14 @@ export function mountConfig(ctx, host, doc, args, onXml = () => {}) {
         "Stage Config Edit",
         () =>
           ctx.run(async () => {
-            if (!fields.valid()) {
-              status.textContent = "Check parameter ranges before staging.";
+            const updates = fields.dirtyUpdates();
+            if (!updates.length) {
+              status.textContent = "Modify at least one field before staging.";
+              return;
+            }
+            if (!fields.valid(true)) {
+              status.textContent =
+                "Check modified parameter ranges before staging.";
               return;
             }
             stage.disabled = true;
@@ -142,7 +157,7 @@ export function mountConfig(ctx, host, doc, args, onXml = () => {}) {
               const result = await ctx.invoke("studio_apply_config_fields", {
                 ...args,
                 itemKey: item.key,
-                updates: fields.updates(),
+                updates,
                 stage: true,
               });
               if (!life.alive) return;

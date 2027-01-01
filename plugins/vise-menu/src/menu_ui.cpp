@@ -2445,11 +2445,23 @@ std::string MenuUi::footer_nav_hint(bool show_fast_scroll_hint) const {
     if (settings_.gamepad_enabled) {
         const GamepadKind kind = active_gamepad_kind();
         if (is_playstation_gamepad(kind)) {
+            if (!settings_.gamepad_shortcut_enabled) {
+                return global_menu_i18n().translate(
+                    show_fast_scroll_hint
+                        ? "D-Pad/Stick: Nav | L1/R1: Page | Cross: Select | Circle: Back | F4: Hide"
+                        : "Cross: Select | Circle: Back | L1/R1: Step | F4: Hide");
+            }
             return global_menu_i18n().translate(
                        show_fast_scroll_hint
                            ? "D-Pad/Stick: Nav | L1/R1: Page | Cross: Select | Circle: Back | F4/"
                            : "Cross: Select | Circle: Back | L1/R1: Step | F4/") +
                    global_menu_i18n().translate(gamepad_combo_short_hint(settings_.gamepad_combo, kind));
+        }
+        if (!settings_.gamepad_shortcut_enabled) {
+            return global_menu_i18n().translate(
+                show_fast_scroll_hint
+                    ? "Arrows/D-Pad: Nav | PgUp/PgDn: Fast | Enter/A | Back/B | F4: Hide"
+                    : "Arrows/D-Pad: Nav | Enter/A: Select | Back/B | F4: Hide");
         }
         return global_menu_i18n().translate(
                    show_fast_scroll_hint

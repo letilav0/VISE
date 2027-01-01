@@ -14,11 +14,15 @@ pub use mrf::{
     MrfMachineInspect, MrfNodeInspect, MrfTransitionInspect,
 };
 pub use mrf_write::{
-    compile_mrf_graph, MrfCompileGuard, MrfCompileSignal, MrfCompileSpec, MrfCompileState,
-    MrfCompileTransition,
+    compile_mrf_graph, patch_mrf_in_place, summarize_mrf_recompile, MrfAdvancedNode,
+    MrfCompileGuard, MrfCompileSignal, MrfCompileSpec, MrfCompileState, MrfCompileTransition,
+    MrfGuardPatch, MrfInPlacePatch, MrfRecompileReport,
 };
 pub use pose::{build_fk_pose_luau, build_fk_pose_luau_checked};
-pub use zcd::{inspect_zcd, ClipDetail, ClipInspect};
+pub use zcd::{
+    decode_clip_keyframes, inspect_zcd, parse, ClipDetail, ClipInspect, DecodedClip, DecodedTrack,
+    ParsedClip, ParsedTrack, ParsedZcd, TrackSample,
+};
 pub use zcd_write::{
     compile_fk_anim_zcd, compile_fk_pose_zcd, compile_vanim_json, compile_vanim_spec,
     FkAnimKeyframe, VanimClipSpec, VanimSpec, VanimTrackSpec,

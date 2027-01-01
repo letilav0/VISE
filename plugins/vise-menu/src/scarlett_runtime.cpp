@@ -2746,6 +2746,71 @@ bool clear_ped_script_lock(vise::NativeHandle ped,
                                      drain_all_script_locks);
 }
 
+namespace {
+
+constexpr uintptr_t kRvaPedEcsC12             = 0x00BB8540u;
+constexpr uintptr_t kRvaSetPedPersonalityCore = 0x00B4B170u;
+constexpr uintptr_t kPedEcsC12PersonalityOverrideOffset = 0x60u;
+
+bool verify_ped_personality_prologues(uintptr_t base) noexcept {
+    static constexpr uint8_t kC12Prologue[12] = {
+        0x89u, 0xC8u, 0x25u, 0x00u, 0x00u, 0x3Eu, 0x00u, 0x3Du, 0x00u, 0x00u, 0x06u, 0x00u};
+    static constexpr uint8_t kSetPrologue[11] = {
+        0x56u, 0x57u, 0x48u, 0x83u, 0xECu, 0x28u, 0x89u, 0xCFu, 0x89u, 0xD1u, 0xE8u};
+    if (!is_exec_rva(kRvaPedResolve) ||
+        !is_exec_rva(kRvaPedEcsC12) ||
+        !is_exec_rva(kRvaSetPedPersonalityCore)) {
+        return false;
+    }
+    uint8_t got_c12[sizeof(kC12Prologue)]{};
+    uint8_t got_set[sizeof(kSetPrologue)]{};
+    if (!safe_read(base + kRvaPedEcsC12, got_c12) ||
+        !safe_read(base + kRvaSetPedPersonalityCore, got_set)) {
+        return false;
+    }
+    return std::memcmp(got_c12, kC12Prologue, sizeof(kC12Prologue)) == 0 &&
+           std::memcmp(got_set, kSetPrologue, sizeof(kSetPrologue)) == 0;
+}
+
+bool seh_apply_player_personality_override(uintptr_t base,
+                                           uint32_t entity_id,
+                                           uint32_t personality_hash) noexcept {
+    using GetC12Fn = uintptr_t (*)(uint32_t);
+    using SetPersonalityCoreFn = void (*)(uint32_t, uint32_t);
+    __try {
+        const auto get_c12 = reinterpret_cast<GetC12Fn>(base + kRvaPedEcsC12);
+        const uintptr_t c12 = get_c12(entity_id);
+        if (!is_canonical_user_ptr(c12)) {
+            return false;
+        }
+        *reinterpret_cast<uint32_t*>(c12 + kPedEcsC12PersonalityOverrideOffset) = personality_hash;
+        const auto set_core = reinterpret_cast<SetPersonalityCoreFn>(base + kRvaSetPedPersonalityCore);
+        set_core(entity_id, personality_hash);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+} // namespace
+
+bool apply_player_personality_override(vise::NativeHandle ped,
+                                       uint32_t personality_hash) noexcept {
+    if (!ped.valid() || personality_hash == 0u) {
+        return false;
+    }
+    const uintptr_t base = game_image_base();
+    if (base == 0u || !verify_ped_personality_prologues(base)) {
+        return false;
+    }
+    const uintptr_t ped_ptr = seh_resolve_entity(base, kRvaPedResolve, ped);
+    uint32_t entity_id = 0u;
+    if (!is_canonical_user_ptr(ped_ptr) || !safe_read(ped_ptr + 0x9Cu, entity_id)) {
+        return false;
+    }
+    return seh_apply_player_personality_override(base, entity_id, personality_hash);
+}
+
 // ---------------------------------------------------------------------------
 // Vehicle Mod / Nitrous Part Query
 // ---------------------------------------------------------------------------
@@ -7103,19 +7168,79 @@ bool commit_collection_request(const natives::Invoker& inv, uint32_t coll,
     return lo != 0u || hi != 0u;
 }
 
+bool hash_in_all_clothing_cats(uint32_t hash) noexcept {
+    constexpr uint32_t kAllMenus[] = {
+        natives::joaat32("outfits"),
+        natives::joaat32("hats"),
+        natives::joaat32("eyewear"),
+        natives::joaat32("masks"),
+        natives::joaat32("shirts_full"),
+        natives::joaat32("coats"),
+        natives::joaat32("pants"),
+        natives::joaat32("boots"),
+        natives::joaat32("accessories"),
+        natives::joaat32("jewelry"),
+    };
+    for (uint32_t m : kAllMenus) {
+        if (hash_in_span(hash, categories_for_menu_tag(m))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool insert_first_available_anatomy_item(const natives::Invoker& inv,
+                                         uint32_t coll,
+                                         const uint32_t* candidates,
+                                         size_t count) noexcept {
+    for (size_t i = 0u; i < count; ++i) {
+        const uint32_t h = candidates[i];
+        if (h == 0u) {
+            continue;
+        }
+        const uint64_t base_pair =
+            natives::pack_outfit_item_pair(h, wardrobe_logic::kOutfitVariantBase);
+        if (inv.call<bool>(natives::hash::INSERT_OUTFIT_COLLECTION_ITEM, coll, base_pair)) {
+            return true;
+        }
+        const uint64_t default_pair = natives::pack_outfit_item_pair(h, 0u);
+        if (inv.call<bool>(natives::hash::INSERT_OUTFIT_COLLECTION_ITEM, coll, default_pair)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool resolve_ped_is_male_for_anatomy(const natives::Invoker& inv,
+                                     vise::NativeHandle ped,
+                                     uint32_t protag_hash) noexcept {
+    if (protag_hash == kPersCharJason) {
+        return true;
+    }
+    if (protag_hash == kPersCharLucia) {
+        return false;
+    }
+    return inv.call<bool>(natives::hash::IS_PED_MALE, ped);
+}
+
 } // namespace
 
 OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
                                             vise::NativeHandle ped,
-                                            uint32_t menu_tag_hash) noexcept {
+                                            uint32_t menu_tag_hash,
+                                            bool preserve_modeled_base_parts) noexcept {
     OutfitSlotStripResult result{};
-    result.ped_is_protag = resolve_ped_perschar_hash(inv, ped) != 0u;
+    const uint32_t protag_hash = resolve_ped_perschar_hash(inv, ped);
+    result.ped_is_protag = protag_hash != 0u;
     if (!inv.ready() || !ped.valid() || menu_tag_hash == 0u) {
         return result;
     }
+    const bool strip_all = (menu_tag_hash == wardrobe_logic::kStripAllClothesTag);
     const CatSpan cats = categories_for_menu_tag(menu_tag_hash);
-    if (cats.knock_hat || cats.knock_glasses || cats.knock_helmet) {
-        natives::knock_off_ped_prop_safe(inv, ped, cats.knock_hat, cats.knock_glasses, cats.knock_helmet);
+    if (strip_all || cats.knock_hat || cats.knock_glasses || cats.knock_helmet) {
+        natives::knock_off_ped_prop_safe(
+            inv, ped, strip_all || cats.knock_hat,
+            strip_all || cats.knock_glasses, strip_all || cats.knock_helmet);
         result.knocked_props = true;
     }
 
@@ -7128,6 +7253,12 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
     const bool copied = inv.call<bool>(natives::hash::COPY_PED_OUTFIT_TO_COLLECTION, ped, coll);
     uint32_t item_removed = 0u;
     uint32_t tag_removed = 0u;
+    bool has_nipples = false;
+    bool has_fem_genitals = false;
+    bool has_male_genitals = false;
+    uint32_t hidden_anatomy_items[4]{};
+    uint32_t hidden_anatomy_n = 0u;
+
     if (copied) {
         CollectionView view{};
         if (read_collection_pairs(coll, view)) {
@@ -7139,7 +7270,9 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
                 safe_read_bytes(view.pairs, pair_buf, static_cast<size_t>(n) * 8u);
             for (uint32_t i = 0u; i < n && pairs_ok; ++i) {
                 uint32_t item_hash = 0u;
+                uint32_t variant_hash = 0u;
                 std::memcpy(&item_hash, pair_buf + static_cast<size_t>(i) * 8u, sizeof(item_hash));
+                std::memcpy(&variant_hash, pair_buf + static_cast<size_t>(i) * 8u + 4u, sizeof(variant_hash));
                 if (item_hash == 0u) {
                     continue;
                 }
@@ -7149,10 +7282,27 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
                 uint32_t tag_n = 0u;
                 const bool found = lookup_outfit_item_slot_and_tags(item_hash, slot, tags, tag_n);
                 note_slot(result, slot);
-                bool match = hash_in_span(slot, cats);
+
+                // Never strip modeled base anatomy items (bodynipples / bodygenitals);
+                // preserve the ped's own skin-matched item and unhide if on hidden variant.
+                if (wardrobe_logic::is_modeled_anatomy_category(slot)) {
+                    if (slot == wardrobe_logic::kMetaCatBodyNipples) {
+                        has_nipples = true;
+                    } else if (slot == wardrobe_logic::kMetaCatBodyGenitalsFemale) {
+                        has_fem_genitals = true;
+                    } else if (slot == wardrobe_logic::kMetaCatBodyGenitalsMale) {
+                        has_male_genitals = true;
+                    }
+                    if (variant_hash == wardrobe_logic::kOutfitVariantHidden && hidden_anatomy_n < 4u) {
+                        hidden_anatomy_items[hidden_anatomy_n++] = item_hash;
+                    }
+                    continue;
+                }
+
+                bool match = strip_all ? hash_in_all_clothing_cats(slot) : hash_in_span(slot, cats);
                 for (uint32_t t = 0u; t < tag_n && !match; ++t) {
                     note_slot(result, tags[t]);
-                    match = hash_in_span(tags[t], cats);
+                    match = strip_all ? hash_in_all_clothing_cats(tags[t]) : hash_in_span(tags[t], cats);
                 }
                 if (!match) {
                     const auto* cat = wardrobe_catalog::find_wardrobe_item(item_hash);
@@ -7171,17 +7321,78 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
                 }
             }
         }
-        if (cats.data != nullptr) {
+        if (strip_all) {
+            constexpr uint32_t kAllMenus[] = {
+                natives::joaat32("outfits"),
+                natives::joaat32("hats"),
+                natives::joaat32("eyewear"),
+                natives::joaat32("masks"),
+                natives::joaat32("shirts_full"),
+                natives::joaat32("coats"),
+                natives::joaat32("pants"),
+                natives::joaat32("boots"),
+                natives::joaat32("accessories"),
+                natives::joaat32("jewelry"),
+            };
+            for (uint32_t m : kAllMenus) {
+                const CatSpan sp = categories_for_menu_tag(m);
+                if (sp.data == nullptr) {
+                    continue;
+                }
+                for (uint32_t i = 0u; i < sp.count; ++i) {
+                    if (inv.call<bool>(natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG, coll, sp.data[i])) {
+                        ++tag_removed;
+                    }
+                }
+            }
+        } else if (cats.data != nullptr) {
             for (uint32_t i = 0u; i < cats.count; ++i) {
                 if (inv.call<bool>(natives::hash::REMOVE_OUTFIT_COLL_ITEMS_WITH_TAG, coll, cats.data[i])) {
                     ++tag_removed;
                 }
             }
         }
+
+        // Preserve / default to modeled base anatomy parts when stripping top/bottom/full outfit.
+        const bool need_top = strip_all ||
+            menu_tag_hash == natives::joaat32("shirts_full") ||
+            menu_tag_hash == natives::joaat32("outfits");
+        const bool need_bottom = strip_all ||
+            menu_tag_hash == natives::joaat32("pants") ||
+            menu_tag_hash == natives::joaat32("outfits");
+        if (preserve_modeled_base_parts && (need_top || need_bottom) &&
+            inv.call<bool>(natives::hash::IS_PED_HUMAN, ped)) {
+            for (uint32_t i = 0u; i < hidden_anatomy_n; ++i) {
+                const uint64_t vis_pair = natives::pack_outfit_item_pair(
+                    hidden_anatomy_items[i], wardrobe_logic::kOutfitVariantBase);
+                if (inv.call<bool>(natives::hash::INSERT_OUTFIT_COLLECTION_ITEM, coll, vis_pair)) {
+                    ++result.base_parts_applied;
+                }
+            }
+            const bool is_male = resolve_ped_is_male_for_anatomy(inv, ped, protag_hash);
+            if (!is_male) {
+                if (need_top && !has_nipples &&
+                    insert_first_available_anatomy_item(
+                        inv, coll, wardrobe_logic::kFemaleNipplesFallbackItems, 3u)) {
+                    ++result.base_parts_applied;
+                }
+                if (need_bottom && !has_fem_genitals &&
+                    insert_first_available_anatomy_item(
+                        inv, coll, wardrobe_logic::kFemaleGenitalsFallbackItems, 3u)) {
+                    ++result.base_parts_applied;
+                }
+            } else {
+                if (need_bottom && !has_male_genitals &&
+                    insert_first_available_anatomy_item(
+                        inv, coll, wardrobe_logic::kMaleGenitalsFallbackItems, 3u)) {
+                    ++result.base_parts_applied;
+                }
+            }
+        }
     }
 
     result.removed = item_removed + tag_removed;
-    if (result.removed == 0u) {
+    if (result.removed == 0u && result.base_parts_applied == 0u) {
         inv.call<void>(natives::hash::RELEASE_OUTFIT_COLLECTION, coll);
         return result;
     }
@@ -7201,6 +7412,72 @@ OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
     result.request_pending = true;
     (void)ped;
     return result;
+}
+
+bool ensure_ped_modeled_base_parts(const natives::Invoker& inv,
+                                   vise::NativeHandle ped,
+                                   bool need_top,
+                                   bool need_bottom) noexcept {
+    if (!inv.ready() || !ped.valid() || (!need_top && !need_bottom) || game_image_base() == 0u) {
+        return false;
+    }
+    if (!inv.call<bool>(natives::hash::DOES_ENTITY_EXIST, ped) ||
+        !inv.call<bool>(natives::hash::IS_PED_HUMAN, ped)) {
+        return false;
+    }
+    bool has_nipples = false;
+    bool has_fem_genitals = false;
+    bool has_male_genitals = false;
+    std::vector<uint32_t> worn_items;
+    if (read_live_ped_outfit_items(inv, ped, worn_items)) {
+        for (uint32_t h : worn_items) {
+            uint32_t slot = 0u;
+            uint32_t tags[8]{};
+            uint32_t tag_n = 0u;
+            if (lookup_outfit_item_slot_and_tags(h, slot, tags, tag_n)) {
+                if (slot == wardrobe_logic::kMetaCatBodyNipples) {
+                    has_nipples = true;
+                } else if (slot == wardrobe_logic::kMetaCatBodyGenitalsFemale) {
+                    has_fem_genitals = true;
+                } else if (slot == wardrobe_logic::kMetaCatBodyGenitalsMale) {
+                    has_male_genitals = true;
+                }
+            }
+        }
+    }
+
+    auto pick_loaded = [](const uint32_t* candidates, size_t count) noexcept -> uint32_t {
+        for (size_t i = 0u; i < count; ++i) {
+            uint32_t slot = 0u;
+            uint32_t tags[8]{};
+            uint32_t tag_n = 0u;
+            if (lookup_outfit_item_slot_and_tags(candidates[i], slot, tags, tag_n)) {
+                return candidates[i];
+            }
+        }
+        return candidates[0];
+    };
+
+    const uint32_t protag_hash = resolve_ped_perschar_hash(inv, ped);
+    const bool is_male = resolve_ped_is_male_for_anatomy(inv, ped, protag_hash);
+    uint32_t to_dress[2]{};
+    size_t to_dress_n = 0u;
+    if (!is_male) {
+        if (need_top && !has_nipples) {
+            to_dress[to_dress_n++] = pick_loaded(wardrobe_logic::kFemaleNipplesFallbackItems, 3u);
+        }
+        if (need_bottom && !has_fem_genitals) {
+            to_dress[to_dress_n++] = pick_loaded(wardrobe_logic::kFemaleGenitalsFallbackItems, 3u);
+        }
+    } else {
+        if (need_bottom && !has_male_genitals) {
+            to_dress[to_dress_n++] = pick_loaded(wardrobe_logic::kMaleGenitalsFallbackItems, 3u);
+        }
+    }
+    if (to_dress_n == 0u) {
+        return false;
+    }
+    return dress_ped_live_items(inv, ped, to_dress, to_dress_n);
 }
 
 bool clear_story_outfit_overrides(const natives::Invoker& inv,

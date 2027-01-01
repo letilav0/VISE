@@ -309,38 +309,48 @@ pub async fn studio_index_anim_assets(
     let session = v3::session(&state, &game)?;
     tauri::async_runtime::spawn_blocking(move || {
         let key = game.canonicalize().map_err(|e| e.to_string())?;
-        let mut cache = ASSETS
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .map_err(|e| e.to_string())?;
-        if !cache.contains_key(&key) {
-            let root = game.join("anim.rpf");
-            let mut items = Vec::new();
-            scan_archive(
-                &session,
-                &[root.to_string_lossy().into_owned()],
-                "anim.rpf",
-                0,
-                &mut items,
-            )?;
-            items.sort_by_cached_key(|a| {
-                let stem = Path::new(&a.name)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                let is_hex_hash = stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit());
-                (
-                    is_hex_hash,
-                    std::cmp::Reverse(if a.ext == "mrf" { a.size } else { 0 }),
-                    a.name.to_ascii_lowercase(),
-                    a.archive_label.clone(),
-                    a.entry_index,
-                )
-            });
-            cache.insert(key.clone(), Arc::new(AssetIndex::new(items)));
-        }
-        let items = Arc::clone(cache.get(&key).ok_or("animation cache missing")?);
-        drop(cache);
+        let cached = {
+            let cache = ASSETS
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .map_err(|e| e.to_string())?;
+            cache.get(&key).map(Arc::clone)
+        };
+        let items = match cached {
+            Some(existing) => existing,
+            None => {
+                let root = game.join("anim.rpf");
+                let mut entries = Vec::new();
+                scan_archive(
+                    &session,
+                    &[root.to_string_lossy().into_owned()],
+                    "anim.rpf",
+                    0,
+                    &mut entries,
+                )?;
+                entries.sort_by_cached_key(|a| {
+                    let stem = Path::new(&a.name)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("");
+                    let is_hex_hash =
+                        stem.len() == 16 && stem.bytes().all(|b| b.is_ascii_hexdigit());
+                    (
+                        is_hex_hash,
+                        std::cmp::Reverse(if a.ext == "mrf" { a.size } else { 0 }),
+                        a.name.to_ascii_lowercase(),
+                        a.archive_label.clone(),
+                        a.entry_index,
+                    )
+                });
+                let built = Arc::new(AssetIndex::new(entries));
+                let mut cache = ASSETS
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                    .map_err(|e| e.to_string())?;
+                Arc::clone(cache.entry(key).or_insert_with(|| Arc::clone(&built)))
+            }
+        };
         asset_page(&items, kind.as_deref(), query.as_deref(), offset, limit)
     })
     .await
@@ -383,17 +393,20 @@ fn rpf_bytes_with_session(
     index: usize,
     ext: &str,
 ) -> Result<(String, Vec<u8>), String> {
-    let tree = v3::tree(session, chain, None, None)?;
-    let entry = tree
+    let archive = v3::cached_chain(session, chain)?;
+    let entry = archive
         .entries
-        .iter()
-        .find(|e| e.entry_index == index)
+        .get(index)
         .ok_or("entry index outside archive")?;
-    if !entry.ext.eq_ignore_ascii_case(ext) || entry.size > MAX_FILE as u64 {
+    let names = vise_vicerpf::nameset::bundled();
+    let (_, actual_ext, name) = v3::entry_names(&session.exe, names, entry);
+    if !actual_ext.eq_ignore_ascii_case(ext) || entry.size > MAX_FILE as u64 {
         return Err(format!("expected .{ext} entry no larger than 16 MiB"));
     }
-    let (_, entry, mut bytes, actual_ext, name) = v3::read_entry(session, chain, index)?;
-    if !actual_ext.eq_ignore_ascii_case(ext) || bytes.len() > MAX_FILE {
+    let mut bytes = archive
+        .read(&session.exe, entry)
+        .map_err(|e| format!("{e:#}"))?;
+    if bytes.len() > MAX_FILE {
         return Err("invalid animation entry or size".into());
     }
     // RPF resources are returned as a raw system/graphics image, not a loose RSC8 file.
@@ -452,9 +465,13 @@ pub async fn studio_inspect_rpf_zcd(
     .map_err(|err| err.to_string())?
 }
 #[tauri::command]
-pub fn studio_inspect_local_zcd(path: String) -> Result<ZcdInspectDto, String> {
-    let (name, bytes) = local_bytes(&path, "zcd")?;
-    zcd_dto(name, &bytes)
+pub async fn studio_inspect_local_zcd(path: String) -> Result<ZcdInspectDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, bytes) = local_bytes(&path, "zcd")?;
+        zcd_dto(name, &bytes)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 // Clean-room MIT vocabulary of standard RAGE MoVE v19 / game animation terms.
 static MRF_VOCAB: OnceLock<HashMap<u32, &'static str>> = OnceLock::new();
@@ -1238,12 +1255,16 @@ pub async fn studio_inspect_rpf_mrf(
     .map_err(|err| err.to_string())?
 }
 #[tauri::command]
-pub fn studio_inspect_local_mrf(
+pub async fn studio_inspect_local_mrf(
     path: String,
     dict_name: Option<String>,
 ) -> Result<MrfInspectDto, String> {
-    let (name, bytes) = local_bytes(&path, "mrf")?;
-    mrf_dto(name, &bytes, dict_name)
+    tauri::async_runtime::spawn_blocking(move || {
+        let (name, bytes) = local_bytes(&path, "mrf")?;
+        mrf_dto(name, &bytes, dict_name)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 #[tauri::command]
 pub fn studio_anim_presets() -> Vec<AnimGraphDto> {
@@ -1759,14 +1780,17 @@ fn stage_addon_mrf(graph: AnimGraphDto, state: &StudioState) -> Result<StagedCha
     )
 }
 #[tauri::command]
-pub fn studio_stage_addon_mrf(
+pub async fn studio_stage_addon_mrf(
     graph: AnimGraphDto,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto, String> {
-    stage_addon_mrf(graph, &state)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || stage_addon_mrf(graph, &state))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn studio_export_rpf_anim(
+pub async fn studio_export_rpf_anim(
     archive_chain: Vec<String>,
     entry_index: usize,
     ext: String,
@@ -1776,7 +1800,13 @@ pub fn studio_export_rpf_anim(
     if !matches!(clean_ext.as_str(), "mrf" | "zcd") {
         return Err("only .mrf and .zcd exports are supported".into());
     }
-    let (name, bytes) = rpf_bytes(&state, &archive_chain, entry_index, &clean_ext)?;
+    let state = state.inner().clone();
+    let ext_for_read = clean_ext.clone();
+    let (name, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        rpf_bytes(&state, &archive_chain, entry_index, &ext_for_read)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let filter = if clean_ext == "mrf" {
         "MoVE v19 Network"
     } else {
@@ -1795,33 +1825,46 @@ pub fn studio_export_rpf_anim(
             byte_size: bytes.len(),
         });
     };
-    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    let byte_size = bytes.len();
+    let shown = dest.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || std::fs::write(&dest, &bytes).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(AnimFileExportDto {
         saved: true,
-        path: Some(dest.display().to_string()),
+        path: Some(shown),
         filename: name,
-        byte_size: bytes.len(),
+        byte_size,
     })
 }
 #[tauri::command]
-pub fn studio_import_vanim_json(path: String) -> Result<ZcdInspectDto, String> {
-    let p = Path::new(&path);
-    let raw = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
-    if raw.len() > MAX_FILE {
-        return Err("animation JSON exceeds 16 MiB".into());
-    }
-    let (dict, bytes) = vise_clip::compile_vanim_json(&raw).map_err(|e| e.to_string())?;
-    let stem = safe_anim_stem(&dict, "custom_anim");
-    zcd_dto(format!("{stem}.zcd"), &bytes)
+pub async fn studio_import_vanim_json(path: String) -> Result<ZcdInspectDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&path);
+        let raw = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+        if raw.len() > MAX_FILE {
+            return Err("animation JSON exceeds 16 MiB".into());
+        }
+        let (dict, bytes) = vise_clip::compile_vanim_json(&raw).map_err(|e| e.to_string())?;
+        let stem = safe_anim_stem(&dict, "custom_anim");
+        zcd_dto(format!("{stem}.zcd"), &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn studio_export_vanim_to_zcd(path: String) -> Result<AnimFileExportDto, String> {
-    let raw = std::fs::read_to_string(Path::new(&path)).map_err(|e| e.to_string())?;
-    if raw.len() > MAX_FILE {
-        return Err("animation JSON exceeds 16 MiB".into());
-    }
-    let (dict, bytes) = vise_clip::compile_vanim_json(&raw).map_err(|e| e.to_string())?;
-    let filename = format!("{}.zcd", safe_anim_stem(&dict, "custom_anim"));
+pub async fn studio_export_vanim_to_zcd(path: String) -> Result<AnimFileExportDto, String> {
+    let (filename, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        let raw = std::fs::read_to_string(Path::new(&path)).map_err(|e| e.to_string())?;
+        if raw.len() > MAX_FILE {
+            return Err("animation JSON exceeds 16 MiB".into());
+        }
+        let (dict, bytes) = vise_clip::compile_vanim_json(&raw).map_err(|e| e.to_string())?;
+        let filename = format!("{}.zcd", safe_anim_stem(&dict, "custom_anim"));
+        Ok::<_, String>((filename, bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let Some(dest) = crate::commands::save_dialog(
         "Export Add-on Clip Dictionary (.zcd)",
         &filename,
@@ -1835,12 +1878,16 @@ pub fn studio_export_vanim_to_zcd(path: String) -> Result<AnimFileExportDto, Str
             byte_size: bytes.len(),
         });
     };
-    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    let byte_size = bytes.len();
+    let shown = dest.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || std::fs::write(&dest, &bytes).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(AnimFileExportDto {
         saved: true,
-        path: Some(dest.display().to_string()),
+        path: Some(shown),
         filename,
-        byte_size: bytes.len(),
+        byte_size,
     })
 }
 fn stage_local_addon_anim(path: &str, state: &StudioState) -> Result<StagedChangeDto, String> {
@@ -1922,11 +1969,14 @@ fn stage_local_addon_anim(path: &str, state: &StudioState) -> Result<StagedChang
     )
 }
 #[tauri::command]
-pub fn studio_stage_local_addon_anim(
+pub async fn studio_stage_local_addon_anim(
     path: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto, String> {
-    stage_local_addon_anim(&path, &state)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || stage_local_addon_anim(&path, &state))
+        .await
+        .map_err(|e| e.to_string())?
 }
 fn compile_pose_zcd_bytes(
     name: &str,
@@ -1967,15 +2017,18 @@ fn compile_pose_zcd_bytes(
     Ok((format!("{stem}.zcd"), bytes))
 }
 #[tauri::command]
-pub fn studio_export_zcd_from_pose(
+pub async fn studio_export_zcd_from_pose(
     name: String,
     bones: Vec<FkBoneOverrideDto>,
     fps: Option<f32>,
     total_frames: Option<usize>,
     keyframes: Option<Vec<FkKeyframeDto>>,
 ) -> Result<AnimFileExportDto, String> {
-    let (filename, bytes) =
-        compile_pose_zcd_bytes(&name, &bones, fps, total_frames, keyframes.as_deref())?;
+    let (filename, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        compile_pose_zcd_bytes(&name, &bones, fps, total_frames, keyframes.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let Some(dest) = crate::commands::save_dialog(
         "Export Custom Animation Clip Dictionary (.zcd)",
         &filename,
@@ -1989,12 +2042,16 @@ pub fn studio_export_zcd_from_pose(
             byte_size: bytes.len(),
         });
     };
-    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    let byte_size = bytes.len();
+    let shown = dest.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || std::fs::write(&dest, &bytes).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(AnimFileExportDto {
         saved: true,
-        path: Some(dest.display().to_string()),
+        path: Some(shown),
         filename,
-        byte_size: bytes.len(),
+        byte_size,
     })
 }
 fn stage_addon_zcd_from_pose(
@@ -2028,7 +2085,7 @@ fn stage_addon_zcd_from_pose(
     )
 }
 #[tauri::command]
-pub fn studio_stage_addon_zcd_from_pose(
+pub async fn studio_stage_addon_zcd_from_pose(
     name: String,
     bones: Vec<FkBoneOverrideDto>,
     fps: Option<f32>,
@@ -2036,7 +2093,12 @@ pub fn studio_stage_addon_zcd_from_pose(
     keyframes: Option<Vec<FkKeyframeDto>>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto, String> {
-    stage_addon_zcd_from_pose(&name, &bones, fps, total_frames, keyframes.as_deref(), &state)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        stage_addon_zcd_from_pose(&name, &bones, fps, total_frames, keyframes.as_deref(), &state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn stage_graph(graph: AnimGraphDto, state: &StudioState) -> Result<StagedChangeDto, String> {
     let export = export_graph(graph)?;
@@ -2083,7 +2145,16 @@ fn stage_fk_pose(
     {
         return Err("Pose name must contain 1–80 letters, digits, underscores or hyphens".into());
     }
-    let bytes = studio_build_fk_pose_luau(bones)?.into_bytes();
+    let bytes = vise_clip::FkAnimKeyframe {
+        frame: 0,
+        bones: bones
+            .iter()
+            .map(|b| (b.track_id(), b.rot_deg, b.scale, b.weight))
+            .collect(),
+    }
+    .to_staged_pose_luau()
+    .map_err(|e| e.to_string())?
+    .into_bytes();
     let rel_path = format!("scripts/{name}.luau");
     static NEXT_FK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     v3::stage_push(
@@ -2767,10 +2838,17 @@ mod tests {
         let queue = state.staged.lock().unwrap();
         assert_eq!(dto.kind, "script");
         assert_eq!(queue[0].rel_path, "scripts/wave_pose.luau");
-        assert_eq!(
-            queue[0].bytes,
-            studio_build_fk_pose_luau(bones()).unwrap().as_bytes()
-        );
+        let expected = vise_clip::FkAnimKeyframe {
+            frame: 0,
+            bones: bones()
+                .iter()
+                .map(|b| (b.track_id(), b.rot_deg, b.scale, b.weight))
+                .collect(),
+        }
+        .to_staged_pose_luau()
+        .unwrap();
+        assert_eq!(queue[0].bytes, expected.as_bytes());
+        assert!(expected.contains("vise.on_tick"));
         assert_eq!(dto.size_bytes, queue[0].bytes.len() as u64);
         drop(queue);
         for name in ["", "../escape", "a/b", "a\\b", "pose.luau"] {
@@ -2961,6 +3039,29 @@ mod tests {
         let zcd_rt = vise_clip::inspect_zcd(&queue[1].bytes, "custom@salute.zcd").unwrap();
         assert_eq!(zcd_rt.clips.len(), 1);
         assert!(zcd_rt.clips[0].bone_ids.contains(&0x0295_D8F8));
+    }
+    #[test]
+    fn staged_fk_pose_script_retries_on_tick_until_ped_is_ready() {
+        let state = StudioState::new();
+        let dto = stage_fk_pose(
+            "salute_pose",
+            vec![FkBoneOverrideDto {
+                bone_name: None,
+                bone_id: 40269,
+                rot_deg: [0.0, -45.0, 0.0],
+                scale: 1.0,
+                weight: 1.0,
+            }],
+            &state,
+        )
+        .unwrap();
+        assert_eq!(dto.target, "scripts/salute_pose.luau");
+        let queue = state.staged.lock().unwrap();
+        let script = std::str::from_utf8(&queue[0].bytes).unwrap();
+        assert!(script.contains("vise.on_tick(function()"));
+        assert!(script.contains("PLAYER::PLAYER_PED_ID"));
+        assert!(script.contains("applied = true"));
+        assert!(script.contains("vise.anim.pose.set_many(ped, bones)"));
     }
     #[test]
     fn real_anim_rpf_index_and_inspect_when_installed() {

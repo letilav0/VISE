@@ -71,10 +71,14 @@ fn track_meta(kind: &str) -> StudioResult<(u32, u32, usize)> {
 
 fn bone_hash(val: &serde_json::Value) -> StudioResult<u32> {
     match val {
-        serde_json::Value::Number(n) => n
-            .as_u64()
-            .map(|u| u as u32)
-            .ok_or_else(|| StudioError::invalid_format("bone hash must be a non-negative integer")),
+        serde_json::Value::Number(n) => {
+            let u = n.as_u64().ok_or_else(|| {
+                StudioError::invalid_format("bone hash must be a non-negative integer")
+            })?;
+            u32::try_from(u).map_err(|_| {
+                StudioError::invalid_format("bone hash does not fit in u32")
+            })
+        }
         serde_json::Value::String(s) => {
             let t = s.trim();
             if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
@@ -92,6 +96,28 @@ fn bone_hash(val: &serde_json::Value) -> StudioResult<u32> {
         _ => Err(StudioError::invalid_format(
             "bone must be a bone name, integer ID, or 0x hash",
         )),
+    }
+}
+
+/// Flip each sample onto the previous sample's hemisphere, then restore `w >= 0`.
+///
+/// `w == 0` is the only place two stored signs are the same rotation. Crossing
+/// that boundary without this pass quantizes a sign jump the decoder cannot undo.
+fn align_hemisphere(series: &mut [Vec<f64>]) {
+    for i in 1..series.len() {
+        if series[i].len() < 4 || series[i - 1].len() < 4 {
+            continue;
+        }
+        let dot = (0..4)
+            .map(|c| series[i - 1][c] * series[i][c])
+            .sum::<f64>();
+        if dot < 0.0 {
+            for c in 0..4 {
+                series[i][c] = -series[i][c];
+            }
+            let q = canonical_quat([series[i][0], series[i][1], series[i][2], series[i][3]]);
+            series[i] = q.to_vec();
+        }
     }
 }
 
@@ -165,14 +191,29 @@ fn resample(keys: &[Vec<f64>], frames: usize) -> Vec<Vec<f64>> {
         let a = t.floor() as usize;
         let b = (a + 1).min(last);
         let f = t - a as f64;
-        let mut mixed = Vec::with_capacity(width);
-        for c in 0..width {
-            mixed.push(keys[a][c] * (1.0 - f) + keys[b][c] * f);
-        }
         if width == 4 {
-            mixed = canonical_quat([mixed[0], mixed[1], mixed[2], mixed[3]]).to_vec();
+            let aq = [keys[a][0], keys[a][1], keys[a][2], keys[a][3]];
+            let mut bq = [keys[b][0], keys[b][1], keys[b][2], keys[b][3]];
+            let dot = aq[0] * bq[0] + aq[1] * bq[1] + aq[2] * bq[2] + aq[3] * bq[3];
+            if dot < 0.0 {
+                for c in &mut bq {
+                    *c = -*c;
+                }
+            }
+            let mixed = canonical_quat([
+                aq[0] * (1.0 - f) + bq[0] * f,
+                aq[1] * (1.0 - f) + bq[1] * f,
+                aq[2] * (1.0 - f) + bq[2] * f,
+                aq[3] * (1.0 - f) + bq[3] * f,
+            ]);
+            out.push(mixed.to_vec());
+        } else {
+            let mut mixed = Vec::with_capacity(width);
+            for c in 0..width {
+                mixed.push(keys[a][c] * (1.0 - f) + keys[b][c] * f);
+            }
+            out.push(mixed);
         }
-        out.push(mixed);
     }
     out
 }
@@ -479,6 +520,9 @@ pub fn compile_vanim_spec(spec: &VanimSpec) -> StudioResult<Vec<u8>> {
                     let comp = canonical_quat(qmul([0.0, 0.0, -1.0, 0.0], [q[0], q[1], q[2], q[3]]));
                     *q = comp.to_vec();
                 }
+            }
+            if tr.kind == "boneRotation" {
+                align_hemisphere(&mut series);
             }
             built_tracks.push((bhash, kind_hash, fmt));
             let is_const = series.iter().all(|s| {
@@ -1073,5 +1117,41 @@ mod tests {
             sum += count;
         }
         assert_eq!(sum, 121 + 3 - 1);
+    }
+
+    #[test]
+    fn joaat_folds_ascii_and_rejects_hashes_past_u32() {
+        assert_eq!(joaat32("SKEL_R_UpperArm"), joaat32("skel_r_upperarm"));
+        assert_eq!(
+            bone_hash(&serde_json::json!("SKEL_R_UpperArm")).unwrap(),
+            joaat32("skel_r_upperarm")
+        );
+        let huge = r#"{
+            "dict": "d",
+            "clips": [{
+                "name": "c",
+                "root_space": "native",
+                "tracks": [{
+                    "bone": 4294967296,
+                    "kind": "boneRotation",
+                    "keyframes": [[0, 0, 0, 1]]
+                }]
+            }]
+        }"#;
+        let err = compile_vanim_json(huge).unwrap_err();
+        assert!(err.detail.contains("u32"), "{}", err.detail);
+        let wide = r#"{
+            "dict": "d",
+            "clips": [{
+                "name": "c",
+                "root_space": "native",
+                "tracks": [{
+                    "bone": "0x100000000",
+                    "kind": "boneRotation",
+                    "keyframes": [[0, 0, 0, 1]]
+                }]
+            }]
+        }"#;
+        assert!(compile_vanim_json(wide).is_err());
     }
 }

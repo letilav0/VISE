@@ -20,13 +20,11 @@
     "win.minimize": "Réduire",
     "win.maximize": "Agrandir",
     "win.close": "Fermer",
-
     "self_update.ready": "Mise à jour de VISE Manager prête",
     "self_update.available": "VISE Manager {version} est disponible",
     "self_update.update_restart": "Mettre à jour et redémarrer",
     "self_update.view_release": "Voir la version",
     "self_update.dismiss": "Ignorer",
-
     "busy.working": "En cours...",
     "busy.idle": "Inactif",
     "busy.checking_updates": "Recherche de mises à jour",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "Désinstallation de VISE",
     "busy.updating_manager": "Mise à jour de VISE Manager vers v{version}",
     "busy.installing_mod": "Installation de {name}",
-
     "hud.ready": "Prêt",
     "hud.latest_vise": "Dernier VISE {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "Exporter",
     "hud.level": "Niveau",
     "hud.action": "Action",
-
     "common.close": "Fermer",
     "common.cancel": "Annuler",
     "common.done": "Terminé",
@@ -97,11 +93,10 @@
     },
     "common.skipped_count": "{count} ignoré(s)",
     "common.files_with_skipped": "{files}, {skipped}",
-    "common.installed_summary": "Installé\u00a0: {detail}",
+    "common.installed_summary": "Installé : {detail}",
     "common.installed_named_summary": "{name} installé ({detail})",
     "common.install_failed": "Échec de l'installation",
-    "common.error_with_file": "{file}\u00a0: {error}",
-
+    "common.error_with_file": "{file} : {error}",
     "ob.step1.kicker": "ÉTAPE 1 SUR 3",
     "ob.step1.title": "Connectez votre runner GTA VI",
     "ob.step1.desc": "Sélectionnez votre dossier runner VIctory/Bogdy, VODKA, Darner, ReVictory ou GTA VI personnalisé. Vos mods, scripts et vise.ini existants restent intacts.",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "Sélectionner le dossier du runner",
     "ob.select_folder": "Sélectionner un dossier",
     "ob.step_aria": "Étape {step}",
-
     "play.installations": "Installations",
     "play.rescan": "Analyser à nouveau",
     "play.add_folder": "+ Ajouter un dossier",
@@ -160,7 +154,7 @@
     "play.vise_proxy": "Proxy VISE",
     "play.game_folder": "Dossier du jeu",
     "play.set_game_folder": "Définir le dossier du jeu",
-    "play.game_folder_title_set": "Dossier GTA VI\u00a0: {path}",
+    "play.game_folder_title_set": "Dossier GTA VI : {path}",
     "play.game_folder_title_unset": "Sélectionnez votre dossier GTA VI 1.0.2.1",
     "play.release_notes": "Notes de version",
     "play.reinstall": "Réinstaller",
@@ -181,7 +175,6 @@
     "play.stat_assets": "Modèles & assets",
     "play.stat_conflicts": "Conflits",
     "play.set_game_dir_failed": "Impossible de définir le dossier du jeu",
-
     "mods.title": "Mods",
     "mods.sub_default": "Gérez les plugins et scripts Luau installés.",
     "mods.sub_select_install": "Sélectionnez une installation dans Jouer pour gérer les mods.",
@@ -322,7 +315,6 @@
       "one": "{count} asset",
       "other": "{count} assets"
     },
-
     "hub.search_aria": "Rechercher sur le Hub",
     "hub.search_placeholder": "Rechercher des mods...",
     "hub.category_aria": "Catégorie",
@@ -347,10 +339,22 @@
     "hub.sort_trending": "Tendances",
     "hub.sort_updated": "Mis à jour",
     "hub.sort_downloads": "Téléchargements",
+    "hub.filter_installed": "Installés",
+    "hub.update_badge": "Mise à jour",
+    "hub.installed_empty_title": "Aucun mod du Hub installé",
+    "hub.installed_empty_desc": "Les mods installés depuis le Hub pour ce runner apparaîtront ici.",
+    "hub.installed_count": {
+      "one": "{count} mod du Hub installé",
+      "other": "{count} mods du Hub installés"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} mise à jour disponible",
+      "other": "{count} mises à jour disponibles"
+    },
     "hub.refresh_title": "Actualiser le catalogue",
     "hub.source_select": "Sélectionnez une installation dans Jouer",
     "hub.loading": "Chargement du catalogue...",
-    "hub.source_label": "Source\u00a0: {url}",
+    "hub.source_label": "Source : {url}",
     "hub.verified_downloads": "Téléchargements vérifiés SHA-256",
     "hub.verified_on_install": "Vérifié par SHA-256 à l'installation",
     "hub.unreachable": "Impossible de joindre {url}",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "Vérifié au téléchargement",
     "hub.detail_changelog": "Journal des modifications",
     "hub.detail_no_notes": "Aucune note de version.",
-
     "profiles.title": "Profils",
     "profiles.view_aria": "Vue des profils",
     "profiles.view_profiles": "Profils",
@@ -430,7 +433,7 @@
     "profiles.default_name": "profil",
     "profiles.delete_title": "Supprimer le profil",
     "profiles.delete_confirm_prefix": "Supprimer ",
-    "profiles.delete_confirm_suffix": "\u00a0? Les mods et les instantanés de sauvegarde restent sur le disque.",
+    "profiles.delete_confirm_suffix": " ? Les mods et les instantanés de sauvegarde restent sur le disque.",
     "profiles.delete_failed": "Échec de la suppression",
     "profiles.deleted": "Profil supprimé",
     "profiles.dialog_failed": "Impossible d'ouvrir la boîte de dialogue de fichier",
@@ -442,12 +445,11 @@
     "profiles.collection_unreadable": "Collection illisible",
     "profiles.collection_title": "Importer la collection",
     "profiles.collection_confirm": {
-      "one": "Installer {count} mod du Hub, puis capturer un profil\u00a0?",
-      "other": "Installer {count} mods du Hub, puis capturer un profil\u00a0?"
+      "one": "Installer {count} mod du Hub, puis capturer un profil ?",
+      "other": "Installer {count} mods du Hub, puis capturer un profil ?"
     },
     "profiles.collection_install_failed": "Échec de l'installation de la collection",
     "profiles.collection_installed": "Collection installée et capturée",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} emplacement",
@@ -484,11 +486,10 @@
     "saves.delete_backup_note": "Cela supprime définitivement la sauvegarde. Les profils liés y perdront l'accès.",
     "saves.delete_live_note": "Une copie de sécurité complète sera d'abord enregistrée dans le coffre.",
     "saves.delete_prompt_prefix": "Supprimer ",
-    "saves.delete_prompt_suffix": "\u00a0?",
+    "saves.delete_prompt_suffix": " ?",
     "saves.backup_deleted": "Sauvegarde supprimée",
     "saves.live_deleted": "Sauvegardes actives supprimées",
     "saves.exported": "Sauvegardes exportées",
-
     "cfg.title": "Configuration",
     "cfg.sub_prefix": "Modifiez ",
     "cfg.sub_suffix": " sans perdre les commentaires ni la mise en forme.",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "Recharge automatiquement les scripts .luau modifiés pendant la partie.",
     "cfg.field.luau.max_scripts.title": "Scripts simultanés max.",
     "cfg.field.luau.max_scripts.desc": "Limite maximale de scripts Luau chargés par session.",
-
     "logs.title": "Journaux de diagnostic",
     "logs.sub_prefix": "Inspectez ",
     "logs.sub_suffix": " en direct ou exportez un paquet d'assistance expurgé.",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "Effacez votre recherche ou votre filtre.",
     "logs.footer_summary": "{shown} affiché(s) · {errors} erreur(s) · {warnings} avertissement(s)",
     "logs.exported": "{filename} exporté",
-
     "drop.kicker": "DÉPOSEZ DES MODS POUR INSTALLER",
     "drop.desc": "plugins .asi · scripts .luau · textures .dgtex · .vpatch.json · assets de streaming · packs .zip",
-
     "drawer.title": "Activité",
     "drawer.empty": "Aucune activité enregistrée pour l'instant.",
-
     "modal.default_title": "Boîte de dialogue",
     "rn.title": "Notes de version VISE {tag}",
     "rn.open_github": "Ouvrir sur GitHub",
-
     "pref.title": "Préférences",
     "pref.game_folder": "Dossier du jeu",
     "pref.game_folder_desc": "Facultatif · Choisissez le dossier GTA VI 1.0.2.1 contenant game_scarlett_master.exe.",
@@ -600,9 +596,8 @@
     "pref.hidden_runner": "Runner masqué",
     "pref.settings_folder": "Dossier des paramètres",
     "pref.settings_folder_desc": "Ouvrir le dossier contenant manager-settings.json.",
-
     "av.title": "L'antivirus a bloqué la mise à jour",
-    "av.intro": "Le téléchargement correspond à la somme de contrôle publiée avec cette version ; il s'agit donc probablement d'un faux positif. Si vous faites confiance à VISE, excluez ces emplacements et réessayez\u00a0:",
+    "av.intro": "Le téléchargement correspond à la somme de contrôle publiée avec cette version ; il s'agit donc probablement d'un faux positif. Si vous faites confiance à VISE, excluez ces emplacements et réessayez :",
     "av.step1": "Sélectionnez Ouvrir les exclusions ci-dessous. Vous pouvez aussi y accéder depuis Sécurité Windows > Protection contre les virus et menaces > Gérer les paramètres > Ajouter ou supprimer des exclusions.",
     "av.step2": "Sélectionnez Ajouter une exclusion, choisissez le type indiqué ci-dessus, puis collez le chemin. Faites-le pour chaque emplacement.",
     "av.step3": "Revenez ici et sélectionnez Réessayer.",
@@ -611,7 +606,6 @@
     "av.try_again": "Réessayer",
     "av.kind_folder": "Dossier",
     "av.kind_file": "Fichier",
-
     "dlg.select_runner": "Sélectionner le dossier du runner GTA VI",
     "dlg.select_game": "Sélectionner le dossier du jeu GTA VI 1.0.2.1",
     "dlg.select_download_dir": "Sélectionner le dossier de téléchargement",
@@ -624,15 +618,14 @@
     "dlg.filter_collection": "Collection du Hub",
     "dlg.filter_linked": "Profil avec sauvegardes",
     "dlg.filter_profile": "Profil de mods",
-
-    "toast.update_check_failed": "Échec de la vérification des mises à jour\u00a0: {error}",
+    "toast.update_check_failed": "Échec de la vérification des mises à jour : {error}",
     "toast.already_on_version": "{name} utilise déjà VISE {version}.",
     "toast.action_installed": "Installé",
     "toast.action_updated": "Mis à jour",
     "toast.action_reinstalled": "Réinstallé",
-    "toast.runner_action_done": "{action}\u00a0: VISE {version} dans {name}.",
-    "toast.runner_hook_coroq": "{action}\u00a0: VISE {version} pour {host} — ajoutez vise_kelvaroq_hook.dll dans l'onglet Mods de Coroq (Add a mod...).",
-    "toast.runner_hook_kelvaroq": "{action}\u00a0: VISE {version} pour {host} — VISE a enregistré le script hook dans les paramètres de Kelvaroq.",
+    "toast.runner_action_done": "{action} : VISE {version} dans {name}.",
+    "toast.runner_hook_coroq": "{action} : VISE {version} pour {host} — ajoutez vise_kelvaroq_hook.dll dans l'onglet Mods de Coroq (Add a mod...).",
+    "toast.runner_hook_kelvaroq": "{action} : VISE {version} pour {host} — VISE a enregistré le script hook dans les paramètres de Kelvaroq.",
     "toast.update_all_done": {
       "one": "{count} installation mise à jour vers VISE {version}.",
       "other": "{count} installations mises à jour vers VISE {version}."
@@ -641,12 +634,10 @@
     "toast.update_all_current": "Toutes les installations utilisent déjà VISE {version}.",
     "toast.uninstalled": "VISE désinstallé de {name} (mods et config conservés).",
     "toast.hub_installed": "{name} installé ({detail})",
-
     "uninstall.title": "Désinstaller VISE",
     "uninstall.confirm_prefix": "Retirer les DLL d'exécution VISE de ",
-    "uninstall.confirm_suffix": "\u00a0?",
+    "uninstall.confirm_suffix": " ?",
     "uninstall.preserve_note": "Votre vise.ini, vos plugins utilisateur, vos scripts Luau et le dossier mods/ restent conservés, et toute copie sauvegardée de xinput1_4.dll sera restaurée.",
-
     "gamepad.connected_ps": "PlayStation connectée — LB/RB ou croix directionnelle pour naviguer",
     "gamepad.connected_xbox": "Manette connectée — LB/RB ou croix directionnelle pour naviguer"
   }

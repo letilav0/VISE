@@ -139,6 +139,15 @@ impl TtpfPool {
         }
     }
 
+    /// Unique sorted DXGI format labels present in this pool (no mip-chain calculation).
+    pub fn format_names(&self) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        for tex in &self.textures {
+            seen.insert(dxgi_name(tex.dxgi));
+        }
+        seen.into_iter().collect()
+    }
+
     pub fn list_entries(
         &self,
         offset: usize,

@@ -36,7 +36,7 @@ impl Default for DevBridgeConfig {
 /// Cached RDS5 pools. Keyed by canonical absolute path.
 #[derive(Clone)]
 pub struct TtpfCache(
-    pub Arc<Mutex<HashMap<String, vise_ttpf::TtpfPool>>>,
+    pub Arc<Mutex<HashMap<String, Arc<vise_ttpf::TtpfPool>>>>,
     pub Arc<Mutex<HashMap<String, Vec<String>>>>,
 );
 
@@ -55,7 +55,7 @@ impl Default for TtpfCache {
     }
 }
 
-pub struct StudioState {
+pub struct StudioStateInner {
     pub project: Mutex<Option<StudioProject>>,
     pub project_hint: Mutex<StudioProjectDto>,
     pub scene: Mutex<SceneNodeDto>,
@@ -65,10 +65,20 @@ pub struct StudioState {
     pub names: Mutex<NameDict>,
     pub game_override: Mutex<Option<PathBuf>>,
     pub session: Mutex<Option<Arc<RpfSession>>>,
-    pub model_index: Mutex<Option<Vec<IndexedModel>>>,
+    pub model_index: Mutex<Option<Arc<Vec<IndexedModel>>>>,
     pub staged: Mutex<Vec<StagedChange>>,
     pub model_textures: Mutex<crate::v4::TextureIndex>,
     pub workbench: Mutex<crate::v5_workbench::WorkbenchCache>,
+}
+
+#[derive(Clone)]
+pub struct StudioState(Arc<StudioStateInner>);
+
+impl std::ops::Deref for StudioState {
+    type Target = StudioStateInner;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl StudioState {
@@ -84,7 +94,7 @@ impl StudioState {
         ] {
             names.insert_name(name);
         }
-        Self {
+        Self(Arc::new(StudioStateInner {
             project: Mutex::new(None),
             project_hint: Mutex::new(StudioProjectDto {
                 name: "Untitled".into(),
@@ -103,7 +113,7 @@ impl StudioState {
             staged: Mutex::new(Vec::new()),
             model_textures: Mutex::new(crate::v4::TextureIndex::default()),
             workbench: Mutex::new(crate::v5_workbench::WorkbenchCache::default()),
-        }
+        }))
     }
 }
 

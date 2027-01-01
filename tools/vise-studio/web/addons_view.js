@@ -134,6 +134,12 @@ function props(form, ctx) {
     "SKEL_Head", "SKEL_Spine3", "SKEL_R_Hand", "SKEL_L_Hand", "SKEL_Pelvis",
     "SKEL_Neck_1", "SKEL_R_Foot", "SKEL_L_Foot",
   ].map((name) => [name, name]));
+  const likeDonor = input(
+    identity,
+    "Donor .like model (optional)",
+    "e.g. prop_am_camera_action_01a",
+  );
+  likeDonor.required = false;
   const transforms = fields(form);
   const offset = ["X · right", "Y · forward", "Z · up"].map((label, index) =>
     number(transforms, label + " (m)", index === 2 ? 0.4 : 0, -10, 10, 0.01),
@@ -151,6 +157,7 @@ function props(form, ctx) {
   form.append(assets);
   return () => ({
     model: model.value, bone: bone.value,
+    likeDonor: likeDonor.value.trim() || null,
     offset: offset.map((n) => n.valueAsNumber), rotation: rotation.map((n) => n.valueAsNumber),
     drawablePath: drawable(), archetypePath: archetype(), needsPath: needs(),
   });

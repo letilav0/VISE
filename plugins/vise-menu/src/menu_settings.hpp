@@ -1339,6 +1339,7 @@ public:
                       "    \"show_perf_hud\": %s,\n"
                       "    \"lock_game_input\": %s,\n"
                       "    \"gamepad_enabled\": %s,\n"
+                      "    \"gamepad_shortcut_enabled\": %s,\n"
                       "    \"gamepad_combo\": %d,\n"
                       "    \"sound_haptics\": %s,\n"
                       "    \"live_hover_previews\": %s,\n"
@@ -1360,6 +1361,7 @@ public:
                       ui.show_perf_hud ? "true" : "false",
                       ui.lock_game_input ? "true" : "false",
                       ui.gamepad_enabled ? "true" : "false",
+                      ui.gamepad_shortcut_enabled ? "true" : "false",
                       ui.gamepad_combo,
                       ui.sound_haptics ? "true" : "false",
                       ui.live_hover_previews ? "true" : "false",
@@ -1561,6 +1563,10 @@ public:
             }
             if (menu_settings_detail::find_json_bool(obj, "gamepad_enabled", bval)) {
                 parsed.ui.gamepad_enabled = bval;
+                recognized = true;
+            }
+            if (menu_settings_detail::find_json_bool(obj, "gamepad_shortcut_enabled", bval)) {
+                parsed.ui.gamepad_shortcut_enabled = bval;
                 recognized = true;
             }
             if (menu_settings_detail::find_json_number(obj, "gamepad_combo", num)) {

@@ -73,7 +73,23 @@ fn pattern(tile: u32, element: usize) -> &'static [i8] {
 
 /// Mip chain placement for one 2D texture. `width` / `height` are in texels.
 /// Block-compressed formats pass `block` = 4; uncompressed pass 1.
+///
+/// `non_tail` is 0, so a single small mip may live in the shared tail.
+/// That matches GTA's layout builder: skipping the tail reads unrelated bytes.
 pub fn layout(width: u32, height: u32, mips: u32, element: usize, block: u32, tile: u32) -> StudioResult<Layout> {
+    layout_with_non_tail(width, height, mips, element, block, tile, 0)
+}
+
+/// Same as [`layout`], but the tail cannot start before level `non_tail`.
+pub fn layout_with_non_tail(
+    width: u32,
+    height: u32,
+    mips: u32,
+    element: usize,
+    block: u32,
+    tile: u32,
+    non_tail: u32,
+) -> StudioResult<Layout> {
     if tile != 4096 && tile != 65536 {
         return Err(StudioError::invalid_argument(format!("unsupported tile size {tile}")));
     }
@@ -83,8 +99,11 @@ pub fn layout(width: u32, height: u32, mips: u32, element: usize, block: u32, ti
     if mips == 0 || mips > 16 {
         return Err(StudioError::invalid_argument("mip count must be 1..=16"));
     }
-    if width == 0 || height == 0 || block == 0 {
-        return Err(StudioError::invalid_argument("texture dimensions must be non-zero"));
+    if non_tail > mips {
+        return Err(StudioError::invalid_argument("non-tail mip count exceeds the chain"));
+    }
+    if width == 0 || height == 0 || width > 16384 || height > 16384 || block == 0 {
+        return Err(StudioError::invalid_argument("texture dimensions must be 1..=16384"));
     }
     let log = element.trailing_zeros();
     let across = width.div_ceil(block);
@@ -104,7 +123,9 @@ pub fn layout(width: u32, height: u32, mips: u32, element: usize, block: u32, ti
         let (w, h) = size_of(i);
         let ww = w.max(1);
         let hh = h.max(1);
-        if mips > 1 && ww <= tile_across / 2 && hh <= tile_down && mips - i <= max_tail {
+        // A 1-mip texture can sit entirely in the tail (non_tail == 0).
+        // Levels below `non_tail` stay full tiles so mip 0 is not read out of the tail.
+        if i >= non_tail && ww <= tile_across / 2 && hh <= tile_down && mips - i <= max_tail {
             tail = i as usize;
             break;
         }
@@ -180,7 +201,11 @@ fn tile_level(layout: &Layout, level_index: usize, data: &[u8], out: &mut [u8], 
             let ypart = part(pat, y + level.tile_y, false);
             for x in 0..level.across {
                 let at = xparts[x as usize] | ypart;
-                buf[at..at + element].copy_from_slice(&data[src..src + element]);
+                let end = at.checked_add(element).ok_or_else(|| StudioError::out_of_bounds("tail swizzle overflow"))?;
+                if end > buf.len() || src + element > data.len() {
+                    return Err(StudioError::out_of_bounds("tail swizzle writes past the tile"));
+                }
+                buf[at..end].copy_from_slice(&data[src..src + element]);
                 src += element;
             }
         }
@@ -192,7 +217,11 @@ fn tile_level(layout: &Layout, level_index: usize, data: &[u8], out: &mut [u8], 
         for x in 0..level.across {
             let tile_index = row + x / layout.tile_across;
             let at = level.offset + tile_index as usize * layout.tile as usize + (xparts[x as usize] | ypart);
-            out[at..at + element].copy_from_slice(&data[src..src + element]);
+            let end = at.checked_add(element).ok_or_else(|| StudioError::out_of_bounds("mip swizzle overflow"))?;
+            if end > out.len() || src + element > data.len() {
+                return Err(StudioError::out_of_bounds("tiled mip writes past the allocation"));
+            }
+            out[at..end].copy_from_slice(&data[src..src + element]);
             src += element;
         }
     }
@@ -222,6 +251,14 @@ pub fn tile_chain(layout: &Layout, levels: &[Vec<u8>]) -> StudioResult<Vec<u8>> 
         out[..n].copy_from_slice(&buf);
     }
     Ok(out)
+}
+
+/// Detile one level of a chain. Level 0 is mip 0, whether it owns a tile or a tail slot.
+pub fn detile_mip(layout: &Layout, level_index: usize, tiled: &[u8]) -> StudioResult<Vec<u8>> {
+    if level_index >= layout.levels.len() {
+        return Err(StudioError::out_of_bounds("mip index past the chain"));
+    }
+    detile_level(layout, level_index, tiled)
 }
 
 fn detile_level(layout: &Layout, level_index: usize, tiled: &[u8]) -> StudioResult<Vec<u8>> {
@@ -291,6 +328,11 @@ pub fn is_block_format(format: u32) -> bool {
     (70..85).contains(&format) || matches!(format, 95 | 96 | 98 | 99)
 }
 
+/// GTA tile size for a descriptor mode (`dword1 >> 23`).
+///
+/// The 4-bit tile mode is `(mode >> 1) & 0xF`. Nibble 0 is 64 KiB (descriptor
+/// mode 0). Nibble 1 is 4 KiB, stored as descriptor mode 2 because bit 0 of
+/// `mode` is not the tile-size bit. Any other non-zero nibble is also 4 KiB.
 pub fn tile_for_mode(mode: u32) -> u32 {
     if ((mode >> 1) & 0xF) == 0 { 65536 } else { 4096 }
 }

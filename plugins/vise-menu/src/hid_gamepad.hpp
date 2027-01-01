@@ -17,6 +17,46 @@ extern "C" {
 
 namespace vise_menu {
 
+inline constexpr std::int64_t kHidDiscoveryOpenIntervalMs = 2000;
+inline constexpr std::int64_t kHidDiscoveryClosedIntervalMs = 4000;
+
+// Sony HID enumeration policy: always allow one immediate startup scan even while
+// the menu is closed so DualSense/DualShock chords work on first boot before F4 is
+// pressed, then fall back to periodic slow backoff (4s closed, 2s open) so SetupDi
+// never runs per frame.
+[[nodiscard]] inline constexpr bool hid_discovery_should_scan(bool active_discovery,
+                                                              bool initial_scan_done,
+                                                              std::int64_t last_scan_ms,
+                                                              std::int64_t now_ms) noexcept {
+    if (!initial_scan_done) {
+        return true;
+    }
+    const std::int64_t interval = active_discovery
+        ? kHidDiscoveryOpenIntervalMs
+        : kHidDiscoveryClosedIntervalMs;
+    return last_scan_ms == 0 || now_ms < last_scan_ms || (now_ms - last_scan_ms) >= interval;
+}
+
+[[nodiscard]] inline constexpr std::uint32_t hid_discovery_wait_ms(bool active_discovery,
+                                                                   bool initial_scan_done,
+                                                                   std::int64_t last_scan_ms,
+                                                                   std::int64_t now_ms) noexcept {
+    if (!initial_scan_done) {
+        return 0u;
+    }
+    const std::int64_t interval = active_discovery
+        ? kHidDiscoveryOpenIntervalMs
+        : kHidDiscoveryClosedIntervalMs;
+    if (last_scan_ms == 0 || now_ms < last_scan_ms) {
+        return 0u;
+    }
+    const std::int64_t elapsed = now_ms - last_scan_ms;
+    if (elapsed >= interval) {
+        return 0u;
+    }
+    return static_cast<std::uint32_t>(interval - elapsed);
+}
+
 [[nodiscard]] inline constexpr GamepadKind sony_hid_kind(std::uint16_t product) noexcept {
     switch (product) {
         case 0x05C4: case 0x09CC: case 0x0BA0: return GamepadKind::DualShock;
@@ -139,11 +179,11 @@ public:
         return true;
     }
 
-    // Menu-closed + no open pad skips enumeration. An open handle keeps reading so a
-    // connected Sony pad can still toggle the menu.
+    // Menu-open accelerates Sony HID hot-plug polling; menu-closed still runs an initial
+    // boot scan and slow periodic backoff so DualSense chords work before pressing F4.
     void set_discovery(bool enabled) noexcept {
-        discovery_.store(enabled, std::memory_order_release);
-        if (event_ != nullptr) {
+        const bool prev = discovery_.exchange(enabled, std::memory_order_acq_rel);
+        if (enabled && !prev && event_ != nullptr) {
             (void)SetEvent(event_);
         }
     }
@@ -180,6 +220,8 @@ public:
             hid_ = nullptr;
         }
         resolved_ = false;
+        initial_scan_done_ = false;
+        last_scan_ms_ = 0;
         {
             std::lock_guard<std::mutex> lock(publish_mu_);
             published_ = {};
@@ -241,29 +283,40 @@ private:
                 close_device();
             }
             if (device_ == INVALID_HANDLE_VALUE) {
-                if (!discovery_.load(std::memory_order_acquire)) {
-                    if (event_ != nullptr) {
-                        (void)WaitForSingleObject(event_, 200u);
-                        (void)ResetEvent(event_);
-                    } else {
-                        Sleep(200u);
+                const bool active = discovery_.load(std::memory_order_acquire);
+                const std::int64_t now_ms = static_cast<std::int64_t>(GetTickCount64());
+                if (!hid_discovery_should_scan(active, initial_scan_done_, last_scan_ms_, now_ms)) {
+                    const DWORD wait_ms = static_cast<DWORD>(
+                        hid_discovery_wait_ms(active, initial_scan_done_, last_scan_ms_, now_ms));
+                    if (wait_ms > 0u) {
+                        if (event_ != nullptr) {
+                            (void)WaitForSingleObject(event_, wait_ms);
+                            (void)ResetEvent(event_);
+                        } else {
+                            Sleep(wait_ms);
+                        }
                     }
                     continue;
                 }
                 if (resolve()) {
                     scan();
                 }
+                initial_scan_done_ = true;
+                last_scan_ms_ = static_cast<std::int64_t>(GetTickCount64());
                 if (device_ == INVALID_HANDLE_VALUE) {
                     publish({});
+                    const bool active_after = discovery_.load(std::memory_order_acquire);
+                    const DWORD wait_ms = static_cast<DWORD>(
+                        active_after ? kHidDiscoveryOpenIntervalMs : kHidDiscoveryClosedIntervalMs);
                     if (event_ != nullptr) {
-                        (void)WaitForSingleObject(event_, 2000u);
+                        (void)WaitForSingleObject(event_, wait_ms);
                         (void)ResetEvent(event_);
                     } else {
-                        Sleep(2000u);
+                        Sleep(wait_ms);
                     }
                     continue;
                 }
-                last_report_ms_ = GetTickCount64();
+                last_report_ms_ = last_scan_ms_;
             }
 
             for (int i = 0; device_ != INVALID_HANDLE_VALUE && i < 8; ++i) {
@@ -406,6 +459,8 @@ private:
     std::uint16_t product_ = 0;
     std::array<std::uint8_t, 128> report_{};
     std::int64_t last_report_ms_ = 0;
+    std::int64_t last_scan_ms_ = 0;
+    bool initial_scan_done_ = false;
     std::mutex publish_mu_{};
     GamepadSnapshot published_{};
     std::thread worker_{};

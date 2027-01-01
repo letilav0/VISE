@@ -119,5 +119,17 @@ mod tests {
         assert_eq!(detect_magic(b"RDS5").unwrap().as_str(), "RDS5");
         assert_eq!(detect_magic(b"MOVE").unwrap().as_str(), "MOVE");
         assert!(detect_magic(b"NOPE").is_none());
+        assert!(detect_magic(&[]).is_none());
+        assert!(detect_magic(&[0xFF, 0xFE, 0xFD]).is_none());
+        assert!(detect_magic(b"PSI").is_none());
+    }
+
+    #[test]
+    fn empty_and_non_utf8_do_not_panic() {
+        assert_eq!(hex_preview(&[]), "");
+        let text = hex_preview(&[0xFF, 0x00, 0x7F, b'Z']);
+        assert!(text.contains("FF 00 7F 5A"));
+        assert!(text.contains('|'));
+        assert!(!text.contains('\u{FF}'));
     }
 }

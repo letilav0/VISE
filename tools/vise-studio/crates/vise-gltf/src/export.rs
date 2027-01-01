@@ -74,7 +74,7 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
     let mut accessors: Vec<Accessor> = Vec::new();
     let mut attributes = Attributes::default();
 
-    attributes.position = accessors.len() as u32;
+    attributes.position = u32_len(accessors.len(), "accessor index")?;
     push_vec3(
         &mut bin,
         &mut views,
@@ -82,10 +82,10 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
         &positions_y,
         ARRAY_BUFFER,
         true,
-    );
+    )?;
 
     if !normals_y.is_empty() {
-        attributes.normal = Some(accessors.len() as u32);
+        attributes.normal = Some(u32_len(accessors.len(), "accessor index")?);
         push_vec3(
             &mut bin,
             &mut views,
@@ -93,24 +93,24 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
             &normals_y,
             ARRAY_BUFFER,
             true,
-        );
+        )?;
     }
     if !mesh.uvs.is_empty() {
-        attributes.texcoord_0 = Some(accessors.len() as u32);
+        attributes.texcoord_0 = Some(u32_len(accessors.len(), "accessor index")?);
         let (min, max) = min_max_2(&mesh.uvs);
         let bytes = flatten_f32x2(&mesh.uvs);
-        let view = push_view(&mut bin, &mut views, &bytes, ARRAY_BUFFER);
+        let view = push_view(&mut bin, &mut views, &bytes, ARRAY_BUFFER)?;
         accessors.push(Accessor {
             buffer_view: view,
             component_type: FLOAT,
-            count: mesh.uvs.len() as u32,
+            count: u32_len(mesh.uvs.len(), "uv count")?,
             ty: "VEC2".into(),
             min: Some(min),
             max: Some(max),
         });
     }
     if skinned {
-        attributes.joints_0 = Some(accessors.len() as u32);
+        attributes.joints_0 = Some(u32_len(accessors.len(), "accessor index")?);
         let (min, max) = min_max_joints(&mesh.joints);
         let mut bytes = Vec::with_capacity(mesh.joints.len() * 8);
         for j in &mesh.joints {
@@ -118,31 +118,31 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
                 bytes.extend_from_slice(&c.to_le_bytes());
             }
         }
-        let view = push_view(&mut bin, &mut views, &bytes, ARRAY_BUFFER);
+        let view = push_view(&mut bin, &mut views, &bytes, ARRAY_BUFFER)?;
         accessors.push(Accessor {
             buffer_view: view,
             component_type: UNSIGNED_SHORT,
-            count: mesh.joints.len() as u32,
+            count: u32_len(mesh.joints.len(), "joint count")?,
             ty: "VEC4".into(),
             min: Some(min),
             max: Some(max),
         });
 
-        attributes.weights_0 = Some(accessors.len() as u32);
+        attributes.weights_0 = Some(u32_len(accessors.len(), "accessor index")?);
         let (min, max) = min_max_4(&mesh.weights);
         let bytes = flatten_f32x4(&mesh.weights);
-        let view = push_view(&mut bin, &mut views, &bytes, ARRAY_BUFFER);
+        let view = push_view(&mut bin, &mut views, &bytes, ARRAY_BUFFER)?;
         accessors.push(Accessor {
             buffer_view: view,
             component_type: FLOAT,
-            count: mesh.weights.len() as u32,
+            count: u32_len(mesh.weights.len(), "weight count")?,
             ty: "VEC4".into(),
             min: Some(min),
             max: Some(max),
         });
     }
 
-    let index_accessor = accessors.len() as u32;
+    let index_accessor = u32_len(accessors.len(), "accessor index")?;
     let use_u16 = mesh.indices.iter().all(|i| *i <= u16::MAX as u32);
     let index_bytes = if use_u16 {
         let mut bytes = Vec::with_capacity(mesh.indices.len() * 2);
@@ -157,11 +157,11 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
         }
         bytes
     };
-    let view = push_view(&mut bin, &mut views, &index_bytes, ELEMENT_ARRAY_BUFFER);
+    let view = push_view(&mut bin, &mut views, &index_bytes, ELEMENT_ARRAY_BUFFER)?;
     accessors.push(Accessor {
         buffer_view: view,
         component_type: if use_u16 { UNSIGNED_SHORT } else { UNSIGNED_INT },
-        count: mesh.indices.len() as u32,
+        count: u32_len(mesh.indices.len(), "index count")?,
         ty: "SCALAR".into(),
         min: None,
         max: None,
@@ -203,13 +203,14 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
                 indices: index_accessor,
                 material: material_index,
                 mode: 4,
+                extras: vicerpf_from_material(&mesh.material).map(|vicerpf| Extras { vicerpf }),
             }],
         }],
         materials,
         accessors,
         buffer_views: views,
         buffers: vec![Buffer {
-            byte_length: bin.len() as u32,
+            byte_length: u32_len(bin.len(), "GLB BIN chunk")?,
         }],
     };
 
@@ -219,19 +220,23 @@ pub fn export_glb(mesh: &MeshBuffers) -> StudioResult<Vec<u8>> {
     let mut json_chunk = json;
     pad4(&mut json_chunk, b' ');
 
-    let total = 12 + 8 + json_chunk.len() + 8 + bin.len();
-    let total_u32 = u32::try_from(total).map_err(|_| {
-        StudioError::invalid_argument("GLB exceeds u32 length")
-    })?;
+    let json_len = u32_len(json_chunk.len(), "GLB JSON chunk")?;
+    let bin_len = u32_len(bin.len(), "GLB BIN chunk")?;
+    let total = 12u32
+        .checked_add(8)
+        .and_then(|n| n.checked_add(json_len))
+        .and_then(|n| n.checked_add(8))
+        .and_then(|n| n.checked_add(bin_len))
+        .ok_or_else(|| StudioError::invalid_argument("GLB exceeds u32 length"))?;
 
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(total as usize);
     out.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
     out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&total_u32.to_le_bytes());
-    out.extend_from_slice(&(json_chunk.len() as u32).to_le_bytes());
+    out.extend_from_slice(&total.to_le_bytes());
+    out.extend_from_slice(&json_len.to_le_bytes());
     out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
     out.extend_from_slice(&json_chunk);
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&bin_len.to_le_bytes());
     out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
     out.extend_from_slice(&bin);
 
@@ -249,6 +254,12 @@ fn require_finite_3(label: &str, values: &[[f32; 3]]) -> StudioResult<()> {
     Ok(())
 }
 
+fn u32_len(len: usize, what: &str) -> StudioResult<u32> {
+    u32::try_from(len).map_err(|_| {
+        StudioError::invalid_argument(format!("{what} exceeds u32::MAX"))
+    })
+}
+
 fn push_vec3(
     bin: &mut Vec<u8>,
     views: &mut Vec<BufferView>,
@@ -256,32 +267,77 @@ fn push_vec3(
     values: &[[f32; 3]],
     target: u32,
     with_bounds: bool,
-) {
+) -> StudioResult<()> {
     let (min, max) = min_max_3(values);
     let bytes = flatten_f32x3(values);
-    let view = push_view(bin, views, &bytes, target);
+    let view = push_view(bin, views, &bytes, target)?;
     accessors.push(Accessor {
         buffer_view: view,
         component_type: FLOAT,
-        count: values.len() as u32,
+        count: u32_len(values.len(), "accessor count")?,
         ty: "VEC3".into(),
         min: if with_bounds { Some(min) } else { None },
         max: if with_bounds { Some(max) } else { None },
     });
+    Ok(())
 }
 
-fn push_view(bin: &mut Vec<u8>, views: &mut Vec<BufferView>, data: &[u8], target: u32) -> u32 {
+fn push_view(
+    bin: &mut Vec<u8>,
+    views: &mut Vec<BufferView>,
+    data: &[u8],
+    target: u32,
+) -> StudioResult<u32> {
     pad4(bin, 0);
-    let byte_offset = bin.len() as u32;
+    let byte_offset = u32_len(bin.len(), "GLB buffer offset")?;
+    let byte_length = u32_len(data.len(), "GLB view")?;
     bin.extend_from_slice(data);
-    let index = views.len() as u32;
+    let index = u32_len(views.len(), "bufferView index")?;
     views.push(BufferView {
         buffer: 0,
         byte_offset,
-        byte_length: data.len() as u32,
+        byte_length,
         target,
     });
-    index
+    Ok(index)
+}
+
+/// `drawable{d}_shader{s}` or `drawable{d}_shader{s}_{geometry}`.
+/// Other material names do not invent a vicerpf block.
+fn vicerpf_from_material(material: &str) -> Option<VicerpfExtra> {
+    let rest = material.strip_prefix("drawable")?;
+    let (drawable, after) = rest.split_once("_shader")?;
+    if !ascii_u64(drawable) {
+        return None;
+    }
+    let (shader, geometry) = match after.split_once('_') {
+        Some((shader, geometry)) => {
+            if geometry.contains('_') || !ascii_u64(shader) || !ascii_u64(geometry) {
+                return None;
+            }
+            (shader, Some(geometry))
+        }
+        None => {
+            if !ascii_u64(after) {
+                return None;
+            }
+            (after, None)
+        }
+    };
+    let geometry = match geometry {
+        Some(token) => Some(token.parse::<u64>().ok()?),
+        None => None,
+    };
+    Some(VicerpfExtra {
+        material: material.to_string(),
+        drawable: drawable.parse().ok()?,
+        shader: shader.parse().ok()?,
+        geometry,
+    })
+}
+
+fn ascii_u64(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn pad4(buf: &mut Vec<u8>, byte: u8) {
@@ -418,6 +474,22 @@ struct Primitive {
     #[serde(skip_serializing_if = "Option::is_none")]
     material: Option<u32>,
     mode: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extras: Option<Extras>,
+}
+
+#[derive(Serialize)]
+struct Extras {
+    vicerpf: VicerpfExtra,
+}
+
+#[derive(Serialize)]
+struct VicerpfExtra {
+    material: String,
+    drawable: u64,
+    shader: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<u64>,
 }
 
 #[derive(Serialize, Default)]
@@ -480,4 +552,46 @@ struct BufferView {
 struct Buffer {
     #[serde(rename = "byteLength")]
     byte_length: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vise_drawable::make_calibration_prop_mesh;
+    use vise_studio_api::StudioErrorKind;
+
+    #[test]
+    fn rejects_invalid_meshes_without_writing() {
+        let mut mesh = make_calibration_prop_mesh("cube");
+        mesh.positions.clear();
+        mesh.normals.clear();
+        mesh.uvs.clear();
+        mesh.indices.clear();
+        assert_eq!(
+            export_glb(&mesh).unwrap_err().kind,
+            StudioErrorKind::InvalidArgument
+        );
+
+        let mut mesh = make_calibration_prop_mesh("cube");
+        mesh.indices = vec![0, 1, 10_000];
+        assert_eq!(
+            export_glb(&mesh).unwrap_err().kind,
+            StudioErrorKind::OutOfBounds
+        );
+
+        let mut mesh = make_calibration_prop_mesh("cube");
+        mesh.positions[0][0] = f32::NAN;
+        assert_eq!(
+            export_glb(&mesh).unwrap_err().kind,
+            StudioErrorKind::InvalidArgument
+        );
+
+        let mut mesh = make_calibration_prop_mesh("cube");
+        mesh.joints = vec![[0, 1, 2, 3]; mesh.positions.len().saturating_sub(1)];
+        mesh.weights = vec![[1.0, 0.0, 0.0, 0.0]; mesh.positions.len()];
+        assert_eq!(
+            export_glb(&mesh).unwrap_err().kind,
+            StudioErrorKind::InvalidArgument
+        );
+    }
 }

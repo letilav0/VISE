@@ -683,7 +683,8 @@ struct InputPoller {
 
         if (cfg.gamepad_enabled && pad_connected) {
             const GamepadNavActions pad = gamepad.poll_snapshot(
-                pad_snap, ui->is_open() || curtain_visible, cfg.gamepad_enabled, cfg.gamepad_combo, now_ms);
+                pad_snap, ui->is_open() || curtain_visible, cfg.gamepad_enabled, cfg.gamepad_combo, now_ms,
+                cfg.gamepad_shortcut_enabled);
             if (pad.any()) {
                 last_input_was_gamepad = true;
             }

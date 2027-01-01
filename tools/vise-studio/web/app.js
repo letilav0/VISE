@@ -61,10 +61,15 @@ function addons(ctx, options) {
   });
   return life;
 }
+const MAX_CONSOLE_LINES = 400;
 function log(message) {
   const line = String(message?.message || message);
   $("#status-text").textContent = line;
-  $("#console-log").append(el("div", "", line));
+  const logEl = $("#console-log");
+  logEl.append(el("div", "", line));
+  while (logEl.childElementCount > MAX_CONSOLE_LINES) {
+    logEl.firstElementChild.remove();
+  }
 }
 function toast(message) {
   $("#toast").textContent = message;

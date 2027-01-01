@@ -21,6 +21,7 @@ namespace vise::core {
 namespace {
 
 constexpr uintptr_t kMinValidPtr = 0x10000u;
+constexpr uintptr_t kMaxUserAddr = 0x00007FFFFFFF0000ull;
 constexpr uint32_t kMaxComponentsPerEntity = 256u;
 constexpr uint64_t kMaxComponentStride = 0x100000u;
 constexpr std::size_t kComponentPoolSpanSize = 0x10u;
@@ -93,29 +94,58 @@ void guarded_memcpy_thunk(void* user)
     std::memcpy(args.dst, args.src, args.size);
 }
 
-#ifdef _WIN32
-bool range_has_protection(uintptr_t addr, std::size_t size, DWORD required_mask) noexcept
+bool addr_range_in_user_space(uintptr_t addr, std::size_t size) noexcept
 {
-    if (addr < kMinValidPtr || size == 0u ||
-        addr > std::numeric_limits<uintptr_t>::max() - size) {
+    if (addr < kMinValidPtr || size == 0u || addr >= kMaxUserAddr)
         return false;
-    }
-    uintptr_t cursor = addr;
+    return size <= static_cast<std::size_t>(kMaxUserAddr - addr);
+}
+
+#ifdef _WIN32
+struct CachedReadableRegion {
+    uintptr_t base = 0u;
+    uintptr_t end = 0u;
+};
+
+bool range_has_read_protection_cached(uintptr_t addr, std::size_t size) noexcept
+{
+    if (!addr_range_in_user_space(addr, size))
+        return false;
     const uintptr_t end = addr + size;
-    while (cursor < end) {
+    thread_local std::array<CachedReadableRegion, 8> cache{};
+    thread_local std::size_t cursor = 0u;
+    for (const auto& entry : cache) {
+        if (addr >= entry.base && end <= entry.end)
+            return true;
+    }
+    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                                PAGE_EXECUTE_WRITECOPY;
+    uintptr_t pos = addr;
+    uintptr_t first_base = 0u;
+    uintptr_t last_end = 0u;
+    bool first = true;
+    while (pos < end) {
         MEMORY_BASIC_INFORMATION mbi{};
-        if (!::VirtualQuery(reinterpret_cast<const void*>(cursor), &mbi, sizeof(mbi)))
+        if (!::VirtualQuery(reinterpret_cast<const void*>(pos), &mbi, sizeof(mbi)))
             return false;
         if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
-            (mbi.Protect & required_mask) == 0u) {
+            (mbi.Protect & kReadMask) == 0u) {
             return false;
         }
-        const uintptr_t region_end =
-            reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-        if (region_end <= cursor)
+        const uintptr_t region_base = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+        const uintptr_t region_end = region_base + mbi.RegionSize;
+        if (region_end <= pos)
             return false;
-        cursor = region_end;
+        if (first) {
+            first_base = region_base;
+            first = false;
+        }
+        last_end = region_end;
+        pos = region_end;
     }
+    cache[cursor] = {first_base, last_end};
+    cursor = (cursor + 1u) % cache.size();
     return true;
 }
 #endif
@@ -1329,29 +1359,18 @@ uintptr_t resolve_vehicle_ecs_component(uintptr_t vehicle_ptr,
 
 bool default_vehicle_handling_read(uintptr_t addr, void* dst, std::size_t size) noexcept
 {
-    if (!dst || size == 0u || addr < kMinValidPtr)
+    if (!dst || !addr_range_in_user_space(addr, size))
         return false;
-#ifdef _WIN32
-    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                                PAGE_EXECUTE_WRITECOPY;
-    if (!range_has_protection(addr, size, kReadMask))
-        return false;
-#endif
+    // Fast SEH/signal-guarded copy without per-call VirtualQuery() kernel VAD
+    // lock contention on large native heaps (e.g. Tequila Native).
     GuardedMemcpyArgs args{dst, reinterpret_cast<const void*>(addr), size};
     return !invoke_guarded(guarded_memcpy_thunk, &args).faulted;
 }
 
 bool default_vehicle_handling_write(uintptr_t addr, const void* src, std::size_t size) noexcept
 {
-    if (!src || size == 0u || addr < kMinValidPtr)
+    if (!src || !addr_range_in_user_space(addr, size))
         return false;
-#ifdef _WIN32
-    constexpr DWORD kWriteMask =
-        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    if (!range_has_protection(addr, size, kWriteMask))
-        return false;
-#endif
     GuardedMemcpyArgs args{reinterpret_cast<void*>(addr), src, size};
     return !invoke_guarded(guarded_memcpy_thunk, &args).faulted;
 }
@@ -1361,13 +1380,10 @@ bool default_vehicle_handling_readable(const void* bytes, std::size_t size, void
     if (!bytes || size == 0u)
         return false;
     const auto addr = reinterpret_cast<uintptr_t>(bytes);
-    if (addr < kMinValidPtr)
+    if (!addr_range_in_user_space(addr, size))
         return false;
 #ifdef _WIN32
-    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                                PAGE_EXECUTE_WRITECOPY;
-    return range_has_protection(addr, size, kReadMask);
+    return range_has_read_protection_cached(addr, size);
 #else
     return true;
 #endif

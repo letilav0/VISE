@@ -15,6 +15,11 @@
 #include <wrl/client.h>
 
 #include <vise/dx12_imgui_overlay.hpp>
+
+namespace vise::core {
+void vise_picture_note_overlay_device(void* device, void* queue) noexcept;
+bool picture_gpu_submit_lock_for(void* queue) noexcept;
+} // namespace vise::core
 #include <vise/external_hud.hpp>
 #include <vise/external_hud_images.hpp>
 #include <vise/overlay_asset_validation.hpp>
@@ -769,6 +774,14 @@ int test_swapchain_edge_policy()
         !same_swap_chain_identity(&bound_marker, &incoming_marker, &bound_marker, &bound_marker))
         return fail("swapchain identity must follow the pointer or the IUnknown identity");
 
+    // Only clear per-slot fence watermarks on resize when wait_for_gpu() succeeded.
+    using vise::core::should_clear_overlay_fences_after_wait;
+    if (!should_clear_overlay_fences_after_wait(S_OK) ||
+        should_clear_overlay_fences_after_wait(HRESULT_FROM_WIN32(ERROR_TIMEOUT)) ||
+        should_clear_overlay_fences_after_wait(DXGI_ERROR_DEVICE_REMOVED)) {
+        return fail("resize fence clearing must require a successful GPU wait");
+    }
+
     // Concurrent dual-swapchain (Streamline DLSS-G / FSR3 FG / 4x MFG) must not
     // tear down and rebind while the bound swapchain is still active.
     using vise::core::OverlayInitQueueChoice;
@@ -778,6 +791,7 @@ int test_swapchain_edge_policy()
     using vise::core::kProvisionalCrossThreadWaitPresents;
     using vise::core::kSwapChainRebindConfirmCount;
     using vise::core::kSwapChainRebindQuietMs;
+    using vise::core::swapchain_rebind_output_matches;
 
     if (classify_swapchain_rebind(true, 0u, 10u) != SwapChainRebindAction::ignore ||
         classify_swapchain_rebind(true, kSwapChainRebindQuietMs - 1u, kSwapChainRebindConfirmCount) !=
@@ -789,6 +803,30 @@ int test_swapchain_edge_policy()
             SwapChainRebindAction::rebind ||
         classify_swapchain_rebind(false, 0u, 1u) != SwapChainRebindAction::rebind)
         return fail("retired swapchain or destroyed bound HWND must rebind");
+
+    // #718: Composition swapchains (OutputWindow == nullptr) must be eligible
+    // rebind candidates when the bound game HWND is still alive, while a
+    // different non-null HWND or a dead bound HWND for null output is rejected.
+    if (!swapchain_rebind_output_matches(true, true, true) ||
+        swapchain_rebind_output_matches(true, false, true) ||
+        !swapchain_rebind_output_matches(false, false, true) ||
+        swapchain_rebind_output_matches(false, false, false)) {
+        return fail("swapchain rebind output-window match policy mismatch");
+    }
+
+    // #732/#733: ExecuteCommandLists picture submit lock must remain lock-free
+    // when no dynamic picture upload is armed and for any non-matching queue.
+    {
+        int fake_queue_a = 0;
+        int fake_queue_b = 0;
+        vise::core::vise_picture_note_overlay_device(&fake_queue_a, &fake_queue_a);
+        if (vise::core::picture_gpu_submit_lock_for(&fake_queue_a) ||
+            vise::core::picture_gpu_submit_lock_for(&fake_queue_b) ||
+            vise::core::picture_gpu_submit_lock_for(nullptr)) {
+            return fail("picture_gpu_submit_lock_for must stay lock-free when no picture update is armed");
+        }
+        vise::core::vise_picture_note_overlay_device(nullptr, nullptr);
+    }
 
     // Init queue selection: authoritative > same-thread > bounded cross-thread fallback.
     if (choose_overlay_init_queue(true, false, false, 0u) !=

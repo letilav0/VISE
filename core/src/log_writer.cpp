@@ -72,6 +72,14 @@ bool LogWriter::open(const std::filesystem::path& path)
             open_ = false;
             running_ = false;
         }
+        LogWriter* expected = this;
+        g_crash_writer.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
+#if defined(_WIN32)
+        if (crash_handle_ != nullptr) {
+            CloseHandle(static_cast<HANDLE>(crash_handle_));
+            crash_handle_ = nullptr;
+        }
+#endif
         try {
             stream_.close();
         } catch (...) {
@@ -86,19 +94,23 @@ bool LogWriter::open_with_fallbacks(const std::vector<std::filesystem::path>& ca
     if (opened_path)
         opened_path->clear();
     for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& candidate = candidates[i];
-        if (candidate.empty())
+        try {
+            const auto& candidate = candidates[i];
+            if (candidate.empty())
+                continue;
+            if (i > 0u) {
+                std::error_code ec;
+                const auto parent = candidate.parent_path();
+                if (!parent.empty())
+                    std::filesystem::create_directories(parent, ec);
+            }
+            if (open(candidate)) {
+                if (opened_path)
+                    *opened_path = candidate;
+                return true;
+            }
+        } catch (...) {
             continue;
-        if (i > 0u) {
-            std::error_code ec;
-            const auto parent = candidate.parent_path();
-            if (!parent.empty())
-                std::filesystem::create_directories(parent, ec);
-        }
-        if (open(candidate)) {
-            if (opened_path)
-                *opened_path = candidate;
-            return true;
         }
     }
     return false;

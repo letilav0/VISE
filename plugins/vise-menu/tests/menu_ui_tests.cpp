@@ -1,3 +1,4 @@
+#include "../src/dx12_canvas_probe.hpp"
 #include "../src/explosion_catalog.hpp"
 #include "../src/factory_versions.hpp"
 #include "../src/input_nav.hpp"
@@ -8716,8 +8717,8 @@ void test_wave7_objects_models_wardrobe_and_text_input() {
         CHECK(navigate_to_row_label("Strip / Remove by Slot Tag"));
         ui.nav_select();
         CHECK(ui.current_menu_id() == "wardrobe_strip");
-        CHECK(ui.filtered_row_count() == static_cast<int>(kWardrobeStripTags.size()));
-        ui.nav_select(); // Remove Hat / Headwear
+        CHECK(ui.filtered_row_count() == static_cast<int>(kWardrobeStripTags.size()) + 2);
+        ui.nav_select(); // Remove All Clothes
         ui.nav_back();
 
         // Grooming sliders + Facial Mood + Clean All
@@ -13577,7 +13578,12 @@ void test_fast_run_scripted_multiplier() {
     CHECK(count(mock, natives::hash::RESET_SCRIPTED_PLAYER_MOVE_SPEED_MULTIPLIER) == 1u);
     CHECK(count(mock, natives::hash::CLEAR_PED_MOVE_RATE_OVERRIDE) == 1u);
     for (const int group : {0, 2}) {
-        for (const char* action : {"INPUT_ATTACK", "INPUT_PHONE", "INPUT_GAME_MENU_UP", "INPUT_MOVE_LR",
+        for (const char* action : {"INPUT_ATTACK", "INPUT_PHONE", "INPUT_OPEN_PHONE", "INPUT_GAME_MENU_UP",
+                                   "INPUT_CELLPHONE_UP", "INPUT_CELLPHONE_DOWN", "INPUT_CELLPHONE_LEFT",
+                                   "INPUT_CELLPHONE_RIGHT", "INPUT_CELLPHONE_SELECT", "INPUT_CELLPHONE_CANCEL",
+                                   "INPUT_PHONE_UP", "INPUT_PHONE_DOWN", "INPUT_PHONE_LEFT", "INPUT_PHONE_RIGHT",
+                                   "INPUT_DPAD_UP", "INPUT_DPAD_DOWN", "INPUT_DPAD_LEFT", "INPUT_DPAD_RIGHT",
+                                   "INPUT_MOVE_LR",
                                    "INPUT_LOOK_UD", "INPUT_VEH_MOVE_LR", "INPUT_VEH_ACCELERATE", "INPUT_VEH_HORN",
                                    "INPUT_SELECT_NEXT_WEAPON", "INPUT_MELEE_ATTACK", "INPUT_SELECT_RADAR_MODE",
                                    "INPUT_SHOW_SWITCH_CHARACTER", "INPUT_PHONE_CAMERA", "INPUT_TOGGLE_HOLSTER",
@@ -20625,6 +20631,75 @@ void test_weapon_customizer_page_ui() {
     trainer.shutdown_restore();
 }
 
+static void test_dx12_cjk_canvas_probe_and_gamepad_shortcut_row() {
+    // Regression for #726 / #731: probing a live DX12 canvas texture ID must return
+    // the canvas SRV handle, NOT the font atlas texture ID left on CmdBuffer.back()
+    // after AddImage() pops its texture stack, and must return 0 if a 0-alpha draw
+    // is dropped by ImGui::AddImage.
+    ImGuiContext* ctx = ImGui::CreateContext();
+    CHECK(ctx != nullptr);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280.0f, 720.0f);
+    unsigned char* pixels = nullptr;
+    int tex_w = 0;
+    int tex_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
+    constexpr ImTextureID kFontTex = static_cast<ImTextureID>(0x1111u);
+    constexpr ImTextureID kCanvasTex = static_cast<ImTextureID>(0x2222u);
+    io.Fonts->SetTexID(kFontTex);
+
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    CHECK(dl != nullptr);
+    if (dl != nullptr) {
+        // Case 1: Empty draw list -> opaque off-screen draw emits canvas cmd, PopTextureID
+        // leaves font texture on CmdBuffer.back(), probe still resolves kCanvasTex.
+        const std::uint64_t got1 = vise_menu::probe_draw_list_canvas_texture_id(dl, [dl]() {
+            dl->AddImage(kCanvasTex, ImVec2(-4.0f, -4.0f), ImVec2(-3.0f, -3.0f),
+                         ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(0, 0, 0, 255));
+            return true;
+        });
+        CHECK(got1 == static_cast<std::uint64_t>(kCanvasTex));
+        CHECK(static_cast<std::uint64_t>(dl->CmdBuffer.back().GetTexID()) == static_cast<std::uint64_t>(kFontTex));
+
+        // Case 2: Non-empty draw list (prior draw calls already emitted).
+        dl->AddRectFilled(ImVec2(10.0f, 10.0f), ImVec2(40.0f, 40.0f), IM_COL32(255, 255, 255, 255));
+        const std::uint64_t got2 = vise_menu::probe_draw_list_canvas_texture_id(dl, [dl]() {
+            dl->AddImage(kCanvasTex, ImVec2(-4.0f, -4.0f), ImVec2(-3.0f, -3.0f),
+                         ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(0, 0, 0, 255));
+            return true;
+        });
+        CHECK(got2 == static_cast<std::uint64_t>(kCanvasTex));
+
+        // Case 3: Zero-alpha AddImage is skipped by ImGui -> probe returns 0 instead of leaking kFontTex.
+        const std::uint64_t got_zero_alpha = vise_menu::probe_draw_list_canvas_texture_id(dl, [dl]() {
+            dl->AddImage(kCanvasTex, ImVec2(-4.0f, -4.0f), ImVec2(-3.0f, -3.0f),
+                         ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(0, 0, 0, 0));
+            return true;
+        });
+        CHECK(got_zero_alpha == 0u);
+    }
+    ImGui::EndFrame();
+    ImGui::DestroyContext(ctx);
+
+    // Issue #684: Settings page exposes the "Gamepad Open Shortcut" toggle row independently of
+    // "Xbox Gamepad Navigation", and toggling it updates MenuSettings::gamepad_shortcut_enabled.
+    vise_menu::Trainer trainer;
+    const vise_menu::MenuPage settings = trainer.build_page("settings");
+    const auto it = std::find_if(settings.rows.begin(), settings.rows.end(), [](const vise_menu::MenuRow& r) {
+        return r.label == "Gamepad Open Shortcut";
+    });
+    CHECK(it != settings.rows.end());
+    if (it != settings.rows.end()) {
+        CHECK(it->kind == vise_menu::RowKind::Toggle);
+        CHECK(it->bool_val == true);
+        it->on_toggle(false);
+        CHECK(!trainer.menu_settings().gamepad_shortcut_enabled);
+        CHECK(trainer.menu_settings().gamepad_enabled);
+    }
+}
+
 int main() {
     // No PE at this address. The runtime must use Core's patched image directly.
     constexpr uintptr_t host_base = 0x170000000ull;
@@ -20707,6 +20782,7 @@ int main() {
     test_external_language_sync();
     test_weapon_loadout_attachment_preserve_and_restore();
     test_weapon_customizer_page_ui();
+    test_dx12_cjk_canvas_probe_and_gamepad_shortcut_row();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

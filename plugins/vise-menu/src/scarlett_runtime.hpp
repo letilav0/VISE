@@ -1017,6 +1017,7 @@ struct OutfitSlotStripResult {
     bool knocked_props = false;
     uint32_t inspected = 0u;
     uint32_t removed = 0u;
+    uint32_t base_parts_applied = 0u;
     uint32_t collection = 0xFFFFFFFFu;
     uint64_t request_lo = 0u;
     uint32_t request_hi = 0u;
@@ -1026,7 +1027,16 @@ struct OutfitSlotStripResult {
 
 [[nodiscard]] OutfitSlotStripResult strip_ped_outfit_slot(const natives::Invoker& inv,
                                                          vise::NativeHandle ped,
-                                                         uint32_t menu_tag_hash) noexcept;
+                                                         uint32_t menu_tag_hash,
+                                                         bool preserve_modeled_base_parts = true) noexcept;
+
+// Ensures a humanoid ped has visible modeled base anatomy items (bodynipples / bodygenitals)
+// equipped after stripping a top or bottom clothing layer, preserving any skin-matched anatomy
+// items already worn by the ped (e.g. nudist NPCs).
+[[nodiscard]] bool ensure_ped_modeled_base_parts(const natives::Invoker& inv,
+                                                 vise::NativeHandle ped,
+                                                 bool need_top,
+                                                 bool need_bottom) noexcept;
 
 // Reads the live outfit item hashes currently worn by `ped` from g_OutfitCollectionPool
 // via COPY_PED_OUTFIT_TO_COLLECTION without mutating the ped. Returns false offline or if
@@ -1103,6 +1113,13 @@ struct PedPoolSnapshot {
 
 // Resolves ped bodyType (0 if *(u32*)(modelInfo+0x264) == 0xF6A70676 else 1).
 [[nodiscard]] bool read_ped_body_type(vise::NativeHandle ped, uint32_t& out_body_type) noexcept;
+
+// Writes the CPedECS_C12 personality override slot (+0x60) and applies `personality_hash`
+// via the 1.0.2.1 core setter (0x00B4B170) without the IsPlayer guard in PED::_SET_PED_PERSONALITY.
+// Used when morphing into a humanoid NPC so player gun-holding animations, melee moveset,
+// and combat locomotion stay intact while keeping the NPC's 3D model and relationship group.
+[[nodiscard]] bool apply_player_personality_override(vise::NativeHandle ped,
+                                                     uint32_t personality_hash) noexcept;
 
 // SEH-guarded walk of COutfitManager::g_PresetOutfitCatalog (0x0AB567B8 / 0x0AB567C0).
 [[nodiscard]] std::vector<LiveOutfitPresetEntry> enumerate_loaded_outfit_presets(size_t max_entries = 256u) noexcept;

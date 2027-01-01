@@ -885,10 +885,19 @@ bool test_clancy_spin_detour()
     };
     Loaded native{};
     Loaded game{};
+    Loaded coroq_simd{};
+    Loaded coroq_exe{};
+    Loaded unrelated{};
     CHECK(load_as(L"clancy_native.dll", native));
     CHECK(load_as(L"clancy-game.exe", game));
+    CHECK(load_as(L"coroq_simd.dll", coroq_simd));
+    CHECK(load_as(L"Coroq.exe", coroq_exe));
+    CHECK(load_as(L"notcoroq.dll", unrelated));
     const auto* native_code = reinterpret_cast<const std::uint8_t*>(native.module) + 0x1000u;
     const auto* game_code = reinterpret_cast<const std::uint8_t*>(game.module) + 0x1000u;
+    const auto* coroq_simd_code = reinterpret_cast<const std::uint8_t*>(coroq_simd.module) + 0x1000u;
+    const auto* coroq_exe_code = reinterpret_cast<const std::uint8_t*>(coroq_exe.module) + 0x1000u;
+    const auto* unrelated_code = reinterpret_cast<const std::uint8_t*>(unrelated.module) + 0x1000u;
 
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
@@ -1027,6 +1036,21 @@ bool test_clancy_spin_detour()
     site[14] ^= 1u;
     CHECK(rejected());
 
+    // #763: COROQ_TTAS_SPINFIX=1 detours phone.lock into Coroq modules
+    // (coroq.exe, coroq_simd.dll, or any coroq* basename) while keeping tail validation.
+    write_ff25_inline(coroq_simd_code);
+    CHECK(accepted());
+    site[15] ^= 1u;
+    CHECK(rejected());
+
+    write_movabs(coroq_exe_code);
+    CHECK(accepted());
+    site[14] ^= 1u;
+    CHECK(rejected());
+
+    write_movabs(unrelated_code);
+    CHECK(rejected());
+
     write_movabs(reinterpret_cast<const void*>(&test_clancy_spin_detour));
     CHECK(rejected());
     const auto* kernel = reinterpret_cast<const void*>(
@@ -1041,16 +1065,16 @@ bool test_clancy_spin_detour()
     CHECK(stock.ok);
     CHECK(stock.rva("lock") == 0x1010u);
 
-    if (native.module != nullptr)
-        FreeLibrary(native.module);
-    if (game.module != nullptr)
-        FreeLibrary(game.module);
-    native.module = nullptr;
-    game.module = nullptr;
-    DeleteFileW(native.path.c_str());
-    DeleteFileW(game.path.c_str());
-    native.path.clear();
-    game.path.clear();
+    for (Loaded* loaded : {&native, &game, &coroq_simd, &coroq_exe, &unrelated}) {
+        if (loaded->module != nullptr) {
+            FreeLibrary(loaded->module);
+            loaded->module = nullptr;
+        }
+        if (!loaded->path.empty()) {
+            DeleteFileW(loaded->path.c_str());
+            loaded->path.clear();
+        }
+    }
     RemoveDirectoryW(dir.c_str());
     return true;
 }

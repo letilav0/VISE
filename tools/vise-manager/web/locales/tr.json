@@ -20,13 +20,11 @@
     "win.minimize": "Simge durumuna küçült",
     "win.maximize": "Ekranı kapla",
     "win.close": "Kapat",
-
     "self_update.ready": "VISE Manager güncellemesi hazır",
     "self_update.available": "VISE Manager {version} kullanılabilir",
     "self_update.update_restart": "Güncelle ve Yeniden Başlat",
     "self_update.view_release": "Sürümü Görüntüle",
     "self_update.dismiss": "Kapat",
-
     "busy.working": "İşleniyor...",
     "busy.idle": "Boşta",
     "busy.checking_updates": "Güncellemeler denetleniyor",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "VISE kaldırılıyor",
     "busy.updating_manager": "VISE Manager v{version} sürümüne güncelleniyor",
     "busy.installing_mod": "{name} kuruluyor",
-
     "hud.ready": "Hazır",
     "hud.latest_vise": "En son VISE {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "Dışa Aktar",
     "hud.level": "Düzey",
     "hud.action": "Eylem",
-
     "common.close": "Kapat",
     "common.cancel": "İptal",
     "common.done": "Tamam",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "{name} kuruldu ({detail})",
     "common.install_failed": "Kurulum başarısız",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "ADIM 1 / 3",
     "ob.step1.title": "GTA VI runner'ınızı bağlayın",
     "ob.step1.desc": "VIctory/Bogdy, VODKA, Darner, ReVictory veya özel GTA VI runner klasörünüzü seçin. Mevcut modlar, betikler ve vise.ini korunur.",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "Runner Klasörü Seç",
     "ob.select_folder": "Klasör Seç",
     "ob.step_aria": "Adım {step}",
-
     "play.installations": "Kurulumlar",
     "play.rescan": "Yeniden Tara",
     "play.add_folder": "+ Klasör Ekle",
@@ -181,7 +175,6 @@
     "play.stat_assets": "Modeller ve Varlıklar",
     "play.stat_conflicts": "Çakışmalar",
     "play.set_game_dir_failed": "Oyun klasörü ayarlanamadı",
-
     "mods.title": "Modlar",
     "mods.sub_default": "Kurulu eklentileri ve Luau betiklerini yönetin.",
     "mods.sub_select_install": "Modları yönetmek için Oyna sayfasından bir kurulum seçin.",
@@ -322,7 +315,6 @@
       "one": "{count} varlık",
       "other": "{count} varlık"
     },
-
     "hub.search_aria": "Hub'da ara",
     "hub.search_placeholder": "Mod ara...",
     "hub.category_aria": "Kategori",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "Popüler",
     "hub.sort_updated": "Güncellenen",
     "hub.sort_downloads": "İndirmeler",
+    "hub.filter_installed": "Yüklü",
+    "hub.update_badge": "Güncelleme",
+    "hub.installed_empty_title": "Yüklü Hub modu yok",
+    "hub.installed_empty_desc": "Seçili runner için Hub üzerinden yüklediğiniz modlar burada görünür.",
+    "hub.installed_count": {
+      "one": "{count} yüklü Hub modu",
+      "other": "{count} yüklü Hub modu"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} güncelleme mevcut",
+      "other": "{count} güncelleme mevcut"
+    },
     "hub.refresh_title": "Kataloğu yenile",
     "hub.source_select": "Oyna sayfasından bir kurulum seçin",
     "hub.loading": "Katalog yükleniyor...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "İndirme sırasında denetlenir",
     "hub.detail_changelog": "Değişiklik Günlüğü",
     "hub.detail_no_notes": "Sürüm notu yok.",
-
     "profiles.title": "Profiller",
     "profiles.view_aria": "Profiller görünümü",
     "profiles.view_profiles": "Profiller",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "Koleksiyon kurulumu başarısız",
     "profiles.collection_installed": "Koleksiyon kuruldu ve profil yakalandı",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} yuva",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "Yedek silindi",
     "saves.live_deleted": "Mevcut kayıtlar silindi",
     "saves.exported": "Kayıtlar dışa aktarıldı",
-
     "cfg.title": "Yapılandırma",
     "cfg.sub_prefix": "Yorumları veya biçimlendirmeyi kaybetmeden ",
     "cfg.sub_suffix": " dosyasını düzenleyin.",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "Oyun çalışırken değiştirilen .luau betiklerini otomatik olarak yeniden yükle.",
     "cfg.field.luau.max_scripts.title": "En fazla eşzamanlı betik",
     "cfg.field.luau.max_scripts.desc": "Oturum başına yüklenebilen en fazla Luau betiği sayısı.",
-
     "logs.title": "Tanılama Günlükleri",
     "logs.sub_prefix": "Canlı olarak ",
     "logs.sub_suffix": " dosyasını inceleyin veya temizlenmiş bir destek paketi dışa aktarın.",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "Aramanızı veya filtrenizi temizleyin.",
     "logs.footer_summary": "{shown} gösteriliyor · {errors} hata · {warnings} uyarı",
     "logs.exported": "{filename} dışa aktarıldı",
-
     "drop.kicker": "KURMAK İÇİN MODLARI BIRAKIN",
     "drop.desc": ".asi eklentileri · .luau betikleri · .dgtex dokuları · .vpatch.json · akış varlıkları · .zip paketleri",
-
     "drawer.title": "Etkinlik",
     "drawer.empty": "Henüz etkinlik kaydedilmedi.",
-
     "modal.default_title": "İletişim kutusu",
     "rn.title": "VISE {tag} Sürüm Notları",
     "rn.open_github": "GitHub'da Aç",
-
     "pref.title": "Tercihler",
     "pref.game_folder": "Oyun Klasörü",
     "pref.game_folder_desc": "İsteğe bağlı · game_scarlett_master.exe dosyasını içeren GTA VI 1.0.2.1 klasörünü seçin.",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "Gizli runner",
     "pref.settings_folder": "Ayarlar klasörü",
     "pref.settings_folder_desc": "manager-settings.json dosyasının saklandığı klasörü aç.",
-
     "av.title": "Antivirüs güncellemeyi engelledi",
     "av.intro": "İndirilen dosya bu sürümle yayınlanan sağlama toplamıyla eşleşiyor; bu nedenle büyük olasılıkla yanlış bir uyarıdır. VISE'a güveniyorsanız bu konumları dışlayın ve yeniden deneyin:",
     "av.step1": "Aşağıdan Dışlamaları aç seçeneğini seçin. Aynı ekrana Windows Güvenliği > Virüs ve tehdit koruması > Ayarları yönet > Dışlamalar ekle veya kaldır yolundan da ulaşabilirsiniz.",
@@ -611,7 +606,6 @@
     "av.try_again": "Yeniden Dene",
     "av.kind_folder": "Klasör",
     "av.kind_file": "Dosya",
-
     "dlg.select_runner": "GTA VI Runner Klasörünü Seç",
     "dlg.select_game": "GTA VI 1.0.2.1 Oyun Klasörünü Seç",
     "dlg.select_download_dir": "İndirme Klasörünü Seç",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "Hub koleksiyonu",
     "dlg.filter_linked": "Kayıtlı profil",
     "dlg.filter_profile": "Mod profili",
-
     "toast.update_check_failed": "Güncelleme denetimi başarısız: {error}",
     "toast.already_on_version": "{name} zaten VISE {version} sürümünde.",
     "toast.action_installed": "Kuruldu",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "Tüm kurulumlar zaten VISE {version} sürümünde.",
     "toast.uninstalled": "VISE {name} içinden kaldırıldı (modlar ve yapılandırma korundu).",
     "toast.hub_installed": "{name} kuruldu ({detail})",
-
     "uninstall.title": "VISE'ı Kaldır",
     "uninstall.confirm_prefix": "\"",
     "uninstall.confirm_suffix": "\" konumundan VISE çalışma zamanı DLL dosyaları kaldırılsın mı?",
     "uninstall.preserve_note": "vise.ini dosyanız, kullanıcı eklentileriniz, Luau betikleriniz ve mods/ klasörünüz korunur; yedeklenmiş xinput1_4.dll varsa geri yüklenir.",
-
     "gamepad.connected_ps": "PlayStation bağlandı — gezinmek için LB/RB veya D-Pad",
     "gamepad.connected_xbox": "Kumanda bağlandı — gezinmek için LB/RB veya D-Pad"
   }

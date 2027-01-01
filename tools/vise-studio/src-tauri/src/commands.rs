@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use crate::state::{DevBridgeConfig, StudioState, APP_VERSION};
 
 use serde::Serialize;
@@ -454,14 +455,27 @@ pub fn studio_bootstrap_owned(state: &crate::state::StudioState) -> BootstrapRes
 }
 
 #[tauri::command]
-pub fn studio_bootstrap(state: tauri::State<'_, crate::state::StudioState>) -> BootstrapResponse {
-    studio_bootstrap_owned(&state)
+pub async fn studio_bootstrap(
+    state: tauri::State<'_, crate::state::StudioState>,
+) -> Result<BootstrapResponse, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || studio_bootstrap_owned(&state))
+        .await
+        .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
-pub fn set_game_folder(path: String, state: tauri::State<'_, crate::state::StudioState>) -> Result<BootstrapResponse, String> {
-    crate::v3::set_game_dir(&state, Path::new(&path))?;
-    Ok(studio_bootstrap(state))
+pub async fn set_game_folder(
+    path: String,
+    state: tauri::State<'_, crate::state::StudioState>,
+) -> Result<BootstrapResponse, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::v3::set_game_dir(&state, Path::new(&path))?;
+        Ok(studio_bootstrap_owned(&state))
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 fn breadcrumbs(path: &Path) -> Vec<Crumb> {
@@ -515,45 +529,49 @@ fn parent_of(path: &Path) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn browse_directory(path: String) -> Result<DirectoryListing, String> {
-    let cwd = canonical_path(Path::new(&path))?;
-    if !cwd.is_dir() {
-        return Err(format!("not a folder: {}", cwd.display()));
-    }
-    let mut entries = Vec::new();
-    let rd = fs::read_dir(&cwd).map_err(|err| format!("{}: {err}", cwd.display()))?;
-    for item in rd.flatten() {
-        let name = item.file_name().to_string_lossy().into_owned();
-        if name == ".git" || name == "node_modules" || name == "target" {
-            continue;
+pub async fn browse_directory(path: String) -> Result<DirectoryListing, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cwd = canonical_path(Path::new(&path))?;
+        if !cwd.is_dir() {
+            return Err(format!("not a folder: {}", cwd.display()));
         }
-        let child = canonical_path(&item.path()).unwrap_or_else(|_| item.path());
-        let meta = match item.metadata() {
-            Ok(meta) => meta,
-            Err(_) => continue,
-        };
-        let is_dir = meta.is_dir();
-        let ext = if is_dir { String::new() } else { file_ext(&name) };
-        entries.push(DirEntryDto {
-            name,
-            path: display_path(&child),
-            is_dir,
-            ext: ext.clone(),
-            kind: kind_for(is_dir, &ext),
-            size: if is_dir { 0 } else { meta.len() },
+        let mut entries = Vec::new();
+        let rd = fs::read_dir(&cwd).map_err(|err| format!("{}: {err}", cwd.display()))?;
+        for item in rd.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name == ".git" || name == "node_modules" || name == "target" {
+                continue;
+            }
+            let child = canonical_path(&item.path()).unwrap_or_else(|_| item.path());
+            let meta = match item.metadata() {
+                Ok(meta) => meta,
+                Err(_) => continue,
+            };
+            let is_dir = meta.is_dir();
+            let ext = if is_dir { String::new() } else { file_ext(&name) };
+            entries.push(DirEntryDto {
+                name,
+                path: display_path(&child),
+                is_dir,
+                ext: ext.clone(),
+                kind: kind_for(is_dir, &ext),
+                size: if is_dir { 0 } else { meta.len() },
+            });
+        }
+        entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
         });
-    }
-    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => Ordering::Less,
-        (false, true) => Ordering::Greater,
-        _ => a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()),
-    });
-    Ok(DirectoryListing {
-        cwd: display_path(&cwd),
-        parent: parent_of(&cwd),
-        breadcrumbs: breadcrumbs(&cwd),
-        entries,
+        Ok(DirectoryListing {
+            cwd: display_path(&cwd),
+            parent: parent_of(&cwd),
+            breadcrumbs: breadcrumbs(&cwd),
+            entries,
+        })
     })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -754,19 +772,27 @@ fn cache_key(path: &Path) -> Result<String, String> {
     Ok(display_path(&canonical_path(path)?))
 }
 
+fn get_or_open_pool(cache: &TtpfCache, path: &str) -> Result<Arc<vise_ttpf::TtpfPool>, String> {
+    let key = cache_key(Path::new(path))?;
+    {
+        let pools = cache.0.lock().map_err(lock_err)?;
+        if let Some(pool) = pools.get(&key) {
+            return Ok(Arc::clone(pool));
+        }
+    }
+    let opened = Arc::new(vise_ttpf::TtpfPool::open(Path::new(&key)).map_err(e)?);
+    let mut pools = cache.0.lock().map_err(lock_err)?;
+    let pool = pools.entry(key).or_insert_with(|| Arc::clone(&opened));
+    Ok(Arc::clone(pool))
+}
+
 fn with_pool<T>(
     cache: &TtpfCache,
     path: &str,
     body: impl FnOnce(&vise_ttpf::TtpfPool) -> Result<T, String>,
 ) -> Result<T, String> {
-    let key = cache_key(Path::new(path))?;
-    let mut pools = cache.0.lock().map_err(lock_err)?;
-    if !pools.contains_key(&key) {
-        let pool = vise_ttpf::TtpfPool::open(Path::new(&key)).map_err(e)?;
-        pools.insert(key.clone(), pool);
-    }
-    let pool = pools.get(&key).ok_or_else(|| format!("pool missing: {key}"))?;
-    body(pool)
+    let pool = get_or_open_pool(cache, path)?;
+    body(&pool)
 }
 
 fn lossy_text(bytes: &[u8]) -> String {
@@ -793,7 +819,13 @@ fn note(slot: &mut Option<String>, err: impl ToString) {
 }
 
 #[tauri::command]
-pub fn inspect_asset(path: String) -> Result<AssetInspection, String> {
+pub async fn inspect_asset(path: String) -> Result<AssetInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_asset_sync(path))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+fn inspect_asset_sync(path: String) -> Result<AssetInspection, String> {
     let abs = canonical_path(Path::new(&path))?;
     if !abs.is_file() {
         return Err(format!("not a file: {}", abs.display()));
@@ -1032,23 +1064,27 @@ pub fn inspect_asset(path: String) -> Result<AssetInspection, String> {
 }
 
 #[tauri::command]
-pub fn read_file_hex(path: String, offset: u64, length: usize) -> Result<HexPage, String> {
-    let abs = canonical_path(Path::new(&path))?;
-    let total = fs::metadata(&abs).map_err(|err| err.to_string())?.len();
-    let length = length.min(HEX_PAGE_MAX);
-    let bytes = if offset >= total {
-        Vec::new()
-    } else if length <= 64 * 1024 && offset + length as u64 <= total {
-        read_hex_preview(&abs, offset, length).map_err(e)?
-    } else {
-        read_bounded(&abs, offset, length)?
-    };
-    Ok(HexPage {
-        path: display_path(&abs),
-        offset,
-        total_size: total,
-        bytes,
+pub async fn read_file_hex(path: String, offset: u64, length: usize) -> Result<HexPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let abs = canonical_path(Path::new(&path))?;
+        let total = fs::metadata(&abs).map_err(|err| err.to_string())?.len();
+        let length = length.min(HEX_PAGE_MAX);
+        let bytes = if offset >= total {
+            Vec::new()
+        } else if length <= 64 * 1024 && offset + length as u64 <= total {
+            read_hex_preview(&abs, offset, length).map_err(e)?
+        } else {
+            read_bounded(&abs, offset, length)?
+        };
+        Ok(HexPage {
+            path: display_path(&abs),
+            offset,
+            total_size: total,
+            bytes,
+        })
     })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -1073,14 +1109,20 @@ pub async fn list_ttpf_entries(
     let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         with_pool(&cache, &path, |pool| {
-            let mut cached = cache.1.lock().map_err(lock_err)?;
-            let formats = cached.entry(pool.info().path).or_insert_with(|| {
-                let (_, all) = pool.list_entries(0, usize::MAX, None, None);
-                let mut names: Vec<_> = all.into_iter().map(|entry| entry.format_name).collect();
-                names.sort();
-                names.dedup();
-                names
-            });
+            let pool_key = pool.info().path;
+            let formats = {
+                let cached = cache.1.lock().map_err(lock_err)?;
+                cached.get(&pool_key).cloned()
+            };
+            let formats = match formats {
+                Some(names) => names,
+                None => {
+                    let names = pool.format_names();
+                    let mut cached = cache.1.lock().map_err(lock_err)?;
+                    cached.entry(pool_key).or_insert_with(|| names.clone());
+                    names
+                }
+            };
             let (total, page) = pool.list_entries(
                 offset,
                 limit,
@@ -1091,7 +1133,7 @@ pub async fn list_ttpf_entries(
                 total,
                 offset,
                 limit,
-                formats: formats.clone(),
+                formats,
                 entries: page.iter().map(entry_dto).collect(),
             })
         })
@@ -1145,29 +1187,59 @@ pub async fn decode_ttpf_entry_vimg1(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-#[tauri::command]
-pub fn load_image_vimg1(path: String) -> Result<tauri::ipc::Response, String> {
-    let abs = canonical_path(Path::new(&path))?;
-    let ext = file_ext(abs.file_name().and_then(|s| s.to_str()).unwrap_or(""));
-    let (width, height, format, rgba) = if ext == "dgtex" {
-        let bytes = fs::read(&abs).map_err(|err| format!("{}: {err}", abs.display()))?;
-        let image = decode_dgtex_to_rgba(&bytes).map_err(e)?;
-        let format = read_dgtex(&bytes)
-            .ok()
-            .map(|file| {
-                let (_, _, _, format, _, _, _, _) = descriptor_fields(&file.record);
-                dxgi_label(format)
-            })
-            .unwrap_or_else(|| image.codec.clone());
-        (image.width, image.height, format, image.rgba)
-    } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga") {
-        let image = image::open(&abs).map_err(|err| err.to_string())?.to_rgba8();
-        let (width, height) = image.dimensions();
-        (width, height, "RGBA8".into(), image.into_raw())
-    } else {
-        return Err(format!("cannot decode '{ext}' as an image"));
+pub(crate) fn resize_rgba_to_max_dim(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    max_dim: Option<u32>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let Some(cap) = max_dim.filter(|&c| c > 0) else {
+        return Ok((width, height, rgba));
     };
-    Ok(tauri::ipc::Response::new(pack_vimg1(width, height, 0, 1, &format, &rgba)))
+    if width.max(height) <= cap {
+        return Ok((width, height, rgba));
+    }
+    let img = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or("invalid decoded image dimensions")?;
+    let factor = cap as f32 / width.max(height) as f32;
+    let nw = ((width as f32 * factor).round() as u32).max(1).min(cap);
+    let nh = ((height as f32 * factor).round() as u32).max(1).min(cap);
+    let resized = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+    Ok((resized.width(), resized.height(), resized.into_raw()))
+}
+
+#[tauri::command]
+pub async fn load_image_vimg1(
+    path: String,
+    max_dim: Option<u32>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let abs = canonical_path(Path::new(&path))?;
+        let ext = file_ext(abs.file_name().and_then(|s| s.to_str()).unwrap_or(""));
+        let (width, height, format, rgba) = if ext == "dgtex" {
+            let bytes = fs::read(&abs).map_err(|err| format!("{}: {err}", abs.display()))?;
+            let image = decode_dgtex_to_rgba(&bytes).map_err(e)?;
+            let format = read_dgtex(&bytes)
+                .ok()
+                .map(|file| {
+                    let (_, _, _, format, _, _, _, _) = descriptor_fields(&file.record);
+                    dxgi_label(format)
+                })
+                .unwrap_or_else(|| image.codec.clone());
+            (image.width, image.height, format, image.rgba)
+        } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tga") {
+            let image = image::open(&abs).map_err(|err| err.to_string())?.to_rgba8();
+            let (width, height) = image.dimensions();
+            (width, height, "RGBA8".into(), image.into_raw())
+        } else {
+            return Err(format!("cannot decode '{ext}' as an image"));
+        };
+        let (width, height, rgba) = resize_rgba_to_max_dim(width, height, rgba, max_dim)?;
+        Ok::<_, String>(pack_vimg1(width, height, 0, 1, &format, &rgba))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 pub(crate) fn save_dialog(title: &str, file_name: &str, filter_name: &str, ext: &str) -> Option<PathBuf> {
@@ -1188,18 +1260,24 @@ fn write_png(path: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn export_ttpf_png(
+pub async fn export_ttpf_png(
     path: String,
     index: usize,
     mip_level: Option<u8>,
     out_path: Option<String>,
     cache: State<'_, TtpfCache>,
 ) -> Result<ExportResult, String> {
-    let image = with_pool(&cache, &path, |pool| pool.decode_rgba(index, mip_level, None).map_err(e))?;
-    let key = with_pool(&cache, &path, |pool| {
-        let (_, page) = pool.list_entries(index, 1, None, None);
-        Ok(page.first().map(|e| hex64(e.key)).unwrap_or_else(|| format!("tex_{index}")))
-    })?;
+    let cache = cache.inner().clone();
+    let (image, key) = tauri::async_runtime::spawn_blocking(move || {
+        with_pool(&cache, &path, |pool| {
+            let image = pool.decode_rgba(index, mip_level, None).map_err(e)?;
+            let (_, page) = pool.list_entries(index, 1, None, None);
+            let key = page.first().map(|e| hex64(e.key)).unwrap_or_else(|| format!("tex_{index}"));
+            Ok((image, key))
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     let dest = match out_path {
         Some(path) => PathBuf::from(path),
         None => {
@@ -1214,33 +1292,42 @@ pub fn export_ttpf_png(
             picked
         }
     };
-    write_png(&dest, &image.rgba, image.width, image.height)?;
+    let (w, h) = (image.width, image.height);
+    let shown = display_path(&dest);
+    tauri::async_runtime::spawn_blocking(move || write_png(&dest, &image.rgba, w, h))
+        .await
+        .map_err(|err| err.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(display_path(&dest)),
-        width: image.width,
-        height: image.height,
+        path: Some(shown),
+        width: w,
+        height: h,
     })
 }
 
 #[tauri::command]
-pub fn encode_dgtex_file(
+pub async fn encode_dgtex_file(
     png_path: String,
     format: String,
     pool: String,
     key_hex: String,
     out_path: Option<String>,
 ) -> Result<ExportResult, String> {
-    let src = canonical_path(Path::new(&png_path))?;
-    let image = image::open(&src).map_err(e)?.to_rgba8();
-    let (width, height) = image.dimensions();
-    let dxgi = parse_format(&format)?;
-    let key = parse_key_hex(&key_hex)?;
-    let bytes = rgba_to_dgtex(&image.into_raw(), width, height, dxgi, ACTION_REPLACE, key, &pool, 0).map_err(e)?;
+    let (stem, width, height, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        let src = canonical_path(Path::new(&png_path))?;
+        let image = image::open(&src).map_err(e)?.to_rgba8();
+        let (width, height) = image.dimensions();
+        let dxgi = parse_format(&format)?;
+        let key = parse_key_hex(&key_hex)?;
+        let bytes = rgba_to_dgtex(&image.into_raw(), width, height, dxgi, ACTION_REPLACE, key, &pool, 0).map_err(e)?;
+        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("texture").to_string();
+        Ok::<_, String>((stem, width, height, bytes))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     let dest = match out_path {
         Some(path) => PathBuf::from(path),
         None => {
-            let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("texture");
             let Some(picked) = save_dialog("Save dgtex", &format!("{stem}.dgtex"), "dgtex", "dgtex") else {
                 return Ok(ExportResult {
                     saved: false,
@@ -1252,15 +1339,20 @@ pub fn encode_dgtex_file(
             picked
         }
     };
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    let shown = display_path(&dest);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+            }
         }
-    }
-    fs::write(&dest, bytes).map_err(|err| err.to_string())?;
+        fs::write(&dest, bytes).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(display_path(&dest)),
+        path: Some(shown),
         width,
         height,
     })
@@ -1303,22 +1395,31 @@ fn box_from_bounds(name: &str, min: [f32; 3], max: [f32; 3]) -> Result<MeshBuffe
 }
 
 #[tauri::command]
-pub fn load_mesh_vmesh1(path: String) -> Result<tauri::ipc::Response, String> {
-    let abs = canonical_path(Path::new(&path))?;
-    let mesh = mesh_from_path(&abs)?;
-    let bytes = mesh.to_vmesh1_bytes().map_err(e)?;
+pub async fn load_mesh_vmesh1(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let abs = canonical_path(Path::new(&path))?;
+        let mesh = mesh_from_path(&abs)?;
+        mesh.to_vmesh1_bytes().map_err(e)
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
-pub fn export_mesh_glb(source_path: String, out_path: Option<String>) -> Result<ExportResult, String> {
-    let abs = canonical_path(Path::new(&source_path))?;
-    let mesh = mesh_from_path(&abs)?;
-    let bytes = export_glb(&mesh).map_err(e)?;
+pub async fn export_mesh_glb(source_path: String, out_path: Option<String>) -> Result<ExportResult, String> {
+    let (stem, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        let abs = canonical_path(Path::new(&source_path))?;
+        let mesh = mesh_from_path(&abs)?;
+        let bytes = export_glb(&mesh).map_err(e)?;
+        let stem = abs.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh").to_string();
+        Ok::<_, String>((stem, bytes))
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     let dest = match out_path {
         Some(path) => PathBuf::from(path),
         None => {
-            let stem = abs.file_stem().and_then(|s| s.to_str()).unwrap_or("mesh");
             let Some(picked) = save_dialog("Save GLB", &format!("{stem}.glb"), "glTF", "glb") else {
                 return Ok(ExportResult {
                     saved: false,
@@ -1330,15 +1431,20 @@ pub fn export_mesh_glb(source_path: String, out_path: Option<String>) -> Result<
             picked
         }
     };
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    let shown = display_path(&dest);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+            }
         }
-    }
-    fs::write(&dest, &bytes).map_err(|err| err.to_string())?;
+        fs::write(&dest, &bytes).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(display_path(&dest)),
+        path: Some(shown),
         width: 0,
         height: 0,
     })
@@ -1527,7 +1633,7 @@ pub fn run_self_test() -> Result<String, String> {
 
     let anim = Path::new(r"F:\gta6\GTA6.Xbox.v1.0.2.1-CYBERLEEK\anim.rpf");
     if anim.is_file() {
-        let inspected = inspect_asset(display_path(anim))?;
+        let inspected = inspect_asset_sync(display_path(anim))?;
         let rpf = inspected.rpf.as_ref().ok_or("anim.rpf missing rpf block")?;
         if inspected.magic.as_deref() != Some("9FPR") || rpf.entry_count != 265 || rpf.nested_archives.len() != 7 {
             return Err(format!(

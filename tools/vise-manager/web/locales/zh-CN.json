@@ -20,13 +20,11 @@
     "win.minimize": "最小化",
     "win.maximize": "最大化",
     "win.close": "关闭",
-
     "self_update.ready": "VISE Manager 有可用更新",
     "self_update.available": "发现 VISE Manager 新版本 {version}",
     "self_update.update_restart": "更新并重启",
     "self_update.view_release": "查看发布页",
     "self_update.dismiss": "忽略",
-
     "busy.working": "处理中...",
     "busy.idle": "空闲",
     "busy.checking_updates": "正在检查更新",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "正在卸载 VISE",
     "busy.updating_manager": "正在将 VISE Manager 更新至 v{version}",
     "busy.installing_mod": "正在安装 {name}",
-
     "hud.ready": "就绪",
     "hud.latest_vise": "最新 VISE {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "导出",
     "hud.level": "级别",
     "hud.action": "操作",
-
     "common.close": "关闭",
     "common.cancel": "取消",
     "common.done": "完成",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "已安装 {name}（{detail}）",
     "common.install_failed": "安装失败",
     "common.error_with_file": "{file}：{error}",
-
     "ob.step1.kicker": "第 1 步 / 共 3 步",
     "ob.step1.title": "连接你的 GTA VI 运行器",
     "ob.step1.desc": "选择 VIctory/Bogdy、VODKA、Darner、ReVictory 或自定义 GTA VI 运行器目录。原有模组、脚本和 vise.ini 都会完整保留。",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "选择运行器文件夹",
     "ob.select_folder": "选择文件夹",
     "ob.step_aria": "第 {step} 步",
-
     "play.installations": "运行器列表",
     "play.rescan": "重新扫描",
     "play.add_folder": "+ 添加文件夹",
@@ -181,7 +175,6 @@
     "play.stat_assets": "模型与资源",
     "play.stat_conflicts": "冲突",
     "play.set_game_dir_failed": "无法设置游戏目录",
-
     "mods.title": "模组",
     "mods.sub_default": "管理已安装的插件与 Luau 脚本。",
     "mods.sub_select_install": "请先在“开始游戏”页面选择一个安装以管理模组。",
@@ -322,7 +315,6 @@
       "one": "{count} 个资源",
       "other": "{count} 个资源"
     },
-
     "hub.search_aria": "搜索模组中心",
     "hub.search_placeholder": "搜索模组...",
     "hub.category_aria": "分类",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "热门",
     "hub.sort_updated": "最近更新",
     "hub.sort_downloads": "下载量",
+    "hub.filter_installed": "已安装",
+    "hub.update_badge": "可更新",
+    "hub.installed_empty_title": "尚未安装 Hub 模组",
+    "hub.installed_empty_desc": "从模组中心安装到当前运行器的模组会显示在这里。",
+    "hub.installed_count": {
+      "one": "已安装 {count} 个 Hub 模组",
+      "other": "已安装 {count} 个 Hub 模组"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} 个更新可用",
+      "other": "{count} 个更新可用"
+    },
     "hub.refresh_title": "刷新目录",
     "hub.source_select": "请先在“开始游戏”页面选择安装",
     "hub.loading": "正在加载目录...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "下载时校验",
     "hub.detail_changelog": "更新日志",
     "hub.detail_no_notes": "暂无更新说明。",
-
     "profiles.title": "配置方案",
     "profiles.view_aria": "配置方案视图",
     "profiles.view_profiles": "配置方案",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "合集安装失败",
     "profiles.collection_installed": "合集已安装并保存配置方案",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} 个存档槽",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "备份已删除",
     "saves.live_deleted": "当前存档已删除",
     "saves.exported": "存档已导出",
-
     "cfg.title": "配置",
     "cfg.sub_prefix": "编辑 ",
     "cfg.sub_suffix": "，完整保留原有注释与排版。",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "游戏运行期间自动重新加载修改过的 .luau 脚本。",
     "cfg.field.luau.max_scripts.title": "最大并发脚本数",
     "cfg.field.luau.max_scripts.desc": "单次会话允许加载的 Luau 脚本数量上限。",
-
     "logs.title": "诊断日志",
     "logs.sub_prefix": "实时查看 ",
     "logs.sub_suffix": " 或导出脱敏后的支持包。",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "请尝试清空搜索词或调整级别筛选。",
     "logs.footer_summary": "显示 {shown} 条 · {errors} 个错误 · {warnings} 个警告",
     "logs.exported": "已导出 {filename}",
-
     "drop.kicker": "释放鼠标以安装模组",
     "drop.desc": ".asi 插件 · .luau 脚本 · .dgtex 贴图 · .vpatch.json · 流式资源 · .zip 压缩包",
-
     "drawer.title": "活动日志",
     "drawer.empty": "暂无活动记录。",
-
     "modal.default_title": "对话框",
     "rn.title": "VISE {tag} 更新说明",
     "rn.open_github": "在 GitHub 上查看",
-
     "pref.title": "偏好设置",
     "pref.game_folder": "游戏目录",
     "pref.game_folder_desc": "可选 · 选择包含 game_scarlett_master.exe 的 GTA VI 1.0.2.1 文件夹。",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "已隐藏的运行器",
     "pref.settings_folder": "设置文件夹",
     "pref.settings_folder_desc": "打开存放 manager-settings.json 的文件夹。",
-
     "av.title": "杀毒软件拦截了更新",
     "av.intro": "下载文件与官方发布的校验和完全一致，这大概率是误报。如果你信任 VISE，可将以下位置加入排除项后重试：",
     "av.step1": "点击下方的“打开排除项”。也可以手动进入：Windows 安全中心 > 病毒和威胁防护 > 管理设置 > 添加或删除排除项。",
@@ -611,7 +606,6 @@
     "av.try_again": "重试",
     "av.kind_folder": "文件夹",
     "av.kind_file": "文件",
-
     "dlg.select_runner": "选择 GTA VI 运行器文件夹",
     "dlg.select_game": "选择 GTA VI 1.0.2.1 游戏目录",
     "dlg.select_download_dir": "选择下载文件夹",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "模组中心合集",
     "dlg.filter_linked": "含存档的配置方案",
     "dlg.filter_profile": "模组配置方案",
-
     "toast.update_check_failed": "检查更新失败：{error}",
     "toast.already_on_version": "{name} 已是 VISE {version}。",
     "toast.action_installed": "安装",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "所有安装均已是 VISE {version}。",
     "toast.uninstalled": "已从 {name} 卸载 VISE（已保留模组与配置）。",
     "toast.hub_installed": "已安装 {name}（{detail}）",
-
     "uninstall.title": "卸载 VISE",
     "uninstall.confirm_prefix": "确定从 ",
     "uninstall.confirm_suffix": " 移除 VISE 运行时 DLL 吗？",
     "uninstall.preserve_note": "你的 vise.ini、用户插件、Luau 脚本以及 mods/ 文件夹都将保留，先前备份的 xinput1_4.dll 也会恢复。",
-
     "gamepad.connected_ps": "已连接 PlayStation 手柄 — 可用 L1/R1 或十字键导航",
     "gamepad.connected_xbox": "已连接手柄 — 可用 LB/RB 或十字键导航"
   }

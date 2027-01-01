@@ -20,13 +20,11 @@
     "win.minimize": "Minimieren",
     "win.maximize": "Maximieren",
     "win.close": "Schließen",
-
     "self_update.ready": "Update für VISE Manager bereit",
     "self_update.available": "VISE Manager {version} ist verfügbar",
     "self_update.update_restart": "Aktualisieren & neu starten",
     "self_update.view_release": "Release ansehen",
     "self_update.dismiss": "Schließen",
-
     "busy.working": "Wird verarbeitet...",
     "busy.idle": "Bereit",
     "busy.checking_updates": "Suche nach Updates",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "VISE wird deinstalliert",
     "busy.updating_manager": "VISE Manager wird auf v{version} aktualisiert",
     "busy.installing_mod": "{name} wird installiert",
-
     "hud.ready": "Bereit",
     "hud.latest_vise": "Neuestes VISE {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "Exportieren",
     "hud.level": "Stufe",
     "hud.action": "Aktion",
-
     "common.close": "Schließen",
     "common.cancel": "Abbrechen",
     "common.done": "Fertig",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "{name} installiert ({detail})",
     "common.install_failed": "Installation fehlgeschlagen",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "SCHRITT 1 VON 3",
     "ob.step1.title": "GTA VI-Runner verbinden",
     "ob.step1.desc": "Wählen Sie Ihren Runner-Ordner für VIctory/Bogdy, VODKA, Darner, ReVictory oder eine eigene GTA VI-Konfiguration. Vorhandene Mods, Skripte und vise.ini bleiben erhalten.",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "Runner-Ordner auswählen",
     "ob.select_folder": "Ordner auswählen",
     "ob.step_aria": "Schritt {step}",
-
     "play.installations": "Installationen",
     "play.rescan": "Neu scannen",
     "play.add_folder": "+ Ordner hinzufügen",
@@ -181,7 +175,6 @@
     "play.stat_assets": "Modelle & Assets",
     "play.stat_conflicts": "Konflikte",
     "play.set_game_dir_failed": "Spielordner konnte nicht festgelegt werden",
-
     "mods.title": "Mods",
     "mods.sub_default": "Installierte Plugins und Luau-Skripte verwalten.",
     "mods.sub_select_install": "Wählen Sie unter Spielen eine Installation, um Mods zu verwalten.",
@@ -322,7 +315,6 @@
       "one": "{count} Asset",
       "other": "{count} Assets"
     },
-
     "hub.search_aria": "Hub durchsuchen",
     "hub.search_placeholder": "Mods suchen...",
     "hub.category_aria": "Kategorie",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "Angesagt",
     "hub.sort_updated": "Aktualisiert",
     "hub.sort_downloads": "Downloads",
+    "hub.filter_installed": "Installiert",
+    "hub.update_badge": "Update",
+    "hub.installed_empty_title": "Keine installierten Hub-Mods",
+    "hub.installed_empty_desc": "Mods, die du aus dem Hub für diesen Runner installierst, erscheinen hier.",
+    "hub.installed_count": {
+      "one": "{count} installierte Hub-Mod",
+      "other": "{count} installierte Hub-Mods"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} Update verfügbar",
+      "other": "{count} Updates verfügbar"
+    },
     "hub.refresh_title": "Katalog aktualisieren",
     "hub.source_select": "Installation unter Spielen auswählen",
     "hub.loading": "Katalog wird geladen...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "Beim Download geprüft",
     "hub.detail_changelog": "Änderungsprotokoll",
     "hub.detail_no_notes": "Keine Versionshinweise.",
-
     "profiles.title": "Profile",
     "profiles.view_aria": "Profilansicht",
     "profiles.view_profiles": "Profile",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "Installation der Sammlung fehlgeschlagen",
     "profiles.collection_installed": "Sammlung installiert und übernommen",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} Slot",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "Sicherung gelöscht",
     "saves.live_deleted": "Aktive Spielstände gelöscht",
     "saves.exported": "Spielstände exportiert",
-
     "cfg.title": "Konfiguration",
     "cfg.sub_prefix": "Datei ",
     "cfg.sub_suffix": " bearbeiten, ohne Kommentare oder Formatierung zu verlieren.",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "Lädt geänderte .luau-Skripte automatisch im laufenden Spiel neu.",
     "cfg.field.luau.max_scripts.title": "Max. gleichzeitige Skripte",
     "cfg.field.luau.max_scripts.desc": "Obergrenze für geladene Luau-Skripte pro Sitzung.",
-
     "logs.title": "Diagnoseprotokolle",
     "logs.sub_prefix": "Datei ",
     "logs.sub_suffix": " live prüfen oder ein bereinigtes Support-Paket exportieren.",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "Leeren Sie Ihre Suche oder Ihren Filter.",
     "logs.footer_summary": "{shown} angezeigt · {errors} Fehler · {warnings} Warnungen",
     "logs.exported": "{filename} exportiert",
-
     "drop.kicker": "MODS ZUM INSTALLIEREN ABLEGEN",
     "drop.desc": ".asi-Plugins · .luau-Skripte · .dgtex-Texturen · .vpatch.json · Streaming-Assets · .zip-Pakete",
-
     "drawer.title": "Aktivität",
     "drawer.empty": "Noch keine Aktivitäten protokolliert.",
-
     "modal.default_title": "Dialog",
     "rn.title": "VISE {tag} Versionshinweise",
     "rn.open_github": "Auf GitHub öffnen",
-
     "pref.title": "Einstellungen",
     "pref.game_folder": "Spielordner",
     "pref.game_folder_desc": "Optional · Wählen Sie den GTA VI 1.0.2.1-Ordner mit game_scarlett_master.exe.",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "Ausgeblendeter Runner",
     "pref.settings_folder": "Einstellungsordner",
     "pref.settings_folder_desc": "Ordner mit manager-settings.json öffnen.",
-
     "av.title": "Antivirus hat das Update blockiert",
     "av.intro": "Der Download entspricht der mit diesem Release veröffentlichten Prüfsumme — wahrscheinlich ein Fehlalarm. Wenn Sie VISE vertrauen, schließen Sie diese Orte aus und versuchen Sie es erneut:",
     "av.step1": "Wählen Sie unten Ausschlüsse öffnen. Sie finden die Einstellung auch unter Windows-Sicherheit > Viren- & Bedrohungsschutz > Einstellungen verwalten > Ausschlüsse hinzufügen oder entfernen.",
@@ -611,7 +606,6 @@
     "av.try_again": "Erneut versuchen",
     "av.kind_folder": "Ordner",
     "av.kind_file": "Datei",
-
     "dlg.select_runner": "GTA VI-Runner-Ordner auswählen",
     "dlg.select_game": "GTA VI 1.0.2.1-Spielordner auswählen",
     "dlg.select_download_dir": "Download-Ordner auswählen",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "Hub-Sammlung",
     "dlg.filter_linked": "Profil mit Spielständen",
     "dlg.filter_profile": "Mod-Profil",
-
     "toast.update_check_failed": "Update-Prüfung fehlgeschlagen: {error}",
     "toast.already_on_version": "{name} nutzt bereits VISE {version}.",
     "toast.action_installed": "Installiert",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "Alle Installationen nutzen bereits VISE {version}.",
     "toast.uninstalled": "VISE aus {name} deinstalliert (Mods & Konfig erhalten).",
     "toast.hub_installed": "{name} installiert ({detail})",
-
     "uninstall.title": "VISE deinstallieren",
     "uninstall.confirm_prefix": "VISE-Laufzeit-DLLs aus ",
     "uninstall.confirm_suffix": " entfernen?",
     "uninstall.preserve_note": "Ihre vise.ini, Benutzer-Plugins, Luau-Skripte und der Ordner mods/ bleiben erhalten, und eine gesicherte xinput1_4.dll wird wiederhergestellt.",
-
     "gamepad.connected_ps": "PlayStation verbunden — LB/RB oder Steuerkreuz zum Navigieren",
     "gamepad.connected_xbox": "Controller verbunden — LB/RB oder Steuerkreuz zum Navigieren"
   }

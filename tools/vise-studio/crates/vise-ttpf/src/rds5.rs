@@ -102,13 +102,31 @@ pub fn descriptor_fields(desc: &[u8; 16]) -> (u32, u32, u32, u32, u32, u32, u32,
     (width, height, mips, format, depth, dimension, mode, base)
 }
 
+/// Split a mip count into `(base, extra)`.
+///
+/// The high nibble of dword 0 is the base count. The low 3 bits of dword 1
+/// are extra levels and also `non_tail`: the game will not place an earlier
+/// level in the shared tail. Counts that fit in the nibble (`1..=15`, every
+/// legal 2D chain up to 16384²) keep `extra` at 0 so the tail starts where
+/// the geometry says. Longer counts spill into `extra` (at most 7) so the
+/// sum still round-trips instead of wrapping the nibble.
+pub fn split_mip_count(mips: u32) -> (u32, u32) {
+    let clamped = mips.min(22);
+    if clamped <= 15 {
+        (clamped, 0)
+    } else {
+        let extra = (clamped - 15).min(7);
+        (clamped - extra, extra)
+    }
+}
+
 pub fn pack_descriptor(width: u32, height: u32, mips: u32, format: u32, mode: u32, base_pages: u32) -> [u8; 16] {
-    // The descriptor sums the two fields. Keep the first seven levels in b.
-    let mip_low = mips.min(7);
-    let mip_high = mips - mip_low;
-    let a = (width - 1) & 0x3FFF | (((height - 1) & 0x3FFF) << 14) | ((mip_high & 0xF) << 28);
-    let b = mip_low | ((format & 0x7F) << 3) | (0u32 << 10) | (1u32 << 21) | (mode << 23);
-    let c = base_pages & 0x1FFFFF;
+    let (mip_high, mip_low) = split_mip_count(mips);
+    let a = (width.saturating_sub(1) & 0x3FFF)
+        | ((height.saturating_sub(1) & 0x3FFF) << 14)
+        | ((mip_high & 0xF) << 28);
+    let b = (mip_low & 7) | ((format & 0x7F) << 3) | (1u32 << 21) | (mode << 23);
+    let c = base_pages & 0x1F_FFFF;
     let mut rec = [0u8; 16];
     rec[0..4].copy_from_slice(&a.to_le_bytes());
     rec[4..8].copy_from_slice(&b.to_le_bytes());
@@ -116,21 +134,38 @@ pub fn pack_descriptor(width: u32, height: u32, mips: u32, format: u32, mode: u3
     rec
 }
 
+/// Low 3 bits of an ETPF descriptor: extra levels / `non_tail`.
+pub fn descriptor_non_tail(desc: &[u8; 16]) -> u32 {
+    u32::from_le_bytes(desc[4..8].try_into().unwrap()) & 7
+}
+
 #[test]
 fn descriptor_round_trips_mip_counts() {
     for mips in 1..=15 {
         let record = pack_descriptor(16384, 256, mips, 71, 2, 1);
         assert_eq!(descriptor_fields(&record), (16384, 256, mips, 71, 1, 1, 2, Some(4096)));
+        let a = u32::from_le_bytes(record[0..4].try_into().unwrap());
+        let b = u32::from_le_bytes(record[4..8].try_into().unwrap());
+        // 2K/4K chains (11..=13) must not spill into non_tail. non_tail = 7
+        // pushes the tail past the real mip-0 boundary.
+        assert_eq!(a >> 28, mips, "base nibble");
+        assert_eq!(b & 7, 0, "non_tail");
     }
+    for mips in 16..=22 {
+        let record = pack_descriptor(4, 4, mips, 71, 0, 0);
+        assert_eq!(descriptor_fields(&record).2, mips);
+    }
+    // 23 cannot be represented (15 + 7). The nibble saturates rather than wrapping to a small count.
+    assert_eq!(descriptor_fields(&pack_descriptor(4, 4, 23, 71, 0, 0)).2, 22);
 }
 
-fn allocation_size(width: u32, height: u32, mips: u32, format: u32, mode: u32) -> u64 {
+fn allocation_size(width: u32, height: u32, mips: u32, format: u32, mode: u32, non_tail: u32) -> u64 {
     let Some(element) = swizzle::element_bytes(format) else {
         return 0;
     };
     let block = if swizzle::is_block_format(format) { 4 } else { 1 };
     let tile = swizzle::tile_for_mode(mode);
-    match swizzle::layout(width, height, mips.max(1), element, block, tile) {
+    match swizzle::layout_with_non_tail(width, height, mips.max(1), element, block, tile, non_tail) {
         Ok(Layout { size, .. }) => size as u64,
         Err(_) => 0,
     }
@@ -211,7 +246,8 @@ pub fn inspect_ttpf(bytes: &[u8]) -> StudioResult<TtpInspect> {
             return Err(StudioError::invalid_format("ETPF keys are not sorted"));
         }
         let (width, height, mip_count, format, depth, dimension, mode, base) = descriptor_fields(&record);
-        let data_size = allocation_size(width, height, mip_count, format, mode);
+        let non_tail = descriptor_non_tail(&record);
+        let data_size = allocation_size(width, height, mip_count, format, mode, non_tail);
         textures.push(EtpfTexture {
             key,
             width,

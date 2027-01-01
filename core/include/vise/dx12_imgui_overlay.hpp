@@ -258,6 +258,15 @@ constexpr std::uint64_t overlay_required_fence_for_frame(
     return latest_submitted_fence >= slot_fence ? latest_submitted_fence : slot_fence;
 }
 
+// Only drop per-slot command-allocator fence watermarks when wait_for_gpu()
+// actually drained the queue; if a wait timed out or failed on a stalled or
+// frame-gen proxy queue, leaving the watermarks intact prevents resetting an
+// allocator the GPU is still executing.
+constexpr bool should_clear_overlay_fences_after_wait(HRESULT wait_hr) noexcept
+{
+    return SUCCEEDED(wait_hr);
+}
+
 // A canvas upload buffer is marked with the fence value its frame will signal while that
 // frame is still being recorded. It is free once the GPU has passed that value. A value
 // above the latest submitted one belongs to a frame that was dropped before it reached the
@@ -313,6 +322,19 @@ constexpr SwapChainRebindAction classify_swapchain_rebind(
         consecutive_candidate_hits >= kSwapChainRebindConfirmCount)
         return SwapChainRebindAction::rebind;
     return SwapChainRebindAction::ignore;
+}
+
+// Rebind candidates must either target the same HWND or be a composition
+// swapchain (OutputWindow == nullptr, e.g. CreateSwapChainForComposition)
+// while the currently bound game HWND is still alive.
+constexpr bool swapchain_rebind_output_matches(
+    bool incoming_has_hwnd,
+    bool same_hwnd,
+    bool bound_hwnd_valid) noexcept
+{
+    if (incoming_has_hwnd)
+        return same_hwnd;
+    return bound_hwnd_valid;
 }
 
 // Wait briefly for the Present thread's own DIRECT ExecuteCommandLists

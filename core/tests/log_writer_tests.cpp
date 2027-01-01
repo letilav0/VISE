@@ -213,6 +213,45 @@ int fallback_fails_cleanly_when_all_unopenable()
 }
 
 #if defined(_WIN32)
+int fallback_handles_readonly_primary_file_without_blocking()
+{
+    std::error_code ec;
+    const auto primary = temp_log("readonly_primary.log");
+    const auto fallback = temp_log("readonly_fallback.log");
+    SetFileAttributesW(primary.c_str(), FILE_ATTRIBUTE_NORMAL);
+    std::filesystem::remove(primary, ec);
+    std::filesystem::remove(fallback, ec);
+    {
+        std::ofstream seed(primary, std::ios::binary | std::ios::trunc);
+        seed << "locked";
+    }
+    CHECK(SetFileAttributesW(primary.c_str(), FILE_ATTRIBUTE_READONLY) != 0);
+
+    LogWriter w;
+    std::filesystem::path opened;
+    CHECK(w.open_with_fallbacks({primary, fallback}, &opened));
+    CHECK(w.is_open());
+    CHECK(opened == fallback);
+    w.write_line("INFO", "sandbox fallback ok", true);
+    w.close();
+    CHECK(read_all(fallback) == "[INFO] sandbox fallback ok\n");
+
+    // When only the read-only path is given, open_with_fallbacks fails cleanly and never blocks.
+    LogWriter blocked_only;
+    CHECK(!blocked_only.open_with_fallbacks({primary}, &opened));
+    CHECK(!blocked_only.is_open());
+    CHECK(opened.empty());
+    blocked_only.write_line("ERROR", "never blocks", true);
+    CHECK(blocked_only.lines_queued() == 0u);
+
+    SetFileAttributesW(primary.c_str(), FILE_ATTRIBUTE_NORMAL);
+    std::filesystem::remove(primary, ec);
+    std::filesystem::remove(fallback, ec);
+    return 0;
+}
+#endif
+
+#if defined(_WIN32)
 int crash_flush_writes_queued_lines_and_the_crash_line()
 {
     const auto path = temp_log("crash_flush.log");
@@ -316,6 +355,9 @@ int main()
     failures += refuses_an_unopenable_path();
     failures += fallback_opens_first_writable_candidate();
     failures += fallback_fails_cleanly_when_all_unopenable();
+#if defined(_WIN32)
+    failures += fallback_handles_readonly_primary_file_without_blocking();
+#endif
 #if defined(_WIN32)
     failures += crash_flush_writes_queued_lines_and_the_crash_line();
 #endif

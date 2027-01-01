@@ -29,6 +29,7 @@ pub struct RpfSession {
     pub game: PathBuf,
     // The session owns the game root and keys. Dropping it retires every chain.
     archives: Mutex<VecDeque<(Vec<String>, Arc<Archive>)>>,
+    ztd_cache: Mutex<VecDeque<((Vec<String>, usize), Arc<(String, Vec<texture::Texture>)>)>>,
 }
 
 #[derive(Clone)]
@@ -272,6 +273,7 @@ pub fn set_game_dir(state: &StudioState, path: &Path) -> Result<(), String> {
     let mut textures = state.model_textures.lock().map_err(|e| e.to_string())?;
     if let Some(old) = session.take() {
         old.archives.lock().map_err(|e| e.to_string())?.clear();
+        old.ztd_cache.lock().map_err(|e| e.to_string())?.clear();
     }
     *root = Some(canon);
     *models = None;
@@ -297,6 +299,7 @@ pub fn session(state: &StudioState, game: &Path) -> Result<Arc<RpfSession>, Stri
         exe: Arc::new(exe),
         game: game.to_path_buf(),
         archives: Mutex::default(),
+        ztd_cache: Mutex::default(),
     });
     *slot = Some(Arc::clone(&built));
     Ok(built)
@@ -402,29 +405,56 @@ fn featured_from(all: &[IndexedModel]) -> Vec<FeaturedModel> {
 
 pub fn index_models(state: &StudioState, game: &Path, category: Option<&str>, query: Option<&str>, offset: usize, limit: usize, hide_lod_variants: Option<bool>) -> Result<ModelIndexPage, String> {
     let session = session(state, game)?;
-    let current = state.session.lock().map_err(|e| e.to_string())?;
-    if !current.as_ref().is_some_and(|active| Arc::ptr_eq(active, &session)) {
-        return Err("game folder changed".into());
-    }
-    let mut cache = state.model_index.lock().map_err(|e| e.to_string())?;
-    drop(current);
-    if cache.is_none() {
-        *cache = Some(build_model_index(&session));
-    }
-    let all = cache.as_ref().cloned().unwrap_or_default();
+    let all = {
+        let current = state.session.lock().map_err(|e| e.to_string())?;
+        if !current.as_ref().is_some_and(|active| Arc::ptr_eq(active, &session)) {
+            return Err("game folder changed".into());
+        }
+        let cache = state.model_index.lock().map_err(|e| e.to_string())?;
+        cache.as_ref().map(Arc::clone)
+    };
+    let all = match all {
+        Some(cached) => cached,
+        None => {
+            let built = Arc::new(build_model_index(&session));
+            let current = state.session.lock().map_err(|e| e.to_string())?;
+            if !current.as_ref().is_some_and(|active| Arc::ptr_eq(active, &session)) {
+                return Err("game folder changed".into());
+            }
+            let mut cache = state.model_index.lock().map_err(|e| e.to_string())?;
+            Arc::clone(cache.get_or_insert_with(|| Arc::clone(&built)))
+        }
+    };
     let cat = category.unwrap_or("all");
     let q = query.unwrap_or("").trim().to_ascii_lowercase();
-    let all: Vec<_> = all.into_iter().filter(|m| !hide_lod_variants.unwrap_or(true) || !crate::v4::is_lod_variant(&m.name)).collect();
-    let count = |cat: &str| all.iter().filter(|m| m.category == cat).count();
-    let category_counts = CategoryCounts { all: all.len(), vehicles: count("vehicles"), peds: count("peds"), props: count("props"), weapons: count("weapons"), world: count("world") };
-    let filtered: Vec<_> = all
+    let hide_lod = hide_lod_variants.unwrap_or(true);
+    let visible: Vec<&IndexedModel> = all
+        .iter()
+        .filter(|m| !hide_lod || !crate::v4::is_lod_variant(&m.name))
+        .collect();
+    let count = |cat: &str| visible.iter().filter(|m| m.category == cat).count();
+    let category_counts = CategoryCounts {
+        all: visible.len(),
+        vehicles: count("vehicles"),
+        peds: count("peds"),
+        props: count("props"),
+        weapons: count("weapons"),
+        world: count("world"),
+    };
+    let filtered: Vec<&IndexedModel> = visible
         .into_iter()
         .filter(|m| cat == "all" || cat.is_empty() || m.category == cat)
         .filter(|m| q.is_empty() || m.name.to_ascii_lowercase().contains(&q) || m.archive_label.to_ascii_lowercase().contains(&q))
         .collect();
     let total = filtered.len();
     let limit = limit.clamp(1, 500);
-    let items = filtered.into_iter().skip(offset).take(limit).map(hit_dto).collect();
+    let items = filtered
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .cloned()
+        .map(hit_dto)
+        .collect();
     Ok(ModelIndexPage {
         total,
         offset,
@@ -730,36 +760,59 @@ fn owned_archive(a: &Archive) -> Archive {
     }
 }
 
-fn cached_chain(session: &RpfSession, chain: &[String]) -> Result<Arc<Archive>, String> {
-    const MAX_ARCHIVES: usize = 8;
+pub(crate) fn cached_chain(session: &RpfSession, chain: &[String]) -> Result<Arc<Archive>, String> {
+    const MAX_ARCHIVES: usize = 24;
     let root = chain.first().ok_or("archiveChain is empty")?;
-    let mut cache = session.archives.lock().map_err(|e| e.to_string())?;
-    // An exact hit also works for a deep chain whose root was evicted.
-    if let Some(i) = cache.iter().position(|(key, _)| key == chain) {
-        let hit = cache.remove(i).unwrap();
-        let archive = Arc::clone(&hit.1);
-        cache.push_front(hit);
-        return Ok(archive);
+    {
+        let mut cache = session.archives.lock().map_err(|e| e.to_string())?;
+        // An exact hit also works for a deep chain whose root was evicted.
+        if let Some(i) = cache.iter().position(|(key, _)| key == chain) {
+            let hit = cache.remove(i).unwrap();
+            let archive = Arc::clone(&hit.1);
+            cache.push_front(hit);
+            return Ok(archive);
+        }
     }
     let mut parent: Option<Arc<Archive>> = None;
     for depth in 1..=chain.len() {
         let prefix = &chain[..depth];
-        let archive = if let Some(i) = cache.iter().position(|(key, _)| key == prefix) {
-            cache.remove(i).unwrap().1
-        } else {
-            let opened = if let Some(ref archive) = parent {
-                let names = vise_vicerpf::nameset::bundled();
-                let i = find_entry(&session.exe, names, archive, &chain[depth - 1])?;
-                let entry = &archive.entries[i];
-                let (_, _, file) = entry_names(&session.exe, names, entry);
-                archive.nested(&session.exe, entry, &file)
+        let hit = {
+            let mut cache = session.archives.lock().map_err(|e| e.to_string())?;
+            if let Some(i) = cache.iter().position(|(key, _)| key == prefix) {
+                let entry = cache.remove(i).unwrap();
+                let archive = Arc::clone(&entry.1);
+                cache.push_front(entry);
+                Some(archive)
             } else {
-                Archive::open(&session.exe, Path::new(root))
-            };
-            Arc::new(opened.map_err(|e| format!("{e:#}"))?)
+                None
+            }
         };
-        cache.push_front((prefix.to_vec(), Arc::clone(&archive)));
-        cache.truncate(MAX_ARCHIVES);
+        let archive = match hit {
+            Some(existing) => existing,
+            None => {
+                let opened = if let Some(ref archive) = parent {
+                    let names = vise_vicerpf::nameset::bundled();
+                    let i = find_entry(&session.exe, names, archive, &chain[depth - 1])?;
+                    let entry = &archive.entries[i];
+                    let (_, _, file) = entry_names(&session.exe, names, entry);
+                    archive.nested(&session.exe, entry, &file)
+                } else {
+                    Archive::open(&session.exe, Path::new(root))
+                };
+                let opened = Arc::new(opened.map_err(|e| format!("{e:#}"))?);
+                let mut cache = session.archives.lock().map_err(|e| e.to_string())?;
+                if let Some(i) = cache.iter().position(|(key, _)| key == prefix) {
+                    let existing = cache.remove(i).unwrap();
+                    let arch = Arc::clone(&existing.1);
+                    cache.push_front(existing);
+                    arch
+                } else {
+                    cache.push_front((prefix.to_vec(), Arc::clone(&opened)));
+                    cache.truncate(MAX_ARCHIVES);
+                    opened
+                }
+            }
+        };
         parent = Some(archive);
     }
     parent.ok_or_else(|| "archiveChain is empty".into())
@@ -1029,32 +1082,44 @@ pub fn document_of(name: &str, ext: &str, bytes: &[u8], virt: u64) -> Result<Rpf
     })
 }
 
-pub fn ztd_list(name: &str, platform: &'static vicerpf_core::platform::Platform, bytes: &[u8], virt: u64) -> Result<ZtdInfoDto, String> {
-    let texs = texture::dictionary(platform, bytes, virt as usize).map_err(|e| format!("{e:#}"))?;
-    let textures = texs
+fn cached_ztd_textures(
+    session: &RpfSession,
+    chain: &[String],
+    entry_index: usize,
+) -> Result<Arc<(String, Vec<texture::Texture>)>, String> {
+    const MAX_ZTD_DICTS: usize = 8;
+    {
+        let mut cache = session.ztd_cache.lock().map_err(|e| e.to_string())?;
+        if let Some(i) = cache
+            .iter()
+            .position(|((c, idx), _)| *idx == entry_index && c.as_slice() == chain)
+        {
+            let hit = cache.remove(i).unwrap();
+            let parsed = Arc::clone(&hit.1);
+            cache.push_front(hit);
+            return Ok(parsed);
+        }
+    }
+    let (_a, entry, bytes, _ext, file) = shared_entry(session, chain, entry_index)?;
+    let texs = texture::dictionary(session.exe.platform, &bytes, entry.virt as usize)
+        .map_err(|e| format!("{e:#}"))?;
+    let built = Arc::new((file, texs));
+    let mut cache = session.ztd_cache.lock().map_err(|e| e.to_string())?;
+    if let Some(i) = cache
         .iter()
-        .enumerate()
-        .map(|(index, t)| ZtdTextureDto {
-            index,
-            name: t.name.clone(),
-            width: t.width,
-            height: t.height,
-            format: format!("dxgi:{}", t.format.dxgi),
-        })
-        .collect::<Vec<_>>();
-    let count = textures.len();
-    Ok(ZtdInfoDto {
-        name: name.into(),
-        count,
-        textures,
-    })
+        .position(|((c, idx), _)| *idx == entry_index && c.as_slice() == chain)
+    {
+        let existing = cache.remove(i).unwrap();
+        let parsed = Arc::clone(&existing.1);
+        cache.push_front(existing);
+        return Ok(parsed);
+    }
+    cache.push_front(((chain.to_vec(), entry_index), Arc::clone(&built)));
+    cache.truncate(MAX_ZTD_DICTS);
+    Ok(built)
 }
 
-pub fn ztd_rgba(platform: &'static vicerpf_core::platform::Platform, bytes: &[u8], virt: u64, texture_index: usize) -> Result<(u32, u32, String, Vec<u8>), String> {
-    let texs = texture::dictionary(platform, bytes, virt as usize).map_err(|e| format!("{e:#}"))?;
-    let tex = texs.get(texture_index).ok_or("texture index outside the dictionary")?;
-    let lv0 = texture::level0(tex).map_err(|e| format!("{e:#}"))?;
-    let image = texture::pixels(tex, &lv0).map_err(|e| format!("{e:#}"))?;
+fn px_to_rgba8(image: texture::Image) -> (u32, u32, Vec<u8>) {
     let rgba = match image.kind {
         texture::Px::Rgba8 => image.px,
         texture::Px::Grey16 => image
@@ -1071,7 +1136,43 @@ pub fn ztd_rgba(platform: &'static vicerpf_core::platform::Platform, bytes: &[u8
             .flat_map(|p| [p[1], p[3], p[5], p[7]])
             .collect(),
     };
-    Ok((image.width, image.height, format!("dxgi:{}", tex.format.dxgi), rgba))
+    (image.width, image.height, rgba)
+}
+
+fn ztd_tex_rgba(
+    tex: &texture::Texture,
+    max_dim: Option<u32>,
+) -> Result<(u32, u32, u32, u32, String, Vec<u8>), String> {
+    let (image, mip) = if let Some(cap) = max_dim.filter(|&c| c > 0) {
+        texture::preview_pixels(tex, cap).map_err(|e| format!("{e:#}"))?
+    } else {
+        let lv0 = texture::level0(tex).map_err(|e| format!("{e:#}"))?;
+        let img = texture::pixels(tex, &lv0).map_err(|e| format!("{e:#}"))?;
+        (img, 0)
+    };
+    let (w, h, rgba) = px_to_rgba8(image);
+    let (w, h, rgba) = commands::resize_rgba_to_max_dim(w, h, rgba, max_dim)?;
+    Ok((w, h, mip, tex.levels, format!("dxgi:{}", tex.format.dxgi), rgba))
+}
+
+fn ztd_info_from(name: &str, texs: &[texture::Texture]) -> ZtdInfoDto {
+    let textures = texs
+        .iter()
+        .enumerate()
+        .map(|(index, t)| ZtdTextureDto {
+            index,
+            name: t.name.clone(),
+            width: t.width,
+            height: t.height,
+            format: format!("dxgi:{}", t.format.dxgi),
+        })
+        .collect::<Vec<_>>();
+    let count = textures.len();
+    ZtdInfoDto {
+        name: name.into(),
+        count,
+        textures,
+    }
 }
 
 pub fn stage_push(state: &StudioState, item: StagedChange) -> Result<StagedChangeDto, String> {
@@ -1358,7 +1459,6 @@ fn package_files(state: &StudioState, active: Option<&RpfSession>, id: &str) -> 
         "id": id,
         "name": id,
         "version": "1.0.0",
-        "files": files.keys().collect::<Vec<_>>(),
     });
     if has_scripts {
         manifest["entry"] = "scripts/main.luau".into();
@@ -1728,42 +1828,56 @@ fn write_out(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn studio_rpf_tree(
+pub async fn studio_rpf_tree(
     archive_chain: Vec<String>,
     query: Option<String>,
     filter_kind: Option<String>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<RpfTreeResponse, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    tree(&session, &archive_chain, query.as_deref(), filter_kind.as_deref())
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        tree(&session, &archive_chain, query.as_deref(), filter_kind.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_extract_rpf_entry(
+pub async fn studio_extract_rpf_entry(
     archive_chain: Vec<String>,
     entry_index: usize,
     out_path: Option<String>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ExportResult, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, _e, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
+    let state = state.inner().clone();
+    let (bytes, file) = tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let (_a, _e, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
+        Ok::<_, String>((bytes, file))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let dest = save_or_dialog(out_path, "Extract entry", &file, "File", "")?;
     let Some(dest) = dest else {
         return Ok(ExportResult { saved: false, path: None, width: 0, height: 0 });
     };
-    write_out(&dest, &bytes)?;
+    let shown = dest.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || write_out(&dest, &bytes))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(dest.display().to_string()),
+        path: Some(shown),
         width: 0,
         height: 0,
     })
 }
 
 #[tauri::command]
-pub fn studio_index_models(
+pub async fn studio_index_models(
     category: Option<String>,
     query: Option<String>,
     offset: usize,
@@ -1771,171 +1885,246 @@ pub fn studio_index_models(
     hide_lod_variants: Option<bool>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ModelIndexPage, String> {
-    let game = game_from(&state)?;
-    index_models(&state, &game, category.as_deref(), query.as_deref(), offset, limit, hide_lod_variants)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        index_models(&state, &game, category.as_deref(), query.as_deref(), offset, limit, hide_lod_variants)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_load_rpf_model_vmesh1(
+pub async fn studio_load_rpf_model_vmesh1(
     archive_chain: Vec<String>,
     entry_index: usize,
     state: tauri::State<'_, StudioState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, entry, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
-    let ds = decode_drawables(&bytes, entry.virt)?;
-    let mesh = mesh_from_drawables(&file, &ds)?;
-    let packed = mesh.to_vmesh1_bytes_with_submeshes(&crate::v4::submesh_ranges(&ds)).map_err(|e| e.to_string())?;
+    let state = state.inner().clone();
+    let packed = tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let (_a, entry, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
+        let ds = decode_drawables(&bytes, entry.virt)?;
+        let mesh = mesh_from_drawables(&file, &ds)?;
+        mesh.to_vmesh1_bytes_with_submeshes(&crate::v4::submesh_ranges(&ds))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(tauri::ipc::Response::new(packed))
 }
 
 #[tauri::command]
-pub fn studio_inspect_rpf_model(
-    archive_chain: Vec<String>, entry_index: usize,
-    state: tauri::State<'_, StudioState>, cache: tauri::State<'_, crate::state::TtpfCache>,
+pub async fn studio_inspect_rpf_model(
+    archive_chain: Vec<String>,
+    entry_index: usize,
+    state: tauri::State<'_, StudioState>,
+    cache: tauri::State<'_, crate::state::TtpfCache>,
 ) -> Result<ModelDetailDto, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    crate::v4::inspect_model(&state, &cache, &session, &archive_chain, entry_index)
+    let state = state.inner().clone();
+    let cache = cache.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        crate::v4::inspect_model(&state, &cache, &session, &archive_chain, entry_index)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_export_rpf_model_glb(
+pub async fn studio_export_rpf_model_glb(
     archive_chain: Vec<String>,
     entry_index: usize,
     out_path: Option<String>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ExportResult, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, entry, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
-    let ds = decode_drawables(&bytes, entry.virt)?;
-    let index = crate::v4::texture_index(&state, &game)?;
-    let glb = model::glb(&file, &ds, &mut |hash| index.png(hash))
-        .map_err(|e| format!("{e:#}"))?;
+    let state = state.inner().clone();
+    let (file, glb) = tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let (_a, entry, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
+        let ds = decode_drawables(&bytes, entry.virt)?;
+        let index = crate::v4::texture_index(&state, &game)?;
+        let glb = model::glb(&file, &ds, &mut |hash| index.png(hash))
+            .map_err(|e| format!("{e:#}"))?;
+        Ok::<_, String>((file, glb))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(&file);
     let dest = save_or_dialog(out_path, "Export glTF", &format!("{stem}.glb"), "glTF", "glb")?;
     let Some(dest) = dest else {
         return Ok(ExportResult { saved: false, path: None, width: 0, height: 0 });
     };
-    write_out(&dest, &glb)?;
+    let shown = dest.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || write_out(&dest, &glb))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(dest.display().to_string()),
+        path: Some(shown),
         width: 0,
         height: 0,
     })
 }
 
 #[tauri::command]
-pub fn studio_list_ztd_textures(
+pub async fn studio_list_ztd_textures(
     archive_chain: Vec<String>,
     entry_index: usize,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ZtdInfoDto, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, entry, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
-    ztd_list(&file, session.exe.platform, &bytes, entry.virt)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let cached = cached_ztd_textures(&session, &archive_chain, entry_index)?;
+        Ok(ztd_info_from(&cached.0, &cached.1))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_decode_ztd_texture_vimg1(
+pub async fn studio_decode_ztd_texture_vimg1(
     archive_chain: Vec<String>,
     entry_index: usize,
     texture_index: usize,
+    max_dim: Option<u32>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, entry, bytes, _ext, _file) = shared_entry(&session, &archive_chain, entry_index)?;
-    let (w, h, format, rgba) = ztd_rgba(session.exe.platform, &bytes, entry.virt, texture_index)?;
-    Ok(tauri::ipc::Response::new(commands::pack_vimg1(w, h, 0, 1, &format, &rgba)))
+    let state = state.inner().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let cached = cached_ztd_textures(&session, &archive_chain, entry_index)?;
+        let tex = cached
+            .1
+            .get(texture_index)
+            .ok_or("texture index outside the dictionary")?;
+        let (w, h, mip, mip_count, format, rgba) = ztd_tex_rgba(tex, max_dim)?;
+        Ok::<_, String>(commands::pack_vimg1(w, h, mip, mip_count, &format, &rgba))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
-pub fn studio_export_ztd_png(
+pub async fn studio_export_ztd_png(
     archive_chain: Vec<String>,
     entry_index: usize,
     texture_index: usize,
     out_path: Option<String>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ExportResult, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, entry, bytes, _ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
-    let texs = texture::dictionary(session.exe.platform, &bytes, entry.virt as usize).map_err(|e| format!("{e:#}"))?;
-    let tex = texs.get(texture_index).ok_or("texture index outside the dictionary")?;
-    let lv0 = texture::level0(tex).map_err(|e| format!("{e:#}"))?;
-    let png = texture::png(tex, &lv0).map_err(|e| format!("{e:#}"))?;
+    let state = state.inner().clone();
+    let (file, width, height, png) = tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let cached = cached_ztd_textures(&session, &archive_chain, entry_index)?;
+        let tex = cached
+            .1
+            .get(texture_index)
+            .ok_or("texture index outside the dictionary")?;
+        let lv0 = texture::level0(tex).map_err(|e| format!("{e:#}"))?;
+        let png = texture::png(tex, &lv0).map_err(|e| format!("{e:#}"))?;
+        Ok::<_, String>((cached.0.clone(), tex.width, tex.height, png))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let dest = save_or_dialog(out_path, "Export PNG", &format!("{file}_{texture_index}.png"), "PNG", "png")?;
     let Some(dest) = dest else {
-        return Ok(ExportResult { saved: false, path: None, width: tex.width, height: tex.height });
+        return Ok(ExportResult { saved: false, path: None, width, height });
     };
-    write_out(&dest, &png)?;
+    let shown = dest.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || write_out(&dest, &png))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(dest.display().to_string()),
-        width: tex.width,
-        height: tex.height,
+        path: Some(shown),
+        width,
+        height,
     })
 }
 
 #[tauri::command]
-pub fn studio_read_rpf_xml(
+pub async fn studio_read_rpf_xml(
     archive_chain: Vec<String>,
     entry_index: usize,
     state: tauri::State<'_, StudioState>,
 ) -> Result<RpfDocumentDto, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let (_a, entry, bytes, ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
-    document_of(&file, &ext, &bytes, entry.virt)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let (_a, entry, bytes, ext, file) = shared_entry(&session, &archive_chain, entry_index)?;
+        document_of(&file, &ext, &bytes, entry.virt)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_stage_texture_replace(
+pub async fn studio_stage_texture_replace(
     pool_path: String,
     key_hex: String,
     png_path: String,
     format: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto, String> {
-    let item = if let Ok(game) = game_from(&state) {
-        let rel = pool_rel(&pool_path, Some(&game))?;
-        let path = game.join(&pool_path);
-        texture_from_pool(&path, &rel, &key_hex, &png_path)?
-    } else {
-        stage_texture(&pool_path, &key_hex, &png_path, &format)?
-    };
-    stage_push(&state, item)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let item = if let Ok(game) = game_from(&state) {
+            let rel = pool_rel(&pool_path, Some(&game))?;
+            let path = game.join(&pool_path);
+            texture_from_pool(&path, &rel, &key_hex, &png_path)?
+        } else {
+            stage_texture(&pool_path, &key_hex, &png_path, &format)?
+        };
+        stage_push(&state, item)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_stage_model_replace(
+pub async fn studio_stage_model_replace(
     archive_chain: Vec<String>,
     entry_index: usize,
     glb_path: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let item = stage_model(&session, &archive_chain, entry_index, &glb_path)?;
-    stage_push(&state, item)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let item = stage_model(&session, &archive_chain, entry_index, &glb_path)?;
+        stage_push(&state, item)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_stage_xml_edit(
+pub async fn studio_stage_xml_edit(
     archive_chain: Vec<String>,
     entry_index: usize,
     xml_text: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto, String> {
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    let item = stage_xml(&session, &archive_chain, entry_index, &xml_text)?;
-    stage_push(&state, item)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        let item = stage_xml(&session, &archive_chain, entry_index, &xml_text)?;
+        stage_push(&state, item)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1956,19 +2145,24 @@ pub fn studio_clear_staged(state: tauri::State<'_, StudioState>) -> Result<Vec<S
 }
 
 #[tauri::command]
-pub fn studio_install_staged(
+pub async fn studio_install_staged(
     runner_path: String,
     mod_name: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<InstallResultDto, String> {
-    validate_mod_id(&mod_name)?;
-    let game = game_from(&state)?;
-    let session = session(&state, &game)?;
-    install(&state, &session, Path::new(&runner_path), &mod_name)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_mod_id(&mod_name)?;
+        let game = game_from(&state)?;
+        let session = session(&state, &game)?;
+        install(&state, &session, Path::new(&runner_path), &mod_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_export_staged_zip(
+pub async fn studio_export_staged_zip(
     mod_name: String,
     out_path: Option<String>,
     state: tauri::State<'_, StudioState>,
@@ -1978,10 +2172,14 @@ pub fn studio_export_staged_zip(
     let Some(dest) = dest else {
         return Ok(ExportResult { saved: false, path: None, width: 0, height: 0 });
     };
-    let size = export_zip(&state, &mod_name, &dest)?;
+    let state = state.inner().clone();
+    let shown = dest.display().to_string();
+    let size = tauri::async_runtime::spawn_blocking(move || export_zip(&state, &mod_name, &dest))
+        .await
+        .map_err(|e| e.to_string())??;
     Ok(ExportResult {
         saved: true,
-        path: Some(dest.display().to_string()),
+        path: Some(shown),
         width: size as u32,
         height: 0,
     })
@@ -2093,7 +2291,7 @@ mod package_tests {
         let dir = std::env::temp_dir().join(format!("vise-game-{}-{}", std::process::id(), new_id()));
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("game_scarlett_master.exe"), []).unwrap();
-        *state.model_index.lock().unwrap() = Some(Vec::new());
+        *state.model_index.lock().unwrap() = Some(Arc::new(Vec::new()));
         let old = crate::v4::texture_index(&state, &dir).unwrap();
         assert!(Arc::ptr_eq(&old, &crate::v4::texture_index(&state, &dir).unwrap()));
         set_game_dir(&state, &dir).unwrap();
@@ -2240,6 +2438,7 @@ mod package_tests {
         assert_eq!(manifest["entry"], "scripts/main.luau");
         assert_eq!(manifest["schema"], "vise.mod.v1");
         assert_eq!(manifest["id"], "demo");
+        assert!(manifest.get("files").is_none());
         assert!(manifest.get("stream").is_none());
         let main = fs::read_to_string(dir.join("scripts/main.luau")).unwrap();
         assert_eq!(main.matches("run(require(").count(), 2);

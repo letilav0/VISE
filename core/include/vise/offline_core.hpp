@@ -27,7 +27,7 @@ class Core {
 public:
     static constexpr std::size_t tick_capacity = 64;
     static constexpr std::size_t ui_capacity = 64;
-    static constexpr std::size_t event_capacity = 64;
+    static constexpr std::size_t event_capacity = 256;
     static constexpr std::size_t script_capacity = vise::core::FiberScheduler::max_fibers;
     static constexpr std::size_t hud_capacity = 64;
     static constexpr std::size_t key_capacity = 64;
@@ -488,7 +488,8 @@ private:
     vise_status_t add_script(Plugin& owner, vise_script_fn callback, void* user,
                              vise_handle_t& handle) noexcept;
     void note_script_pool_exhausted() noexcept;
-    void log_callback_limit(const char* kind, std::size_t capacity) const noexcept;
+    void log_callback_limit(const char* kind, std::size_t capacity,
+                            const Plugin* owner = nullptr) const noexcept;
     vise_status_t add_hud(Plugin& owner, vise_hud_fn callback, void* user,
                           vise_handle_t& handle) noexcept;
     vise_status_t add_key(Plugin& owner, vise_key_fn callback, void* user,
@@ -516,7 +517,7 @@ private:
     std::array<vise_handle_t, ui_capacity> ui_order_{};
     std::size_t ui_count_ = 0;
     mutable std::mutex event_mutex_;
-    std::array<EventSlot, event_capacity> event_slots_{};
+    std::vector<EventSlot> event_slots_{event_capacity};
     std::array<vise_handle_t, event_capacity> event_order_{};
     std::size_t event_count_ = 0;
     std::vector<QueuedEvent> event_queue_;

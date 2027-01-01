@@ -264,10 +264,12 @@ fn cached_index(state: &StudioState) -> Result<Arc<WorkbenchIndex>, String> {
     let Some(path) = path_opt else {
         return Ok(Arc::new(WorkbenchIndex::default()));
     };
-    let mut cache = state.workbench.lock().map_err(|e| e.to_string())?;
-    if cache.game.as_ref() == Some(&path) {
-        if let Some(idx) = &cache.index {
-            return Ok(Arc::clone(idx));
+    {
+        let cache = state.workbench.lock().map_err(|e| e.to_string())?;
+        if cache.game.as_ref() == Some(&path) {
+            if let Some(idx) = &cache.index {
+                return Ok(Arc::clone(idx));
+            }
         }
     }
     let session = v3::session(state, &path)?;
@@ -278,14 +280,16 @@ fn cached_index(state: &StudioState) -> Result<Arc<WorkbenchIndex>, String> {
         .model_index
         .lock()
         .map_err(|e| e.to_string())?
-        .clone()
-        .unwrap_or_default();
+        .clone();
     let mut idx = WorkbenchIndex::default();
     let mut seen = HashSet::new();
-    for hit in initial {
+    for hit in initial.iter().flat_map(|v| v.iter()) {
         seen.insert((hit.archive_chain.clone(), hit.entry_index));
         let hash = u64::from_str_radix(stem(&hit.name).trim_start_matches("0x"), 16).unwrap_or(0);
-        idx.models.push(ModelRef { hit, hash });
+        idx.models.push(ModelRef {
+            hit: hit.clone(),
+            hash,
+        });
     }
     // Walk whole relevant archives: v3's deliberately bounded index is a useful seed,
     // but cannot be used as an exhaustive catalog or a mod-parts inventory.
@@ -426,6 +430,17 @@ fn cached_index(state: &StudioState) -> Result<Arc<WorkbenchIndex>, String> {
     link_configs(&session, &mut idx)?;
     link_named_weapon_models(&mut idx);
     let idx = Arc::new(idx);
+    let mut cache = state.workbench.lock().map_err(|e| e.to_string())?;
+    if cache.game.as_ref() == Some(&path) {
+        if let Some(existing) = &cache.index {
+            return Ok(Arc::clone(existing));
+        }
+    }
+    let active_root = state.game_override.lock().map_err(|e| e.to_string())?;
+    if active_root.as_ref().is_some_and(|cur| cur != &path) {
+        return Err("game folder changed".into());
+    }
+    drop(active_root);
     cache.game = Some(path);
     cache.index = Some(Arc::clone(&idx));
     Ok(idx)
@@ -1302,7 +1317,12 @@ pub async fn studio_list_vehicles(
     limit: usize,
     state: tauri::State<'_, StudioState>,
 ) -> Result<VehicleCatalogPage, String> {
-    list_vehicles(&state, class_id.as_deref(), query.as_deref(), offset, limit)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        list_vehicles(&state, class_id.as_deref(), query.as_deref(), offset, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub async fn studio_list_named_entities(
@@ -1312,7 +1332,12 @@ pub async fn studio_list_named_entities(
     limit: usize,
     state: tauri::State<'_, StudioState>,
 ) -> Result<NamedEntityPage, String> {
-    list_named(&state, &category, query.as_deref(), offset, limit)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        list_named(&state, &category, query.as_deref(), offset, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn list_named(
     state: &StudioState,
@@ -1482,7 +1507,10 @@ pub async fn studio_inspect_vehicle_workbench(
     model: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<VehicleWorkbenchDto, String> {
-    inspect_vehicle(&state, &model)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || inspect_vehicle(&state, &model))
+        .await
+        .map_err(|e| e.to_string())?
 }
 fn quat_rotate(v: [f32; 3], q: [f32; 4]) -> [f32; 3] {
     let norm = q.iter().map(|x| x * x).sum::<f32>();
@@ -1639,24 +1667,28 @@ pub async fn studio_preview_glb_vmesh1(
     rotation_deg: [f32; 3],
     state: tauri::State<'_, StudioState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let bytes = fs::read(&glb_path).map_err(|e| e.to_string())?;
-    let (mut mesh, groups) = load_mesh(Path::new(&glb_path), &bytes)?;
-    let bounds = if auto_fit {
-        Some(donor_bounds(
-            &state,
-            donor_archive_chain
-                .as_deref()
-                .ok_or("Auto-fit requires donorArchiveChain")?,
-            donor_entry_index.ok_or("Auto-fit requires donorEntryIndex")?,
-        )?)
-    } else {
-        None
-    };
-    align_mesh(&mut mesh, bounds, auto_fit, scale, offset, rotation_deg)?;
-    Ok(tauri::ipc::Response::new(
+    let state = state.inner().clone();
+    let vmesh = tauri::async_runtime::spawn_blocking(move || {
+        let bytes = fs::read(&glb_path).map_err(|e| e.to_string())?;
+        let (mut mesh, groups) = load_mesh(Path::new(&glb_path), &bytes)?;
+        let bounds = if auto_fit {
+            Some(donor_bounds(
+                &state,
+                donor_archive_chain
+                    .as_deref()
+                    .ok_or("Auto-fit requires donorArchiveChain")?,
+                donor_entry_index.ok_or("Auto-fit requires donorEntryIndex")?,
+            )?)
+        } else {
+            None
+        };
+        align_mesh(&mut mesh, bounds, auto_fit, scale, offset, rotation_deg)?;
         mesh.to_vmesh1_bytes_with_submeshes(&groups)
-            .map_err(|e| e.to_string())?,
-    ))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(tauri::ipc::Response::new(vmesh))
 }
 struct TemporaryGlb(PathBuf);
 impl Drop for TemporaryGlb {
@@ -1761,36 +1793,42 @@ pub async fn studio_stage_model_replace_aligned(
     rotation_deg: [f32; 3],
     state: tauri::State<'_, StudioState>,
 ) -> Result<v3::StagedChangeDto, String> {
-    let session = v3::session(&state, &game(&state)?)?;
-    let bounds = if auto_fit {
-        Some(donor_bounds(&state, &archive_chain, entry_index)?)
-    } else {
-        None
-    };
-    let bytes = fs::read(&glb_path).map_err(|e| e.to_string())?;
-    let glb = replacement_glb(
-        Path::new(&glb_path),
-        bytes,
-        Alignment {
-            bounds,
-            scale,
-            offset,
-            rotation: rotation_deg,
-        },
-        || {
-            let (_, entry, data, _, name) = v3::read_entry(&session, &archive_chain, entry_index)?;
-            v3::glb_bytes(&name, &v3::decode_drawables(&data, entry.virt)?)
-        },
-    )?;
-    let temp = temporary_glb(&glb)?;
-    let mut staged = v3::stage_model(
-        &session,
-        &archive_chain,
-        entry_index,
-        &temp.0.display().to_string(),
-    )?;
-    staged.source = glb_path;
-    v3::stage_push(&state, staged)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = v3::session(&state, &game(&state)?)?;
+        let bounds = if auto_fit {
+            Some(donor_bounds(&state, &archive_chain, entry_index)?)
+        } else {
+            None
+        };
+        let bytes = fs::read(&glb_path).map_err(|e| e.to_string())?;
+        let glb = replacement_glb(
+            Path::new(&glb_path),
+            bytes,
+            Alignment {
+                bounds,
+                scale,
+                offset,
+                rotation: rotation_deg,
+            },
+            || {
+                let (_, entry, data, _, name) =
+                    v3::read_entry(&session, &archive_chain, entry_index)?;
+                v3::glb_bytes(&name, &v3::decode_drawables(&data, entry.virt)?)
+            },
+        )?;
+        let temp = temporary_glb(&glb)?;
+        let mut staged = v3::stage_model(
+            &session,
+            &archive_chain,
+            entry_index,
+            &temp.0.display().to_string(),
+        )?;
+        staged.source = glb_path;
+        v3::stage_push(&state, staged)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 struct Guide {
@@ -1865,7 +1903,10 @@ pub async fn studio_list_game_configs(
     query: Option<String>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<Vec<GameConfigSummaryDto>, String> {
-    list_configs(&state, query.as_deref())
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || list_configs(&state, query.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 fn humanize(name: &str) -> String {
     let name = name.trim_start_matches('@');
@@ -2462,7 +2503,12 @@ pub async fn studio_inspect_config_doc(
     item_query: Option<String>,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ExplainedConfigDto, String> {
-    inspect_config(&state, &archive_chain, entry_index, item_query.as_deref())
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        inspect_config(&state, &archive_chain, entry_index, item_query.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -2635,14 +2681,19 @@ pub async fn studio_apply_config_fields(
     stage: bool,
     state: tauri::State<'_, StudioState>,
 ) -> Result<ApplyConfigResultDto, String> {
-    apply_config(
-        &state,
-        &archive_chain,
-        entry_index,
-        &item_key,
-        &updates,
-        stage,
-    )
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_config(
+            &state,
+            &archive_chain,
+            entry_index,
+            &item_key,
+            &updates,
+            stage,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

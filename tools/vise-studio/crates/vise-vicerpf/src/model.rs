@@ -142,14 +142,50 @@ impl R<'_> {
     }
 }
 
+/// Virtual-block offsets of every drawable in `r` alongside its LOD 0 (highest-detail)
+/// model list.
+///
+/// A drawable header spans at least `0x70` bytes (`+0x10` shader group, `+0x18` skeleton,
+/// `+0x50..+0x68` four LOD model-list slots). Without skipping `[o .. o + 0x70)` and
+/// recording the lower-LOD list pointers (`+0x58`, `+0x60`, `+0x68`), scanning every 16
+/// bytes can re-match at `o + 0x10` when `o + 0x20` is zero and misread LOD 2 (`o + 0x60`)
+/// as a second drawable's LOD 0.
+fn drawable_candidates(r: &R) -> Result<Vec<(usize, Vec<usize>)>> {
+    let mut out = Vec::new();
+    let mut skip_until = 0usize;
+    let mut lower_lods = std::collections::HashSet::new();
+    for o in (0..r.virt.saturating_sub(0x60)).step_by(16) {
+        if o < skip_until {
+            continue;
+        }
+        let Some(lod0_ptr) = r.v(o + 0x50) else { continue };
+        if lower_lods.contains(&lod0_ptr) {
+            continue;
+        }
+        let Some(models) = r.models(lod0_ptr) else { continue };
+        if r.v(o + 0x10).is_none() && r.u64(o + 0x10)? != 0 {
+            continue;
+        }
+        for slot in [0x58usize, 0x60, 0x68] {
+            if let Some(p) = r.v(o + slot) {
+                if p != lod0_ptr {
+                    lower_lods.insert(p);
+                }
+            }
+        }
+        skip_until = o + 0x70;
+        out.push((o, models));
+    }
+    Ok(out)
+}
+
 /// Every drawable of a decoded `.zdr`, `.zdd` or `.zft` entry whose virtual block is `virt` bytes.
 pub fn drawables(d: &[u8], virt: usize) -> Result<Vec<Drawable>> {
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
     let mut out = Vec::new();
     let mut first_shaders: Option<(Vec<Option<u64>>, Vec<Option<u64>>)> = None;
-    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        let Some(models) = r.v(o + 0x50).and_then(|l| r.models(l)) else { continue };
+    for (o, models) in drawable_candidates(&r)? {
         let sg = r.u64(o + 0x10)?;
         let (diffuse, bump) = match r.v(o + 0x10) {
             Some(sg) => (
@@ -204,11 +240,7 @@ pub(crate) fn locate(d: &[u8], virt: usize) -> Result<Vec<(usize, Vec<(usize, us
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
     let mut out = Vec::new();
-    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        let Some(models) = r.v(o + 0x50).and_then(|l| r.models(l)) else { continue };
-        if r.v(o + 0x10).is_none() && r.u64(o + 0x10)? != 0 {
-            continue;
-        }
+    for (o, models) in drawable_candidates(&r)? {
         let mut geos = Vec::new();
         for m in models {
             let ga = r.v(m + 8).context("model without geometries")?;
@@ -362,10 +394,7 @@ pub fn shader_names(d: &[u8], virt: usize) -> Result<Vec<Vec<u32>>> {
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
     let mut out: Vec<Vec<u32>> = Vec::new();
-    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        if r.v(o + 0x50).and_then(|l| r.models(l)).is_none() {
-            continue;
-        }
+    for (o, _) in drawable_candidates(&r)? {
         let names = match r.v(o + 0x10) {
             Some(sg) => match r.v(sg + 0x10) {
                 Some(a) => (0..r.u16(sg + 0x18)? as usize).map(|i| r.v(a + 8 * i).and_then(|s| r.u32(s).ok()).unwrap_or(0)).collect(),
@@ -449,8 +478,8 @@ pub fn maps(d: &[u8], virt: usize) -> Result<Vec<(u64, Vec<u32>)>> {
     ensure!(virt <= d.len(), "virtual block past the end");
     let r = R { d, virt };
     let mut out: Vec<(u64, Vec<u32>)> = Vec::new();
-    for o in (0..virt.saturating_sub(0x60)).step_by(16) {
-        let (Some(_), Some(sg)) = (r.v(o + 0x50).and_then(|l| r.models(l)), r.v(o + 0x10)) else { continue };
+    for (o, _) in drawable_candidates(&r)? {
+        let Some(sg) = r.v(o + 0x10) else { continue };
         for (p, t) in shader_maps(&r, sg) {
             match out.iter_mut().find(|m| m.0 == t) {
                 Some(m) if !m.1.contains(&p) => m.1.push(p),
@@ -1121,5 +1150,119 @@ pub fn glb(name: &str, ds: &[Drawable], tex: &mut dyn FnMut(u64) -> Option<Vec<u
     out.extend_from_slice(b"BIN\0");
     out.extend_from_slice(&bin);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_u16(buf: &mut [u8], o: usize, v: u16) {
+        buf[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    fn put_u32(buf: &mut [u8], o: usize, v: u32) {
+        buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn put_u64(buf: &mut [u8], o: usize, v: u64) {
+        buf[o..o + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    fn put_f32(buf: &mut [u8], o: usize, v: f32) {
+        buf[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn drawable_scan_keeps_only_lod0_and_never_merges_lod2_shell() {
+        let virt = 0x1000usize;
+        let phys = 0x1000usize;
+        let mut buf = vec![0u8; virt + phys];
+        let vptr = |off: usize| 0x5000_0000u64 + off as u64;
+        let pptr = |off: usize| 0x6000_0000u64 + off as u64;
+
+        // Shared vertex declaration: stream 0 = 12-byte float3 positions (format 6) at offset 0.
+        let decl = 0x200usize;
+        buf[decl + 0xD0] = 12;
+        buf[decl + 0x104] = 6;
+
+        // Helper to place a minimal 1-model, 1-geometry LOD list with `tris` triangles.
+        let build_lod = |buf: &mut [u8],
+                         list_off: usize,
+                         model_off: usize,
+                         geo_off: usize,
+                         vb_off: usize,
+                         ml_ptr_off: usize,
+                         ml_off: usize,
+                         vd_phys: usize,
+                         md_phys: usize,
+                         tris: usize| {
+            // Model list: ptr to [model_off] at +0, count=1 at +8.
+            let arr_off = list_off + 0x10;
+            put_u64(buf, list_off, vptr(arr_off));
+            put_u16(buf, list_off + 8, 1);
+            put_u64(buf, arr_off, vptr(model_off));
+
+            // Model: ptr to [geo_off] at +8, geom count=1 at +0x36.
+            let garr_off = model_off + 0x40;
+            put_u64(buf, model_off + 8, vptr(garr_off));
+            put_u16(buf, model_off + 0x36, 1);
+            put_u64(buf, garr_off, vptr(geo_off));
+
+            // Geometry: vb at +8, meshlet ptr-ptr at +0x40.
+            put_u64(buf, geo_off + 8, vptr(vb_off));
+            put_u64(buf, geo_off + 0x40, vptr(ml_ptr_off));
+            put_u64(buf, ml_ptr_off, vptr(ml_off));
+
+            // Vertex buffer: count at +8, stride=12 at +0xC, phys ptr at +0x18, decl at +0x40.
+            let nverts = tris * 3;
+            put_u32(buf, vb_off + 8, nverts as u32);
+            put_u16(buf, vb_off + 0xC, 12);
+            put_u64(buf, vb_off + 0x18, pptr(vd_phys));
+            put_u64(buf, vb_off + 0x40, vptr(decl));
+            for v in 0..nverts {
+                put_f32(buf, virt + vd_phys + v * 12, v as f32);
+                put_f32(buf, virt + vd_phys + v * 12 + 4, 1.0);
+                put_f32(buf, virt + vd_phys + v * 12 + 8, 2.0);
+            }
+
+            // Meshlet buffer: 1 meshlet with `tris` triangles and `nverts` u16 refs.
+            let md_len = 12 + 16 + 4 * tris + 2 * nverts;
+            put_u32(buf, ml_off + 8, md_len as u32);
+            put_u16(buf, ml_off + 0xC, 1);
+            put_u64(buf, ml_off + 0x18, pptr(md_phys));
+            let md = virt + md_phys;
+            put_u16(buf, md, 1); // cnt = 1
+            put_u32(buf, md + 4, tris as u32);
+            put_u32(buf, md + 8, nverts as u32);
+            // meshlet 0 starts at (v=0, t=0) -> already zeroed
+            let tris_at = md + 12 + 16;
+            for t in 0..tris {
+                let a = (t * 3) as u32;
+                let b = (t * 3 + 1) as u32;
+                let c = (t * 3 + 2) as u32;
+                put_u32(buf, tris_at + 4 * t, a | (b << 7) | (c << 14));
+            }
+            let refs_at = tris_at + 4 * tris;
+            for v in 0..nverts {
+                put_u16(buf, refs_at + 2 * v, v as u16);
+            }
+        };
+
+        // Drawable at 0x00: shader group at 0x100, bounds at +0x20 left 0 (triggers the o+0x10 bug!).
+        let sg = 0x100usize;
+        put_u64(&mut buf, 0x10, vptr(sg));
+        // LOD 0 (2 triangles = 6 indices) at +0x50, LOD 2 (1 triangle = 3 indices) at +0x60.
+        let lod0_list = 0x400;
+        let lod2_list = 0x700;
+        put_u64(&mut buf, 0x50, vptr(lod0_list));
+        put_u64(&mut buf, 0x60, vptr(lod2_list));
+
+        build_lod(&mut buf, lod0_list, 0x440, 0x4A0, 0x500, 0x560, 0x580, 0x000, 0x200, 2);
+        build_lod(&mut buf, lod2_list, 0x740, 0x7A0, 0x800, 0x860, 0x880, 0x400, 0x600, 1);
+
+        let ds = drawables(&buf, virt).unwrap();
+        assert_eq!(ds.len(), 1, "LOD 2 at d0+0x60 must not be emitted as a second drawable");
+        assert_eq!(ds[0].geometries.len(), 1);
+        assert_eq!(ds[0].geometries[0].indices.len(), 6, "only LOD 0 triangles kept");
+        assert_eq!(locate(&buf, virt).unwrap().len(), 1);
+        assert_eq!(shader_names(&buf, virt).unwrap().len(), 1);
+    }
 }
 

@@ -519,6 +519,13 @@ MapRowHeard MapRowListState::hear(const std::array<uint32_t, 6>& event) noexcept
     if (listed_.has_value() && index >= listed_->first &&
         index - listed_->first < listed_->second) {
         const auto n = static_cast<std::size_t>(index - listed_->first);
+        if (listed_->first > 0u) {
+            const uint32_t adjacent = listed_->first - 1u;
+            if (!title_index_.has_value() || *title_index_ != adjacent) {
+                prime_stock_row_ = adjacent;
+                title_index_ = adjacent;
+            }
+        }
         ours_ = n;
         entry_ = 0u;
         column_ = Column::Rows;
@@ -529,6 +536,8 @@ MapRowHeard MapRowListState::hear(const std::array<uint32_t, 6>& event) noexcept
         return MapRowHeard::Ours;
     }
 
+    title_index_ = index;
+    prime_stock_row_.reset();
     if (ours_.has_value() || (due_ && due_->kind == MapRowDueKind::Restore)) {
         ours_.reset();
         restore_ = index;
@@ -538,6 +547,13 @@ MapRowHeard MapRowListState::hear(const std::array<uint32_t, 6>& event) noexcept
     focused_ = true;
     ++delivering_depth_;
     return MapRowHeard::Title;
+}
+
+std::optional<uint32_t> MapRowListState::take_prime_stock_row() noexcept
+{
+    auto out = prime_stock_row_;
+    prime_stock_row_.reset();
+    return out;
 }
 
 void MapRowListState::delivered() noexcept
@@ -1033,6 +1049,25 @@ MapStripShowResult map_marker_strip_show(
             return false;
         }
         src = source_fn();
+        // When a custom group holds more blips than the strip's realized visible
+        // window (>10), the title delegate only runs lay() on realized slots and
+        // may overwrite unrealized slots in [0, count). Restore any such slot
+        // from our rooted backup half [count + 1, 2 * count + 1) when the strip
+        // still holds our array and count.
+        if (read_strip(heap, src, cur) && title_past(heap, cur, count) != 0u &&
+            cur.count == count) {
+            for (uint32_t i = 0u; i < count; ++i) {
+                uint64_t entry = 0u;
+                if (heap.read_u64(array_slot(cur.storage, i), entry) &&
+                    row_matches(heap, request.rows[i], entry))
+                    continue;
+                uint64_t backup = 0u;
+                if (heap.read_u64(array_slot(cur.storage, count + 1u + i), backup) &&
+                    row_matches(heap, request.rows[i], backup)) {
+                    (void)heap.set_element(cur.storage, i, backup);
+                }
+            }
+        }
         if (!verify_strip_kept(heap, src, request.rows, request.row_count, cur, result.error,
                                "once the strip's items were rebuilt"))
             return false;

@@ -107,4 +107,22 @@ mod tests {
         assert_eq!(header.collision_edit, SupportBadge::Gap);
         assert_eq!(header.bound_type, 0x05);
     }
+
+    #[test]
+    fn rejects_empty_truncated_and_non_composite_bytes() {
+        assert!(inspect_zbn(&[]).is_err());
+        assert!(inspect_zbn(b"RSC8").is_err());
+        assert!(inspect_zbn(&[0u8; 15]).is_err());
+        let mut short = b"RSC8".to_vec();
+        short.extend_from_slice(&0x2Fu32.to_le_bytes());
+        assert!(inspect_zbn(&short).is_err());
+        let mut garbage = vec![0xFFu8; 0x40];
+        garbage[0x10] = 0x04;
+        assert!(inspect_zbn(&garbage).is_err());
+        garbage[0x10] = 0x06;
+        let header = inspect_zbn(&garbage).unwrap();
+        assert_eq!(header.bound_type, 0x06);
+        assert_eq!(header.collision_edit, SupportBadge::Gap);
+        assert!(header.aabb_min.iter().all(|v| v.is_nan()));
+    }
 }

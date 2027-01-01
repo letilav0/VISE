@@ -127,6 +127,11 @@ public:
     bool refilled() noexcept;
     std::optional<MapRowDue> due() noexcept;
     bool has_due() const noexcept;
+    // When a custom row takes focus without the script having selected the
+    // adjacent stock row above ours (e.g. upward wrap from row 0), returns
+    // that adjacent stock row index so the hook can deliver its focus event
+    // to the title first.
+    std::optional<uint32_t> take_prime_stock_row() noexcept;
     void restored(uint32_t index) noexcept;
     void not_opened(std::size_t group) noexcept;
     void showing(uint32_t markers, uint32_t groups) noexcept;
@@ -158,6 +163,8 @@ private:
     uint32_t group_count_ = 0u;
     std::optional<MapRowDue> due_;
     std::optional<uint32_t> restore_;
+    std::optional<uint32_t> title_index_;
+    std::optional<uint32_t> prime_stock_row_;
     uint32_t delivering_depth_ = 0u;
 };
 

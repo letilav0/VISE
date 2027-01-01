@@ -176,6 +176,7 @@
       total: 0,
       category: "",
       sort: "trending",
+      installedOnly: false,
       installingSlug: "",
     },
     hubSearchTimer: null,
@@ -1877,25 +1878,103 @@
     }
   }
 
+  function getVisibleHubItems() {
+    const h = state.hub;
+    const installedEntries = Array.isArray(h.installed) ? h.installed : [];
+    const installedBySlug = new Map();
+    for (const entry of installedEntries) {
+      const s = hubEntrySlug(entry);
+      if (s) installedBySlug.set(s, entry);
+    }
+
+    if (!h.installedOnly) {
+      return h.items || [];
+    }
+
+    const q = ($("#hub-search")?.value || "").trim().toLowerCase();
+    const typeFilter = $("#hub-type")?.value || "";
+    const out = [];
+    const seen = new Set();
+
+    for (const item of h.items || []) {
+      if (item.installed || installedBySlug.has(item.slug)) {
+        const hasUpd = Boolean(item.update_available || (h.updates && h.updates[item.slug]));
+        out.push({
+          ...item,
+          installed: true,
+          installed_version: installedBySlug.get(item.slug)?.version || item.installed_version || "",
+          update_available: hasUpd,
+        });
+        seen.add(item.slug);
+      }
+    }
+
+    // Include installed Hub mods from the local ledger even when they sit on another catalog page.
+    for (const [slug, rec] of installedBySlug.entries()) {
+      if (seen.has(slug)) continue;
+      const upd = h.updates && h.updates[slug] ? h.updates[slug] : null;
+      const title = (upd && upd.title) || (typeof rec === "object" && rec.title) || slug;
+      const summary = (upd && upd.summary) || "";
+      const modType = (upd && upd.mod_type) || "";
+      if (typeFilter && modType && modType !== typeFilter) continue;
+      if (q && !title.toLowerCase().includes(q) && !slug.toLowerCase().includes(q) && !summary.toLowerCase().includes(q)) {
+        continue;
+      }
+      out.push({
+        slug,
+        title,
+        summary,
+        author: (upd && upd.author) || "",
+        author_display: (upd && upd.author_display) || "",
+        cover_url: (upd && upd.cover_url) || "",
+        mod_type: modType || "pack",
+        latest_version: (upd && (upd.latest_version || upd.version)) || (typeof rec === "object" ? rec.version : "") || "",
+        installed_version: (typeof rec === "object" ? rec.version : "") || "",
+        downloads: (upd && upd.downloads) || 0,
+        size_label: (upd && upd.size_label) || "",
+        download_url: (upd && upd.download_url) || "",
+        sha256: (upd && upd.sha256) || "",
+        file_name: (upd && upd.file_name) || "",
+        installed: true,
+        update_available: Boolean(upd),
+      });
+      seen.add(slug);
+    }
+
+    // Surface installed mods with available updates first.
+    out.sort((a, b) => {
+      const au = a.update_available ? 1 : 0;
+      const bu = b.update_available ? 1 : 0;
+      if (au !== bu) return bu - au;
+      return String(a.title || a.slug).localeCompare(String(b.title || b.slug));
+    });
+    return out;
+  }
+
   function renderHubCatalog() {
     const listEl = $("#hub-list");
     const footEl = $("#hub-foot");
     const h = state.hub;
     const source = $("#hub-source");
     if (source) source.textContent = h.hubUrl + "  /  " + (activeRunner()?.title || t("hub.source_select"));
+    const installedBtn = $("#hub-installed-only");
+    if (installedBtn) {
+      installedBtn.classList.toggle("active", Boolean(h.installedOnly));
+      installedBtn.setAttribute("aria-pressed", h.installedOnly ? "true" : "false");
+    }
     const typeLabels = { script: "LUAU", plugin: "ASI", preset: "VPATCH", texture: "TEXTURE", pack: "PACK" };
 
     for (const item of h.items) {
       if (item.update_available) h.updates[item.slug] = item;
     }
     paintHubBadge();
-    if (h.loading) {
+    if (h.loading && !h.installedOnly) {
       listEl.innerHTML = `<div class="empty-block"><strong>${esc(t("hub.loading"))}</strong></div>`;
       footEl.innerHTML = `<span>${esc(t("hub.source_label", { url: h.hubUrl }))}</span><span>${esc(t("hub.verified_downloads"))}</span>`;
       return;
     }
 
-    if (h.error) {
+    if (h.error && !h.installedOnly) {
       listEl.innerHTML = `
         <div class="empty-block">
           <strong>${esc(t("hub.unreachable", { url: h.hubUrl }))}</strong>
@@ -1914,13 +1993,20 @@
       return;
     }
 
-    if (!h.items.length) {
-      listEl.innerHTML = `<div class="empty-block"><strong>${esc(t("hub.empty_title"))}</strong>${esc(t("hub.empty_desc"))}</div>`;
-      footEl.innerHTML = `<span>${esc(t("hub.empty_count"))}</span><span>${esc(t("hub.source_label", { url: h.hubUrl }))}</span>`;
+    const visibleItems = getVisibleHubItems();
+
+    if (!visibleItems.length) {
+      if (h.installedOnly) {
+        listEl.innerHTML = `<div class="empty-block"><strong>${esc(t("hub.installed_empty_title"))}</strong>${esc(t("hub.installed_empty_desc"))}</div>`;
+        footEl.innerHTML = `<span>${esc(t("hub.installed_count", { count: 0 }))}</span><span>${esc(t("hub.source_label", { url: h.hubUrl }))}</span>`;
+      } else {
+        listEl.innerHTML = `<div class="empty-block"><strong>${esc(t("hub.empty_title"))}</strong>${esc(t("hub.empty_desc"))}</div>`;
+        footEl.innerHTML = `<span>${esc(t("hub.empty_count"))}</span><span>${esc(t("hub.source_label", { url: h.hubUrl }))}</span>`;
+      }
       return;
     }
 
-    const cards = h.items
+    const cards = visibleItems
       .map((m) => {
         const tLbl = typeLabels[m.mod_type] || String(m.mod_type || "MOD").toUpperCase();
         const isInstalling = h.installingSlug === m.slug;
@@ -1928,11 +2014,15 @@
         const thumb = m.cover_url
           ? `<img src="${esc(m.cover_url)}" alt="${esc(m.title)}" loading="lazy">`
           : `<div class="hub-thumb-fallback">${esc(tLbl)}</div>`;
-        const hasUpdate = m.update_available || h.updates[m.slug];
+        const hasUpdate = Boolean(m.update_available || (h.updates && h.updates[m.slug]));
         const btnText = isInstalling ? t("common.installing") : hasUpdate ? t("common.update") : m.installed ? t("common.installed") : t("common.install");
-        const btnCls = m.installed ? "btn-outline btn-xs hub-install-btn" : "btn-white btn-xs hub-install-btn";
+        const btnCls = hasUpdate || !m.installed ? "btn-white btn-xs hub-install-btn" : "btn-outline btn-xs hub-install-btn";
+        const verLabel = hasUpdate && m.installed_version && m.latest_version && m.installed_version !== m.latest_version
+          ? `v${m.installed_version} -> v${m.latest_version}`
+          : (m.latest_version ? "v" + m.latest_version : "");
+        const updateTag = hasUpdate ? `<span class="hub-update-badge">${esc(t("hub.update_badge"))}</span>` : "";
         return `
-          <div class="hub-card" data-hub-slug="${esc(m.slug)}">
+          <div class="hub-card ${hasUpdate ? "has-update" : ""}" data-hub-slug="${esc(m.slug)}">
             <div class="hub-thumb">
               ${thumb}
               <span class="hub-type-tag ${hasNative ? "is-native" : ""}" title="${esc(hasNative ? t("hub.native_plugin_title") : tLbl)}">${esc(tLbl)}</span>
@@ -1940,14 +2030,14 @@
             <div class="hub-info">
               <div class="hub-top">
                 <button class="hub-title" title="${esc(m.title)}">${esc(m.title)}</button>
-                <span class="hub-ver">${esc(m.latest_version ? "v" + m.latest_version : "")}</span>
+                <span class="hub-ver">${updateTag}${esc(verLabel)}</span>
               </div>
               <p class="hub-summary">${esc(m.summary)}</p>
               <div class="hub-bottom">
                 <div class="hub-meta">
-                  <span>${esc(m.author_display || m.author)}${m.verified_author ? ` <span class="hub-verified" title="${esc(t("hub.verified_creator"))}">✓</span>` : ""}</span>
-                  <span>↓ ${fmtCompact(m.downloads)}</span>
-                  <span>${esc(m.size_label || "")}</span>
+                  ${m.author_display || m.author ? `<span>${esc(m.author_display || m.author)}${m.verified_author ? ` <span class="hub-verified" title="${esc(t("hub.verified_creator"))}">✓</span>` : ""}</span>` : ""}
+                  ${m.downloads ? `<span>↓ ${fmtCompact(m.downloads)}</span>` : ""}
+                  ${m.size_label ? `<span>${esc(m.size_label)}</span>` : ""}
                 </div>
                 <div class="hub-actions">
                   <button type="button" class="${btnCls}" data-hub-install="${esc(m.slug)}" ${isInstalling ? "disabled" : ""}>${esc(btnText)}</button>
@@ -1960,7 +2050,7 @@
       .join("");
 
     const pager =
-      h.pages > 1
+      !h.installedOnly && h.pages > 1
         ? `<div class="hub-pager">
              <button type="button" class="btn-outline btn-xs" id="hub-prev" ${h.page <= 1 ? "disabled" : ""}>${esc(t("common.prev"))}</button>
              <span class="mono-path">${esc(t("hub.page_of", { page: h.page, pages: h.pages }))}</span>
@@ -1974,7 +2064,15 @@
     const next = $("#hub-next");
     if (next) next.onclick = () => loadHubCatalog(h.page + 1);
 
-    footEl.innerHTML = `<span>${esc(t("hub.total_on", { count: fmtCompact(h.total), pluralCount: Number(h.total || 0), url: h.hubUrl }))}</span><span>${esc(t("hub.verified_on_install"))}</span>`;
+    if (h.installedOnly) {
+      const updateCount = visibleItems.filter((m) => Boolean(m.update_available || (h.updates && h.updates[m.slug]))).length;
+      const rightLabel = updateCount > 0
+        ? t("hub.installed_updates_count", { count: updateCount })
+        : t("hub.verified_on_install");
+      footEl.innerHTML = `<span>${esc(t("hub.installed_count", { count: visibleItems.length }))}</span><span>${esc(rightLabel)}</span>`;
+    } else {
+      footEl.innerHTML = `<span>${esc(t("hub.total_on", { count: fmtCompact(h.total), pluralCount: Number(h.total || 0), url: h.hubUrl }))}</span><span>${esc(t("hub.verified_on_install"))}</span>`;
+    }
   }
 
   function renderMods() {
@@ -3836,9 +3934,16 @@
       renderMods();
       if (state.modsFilter === "patches") loadPresets();
     };
-    $("#hub-type").onchange = () => loadHubCatalog(1);
+    $("#hub-type").onchange = () => {
+      if (state.hub.installedOnly) renderHubCatalog();
+      else loadHubCatalog(1);
+    };
     $("#hub-search").oninput = () => {
       clearTimeout(state.hubSearchTimer);
+      if (state.hub.installedOnly) {
+        renderHubCatalog();
+        return;
+      }
       state.hubSearchTimer = setTimeout(() => loadHubCatalog(1), 240);
     };
     $("#hub-list").onclick = e => {
@@ -3846,9 +3951,16 @@
       if (!card) return;
       const slug = card.dataset.hubSlug;
       const button = e.target.closest("[data-hub-install]");
-      const item = state.hub.items.find(m => m.slug === slug);
-      if (button && (!item.installed || state.hub.updates[slug] || item.update_available)) installFromHub(slug, item);
-      else openHubDetail(slug);
+      const item =
+        state.hub.items.find(m => m.slug === slug) ||
+        getVisibleHubItems().find(m => m.slug === slug) ||
+        state.hub.updates[slug] ||
+        null;
+      if (button && item && (!item.installed || state.hub.updates[slug] || item.update_available)) {
+        installFromHub(slug, state.hub.updates[slug] || item);
+      } else {
+        openHubDetail(slug);
+      }
     };
     $("#hub-category").onchange = (e) => {
       state.hub.category = e.target.value;
@@ -3858,6 +3970,17 @@
       state.hub.sort = e.target.value;
       loadHubCatalog(1);
     };
+    const installedFilterBtn = $("#hub-installed-only");
+    if (installedFilterBtn) {
+      installedFilterBtn.onclick = () => {
+        tickSound(500);
+        state.hub.installedOnly = !state.hub.installedOnly;
+        renderHubCatalog();
+        if (state.hub.installedOnly) {
+          refreshHubStatusInPlace();
+        }
+      };
+    }
     $("#btn-hub-refresh").onclick = () => {
       tickSound(500);
       loadHubCatalog(1, true);

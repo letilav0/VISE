@@ -4217,6 +4217,17 @@ def _package_runtime(folder: Path) -> Optional[Tuple[Path, List[str]]]:
         if (root / "larp-launcher.exe").is_file() or any(
             (root / name).is_file() for name in (*LMB_NATIVE_DLLS, "larp_runtime.dll", "larp-manifest.json", "moonshot-setup.json")
         ) or re.match(r"^(lmb|larp[ -]?more[ -]?better)", root.name, re.I):
+            bin_has_native_lmb = (hosted / "larp.exe").is_file() and (
+                (hosted / "larp-znver5.exe").is_file()
+                or (hosted / "SDL3.dll").is_file()
+                or ((hosted / "D3D12").is_dir() and not _is_reparse_path(hosted / "D3D12"))
+            )
+            if (
+                bin_has_native_lmb
+                and (root / "larp-launcher.exe").is_file()
+                and not (root / "game_scarlett_master.exe").is_file()
+            ):
+                return hosted, _find_runner_executables(hosted)
             if (root / "larp.exe").is_file():
                 return root, ["larp.exe"]
             if (hosted / "larp.exe").is_file():

@@ -185,20 +185,22 @@ public:
                                                   bool menu_open,
                                                   bool gamepad_enabled,
                                                   int gamepad_combo,
-                                                  std::int64_t now_ms) noexcept {
+                                                  std::int64_t now_ms,
+                                                  bool gamepad_shortcut_enabled = true) noexcept {
         if (!snap.connected || !gamepad_enabled) {
             reset_all();
             return GamepadNavActions{};
         }
         const std::uint16_t buttons = gamepad_snapshot_to_nav_buttons(snap);
-        return poll(buttons, menu_open, gamepad_enabled, gamepad_combo, now_ms);
+        return poll(buttons, menu_open, gamepad_enabled, gamepad_combo, now_ms, gamepad_shortcut_enabled);
     }
 
     [[nodiscard]] GamepadNavActions poll(std::uint16_t buttons,
                                          bool menu_open,
                                          bool gamepad_enabled,
                                          int gamepad_combo,
-                                         std::int64_t now_ms) noexcept {
+                                         std::int64_t now_ms,
+                                         bool gamepad_shortcut_enabled = true) noexcept {
         GamepadNavActions out{};
         if (!gamepad_enabled) {
             reset_all();
@@ -207,25 +209,31 @@ public:
 
         const std::uint16_t mod_mask = combo_modifier_mask(gamepad_combo);
         const std::uint16_t key_mask = combo_secondary_mask(gamepad_combo);
-        const bool mod_held = (buttons & mod_mask) != 0u;
+        const bool mod_held = gamepad_shortcut_enabled && ((buttons & mod_mask) != 0u);
         const bool combo_held = mod_held && ((buttons & key_mask) != 0u);
 
-        if (toggle_.poll(combo_held, now_ms, false)) {
-            out.toggle = true;
-            suppress_until_release_ = true;
-            suppress_key_mask_ = key_mask;
-            reset_nav();
-            return out;
-        }
-
-        if (suppress_until_release_) {
-            if (!combo_held && (buttons & suppress_key_mask_) == 0u) {
-                suppress_until_release_ = false;
-                suppress_key_mask_ = 0u;
-            } else {
+        if (gamepad_shortcut_enabled) {
+            if (toggle_.poll(combo_held, now_ms, false)) {
+                out.toggle = true;
+                suppress_until_release_ = true;
+                suppress_key_mask_ = key_mask;
                 reset_nav();
                 return out;
             }
+
+            if (suppress_until_release_) {
+                if (!combo_held && (buttons & suppress_key_mask_) == 0u) {
+                    suppress_until_release_ = false;
+                    suppress_key_mask_ = 0u;
+                } else {
+                    reset_nav();
+                    return out;
+                }
+            }
+        } else {
+            toggle_.reset();
+            suppress_until_release_ = false;
+            suppress_key_mask_ = 0u;
         }
 
         if (!menu_open) {

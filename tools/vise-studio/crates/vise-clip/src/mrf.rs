@@ -29,6 +29,10 @@ pub struct MrfInspectDetails {
     pub machines: Vec<MrfMachineInspect>,
     pub nodes: Vec<MrfNodeInspect>,
     pub transitions: Vec<MrfTransitionInspect>,
+    /// File offset where the node stream begins (after the signal tables).
+    pub node_offset: usize,
+    /// Byte length of the node stream. The `sizeB` tail follows it.
+    pub node_len: usize,
 }
 
 pub struct MrfMachineInspect {
@@ -63,6 +67,10 @@ pub struct MrfTransitionInspect {
     pub to_offset: usize,
     pub blend_time: f32,
     pub conditions: Vec<MrfConditionInspect>,
+    /// Node-stream offset of this transition block.
+    pub block_offset: usize,
+    /// On-disk length of the transition block, including its conditions.
+    pub block_len: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +81,9 @@ pub struct MrfConditionInspect {
     pub float_a: Option<f32>,
     pub float_b: Option<f32>,
     pub int_val: Option<i32>,
+    /// Node-stream offset of the first threshold word, when this condition has one.
+    /// Kind 0/1 store a second float at `value_offset + 4`.
+    pub value_offset: Option<usize>,
 }
 
 pub fn mrf_node_type_name(type_id: u16) -> &'static str {
@@ -181,10 +192,14 @@ pub fn inspect_mrf_details(bytes: &[u8], name: &str) -> StudioResult<MrfInspectD
     }
     let node_len = node_bytes - tables;
     let tail = size_b as usize;
-    if o + node_len + tail > bytes.len() {
+    let end = o
+        .checked_add(node_len)
+        .and_then(|n| n.checked_add(tail))
+        .ok_or_else(|| StudioError::invalid_format("truncated node stream"))?;
+    if end > bytes.len() {
         return Err(StudioError::invalid_format("truncated node stream"));
     }
-    if o + node_len + tail != bytes.len() {
+    if end != bytes.len() {
         return Err(StudioError::invalid_format(
             "leftover bytes after the network",
         ));
@@ -211,6 +226,8 @@ pub fn inspect_mrf_details(bytes: &[u8], name: &str) -> StudioResult<MrfInspectD
         machines: parsed_stream.machines,
         nodes: parsed_stream.nodes,
         transitions: parsed_stream.transitions,
+        node_offset: o,
+        node_len,
     })
 }
 
@@ -557,6 +574,8 @@ fn parse_transitions(
                     to_offset: tgt,
                     blend_time,
                     conditions,
+                    block_offset: tcur,
+                    block_len: tsize,
                 });
             }
         }
@@ -587,6 +606,7 @@ fn parse_conditions(buf: &[u8], start: usize, end: usize) -> Vec<MrfConditionIns
                     float_a: a.is_finite().then_some(a),
                     float_b: b.is_finite().then_some(b),
                     int_val: None,
+                    value_offset: Some(cur + 8),
                 });
                 cur += 16;
             }
@@ -600,6 +620,7 @@ fn parse_conditions(buf: &[u8], start: usize, end: usize) -> Vec<MrfConditionIns
                     float_a: None,
                     float_b: None,
                     int_val: None,
+                    value_offset: None,
                 });
                 cur += 8;
             }
@@ -617,6 +638,7 @@ fn parse_conditions(buf: &[u8], start: usize, end: usize) -> Vec<MrfConditionIns
                     float_a: val.is_finite().then_some(val),
                     float_b: None,
                     int_val: None,
+                    value_offset: Some(cur + 8),
                 });
                 cur += 12;
             }
@@ -634,6 +656,7 @@ fn parse_conditions(buf: &[u8], start: usize, end: usize) -> Vec<MrfConditionIns
                     float_a: None,
                     float_b: None,
                     int_val: Some(val),
+                    value_offset: Some(cur + 8),
                 });
                 cur += 12;
             }
@@ -647,6 +670,7 @@ fn parse_conditions(buf: &[u8], start: usize, end: usize) -> Vec<MrfConditionIns
                     float_a: val.is_finite().then_some(val),
                     float_b: None,
                     int_val: None,
+                    value_offset: Some(cur + 4),
                 });
                 cur += 8;
             }
@@ -1067,6 +1091,28 @@ mod tests {
         assert_eq!(details.transitions[0].conditions[0].kind_id, 3);
         assert_eq!(details.transitions[0].conditions[0].flags, 1);
         assert_eq!(details.transitions[0].conditions[0].signal_hash, flag);
+        assert!(details.transitions[0].block_len >= 0x4C);
+        assert!(details.transitions[0].conditions[0].value_offset.is_none());
+        assert!(details.node_offset + details.node_len <= file.len());
+    }
+
+    fn envelope(node: &[u8], size_a: i32, size_b: i32) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"MoVE");
+        put_u32(&mut out, 19);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 0x1111);
+        put_u32(&mut out, size_a as u32);
+        put_u32(&mut out, size_b as u32);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 0);
+        put_u32(&mut out, 0);
+        out.extend_from_slice(&[0u8; 10]);
+        out.extend_from_slice(node);
+        out
     }
 
     #[test]
@@ -1074,6 +1120,66 @@ mod tests {
         let err = inspect_mrf(b"RSC8\0\0\0\0", "x").unwrap_err();
         assert!(err.detail.contains("RSC8"));
         let err = inspect_mrf(&[0u8; 32], "x").unwrap_err();
+        assert_eq!(err.kind, vise_studio_api::StudioErrorKind::InvalidFormat);
+    }
+
+    #[test]
+    fn rejects_truncated_corrupt_and_inconsistent_envelopes() {
+        let err = inspect_mrf(b"", "empty").unwrap_err();
+        assert!(err.detail.contains("truncated") || err.detail.contains("magic"));
+        let err = inspect_mrf(&[0xFFu8; 31], "short").unwrap_err();
+        assert_eq!(err.kind, vise_studio_api::StudioErrorKind::InvalidFormat);
+
+        let mut bad_ver = envelope(&[], 12, 0);
+        bad_ver[4..8].copy_from_slice(&18u32.to_le_bytes());
+        let err = inspect_mrf(&bad_ver, "ver").unwrap_err();
+        assert!(err.detail.contains("version"));
+
+        let mut huge_count = vec![0u8; 0x24];
+        huge_count[..4].copy_from_slice(b"MoVE");
+        huge_count[4..8].copy_from_slice(&19u32.to_le_bytes());
+        huge_count[0x20..0x24].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = inspect_mrf(&huge_count, "count").unwrap_err();
+        assert!(err.detail.contains("not plausible"));
+
+        let mut truncated_arr = envelope(&[], 12, 0);
+        truncated_arr[0x20..0x24].copy_from_slice(&5u32.to_le_bytes());
+        let err = inspect_mrf(&truncated_arr, "arr").unwrap_err();
+        assert!(err.detail.contains("truncated"));
+
+        let mut negative = envelope(&[], 12, 0);
+        negative[0x18..0x1C].copy_from_slice(&(-1i32).to_le_bytes());
+        let err = inspect_mrf(&negative, "size").unwrap_err();
+        assert!(err.detail.contains("sizeA") || err.detail.contains("negative"));
+
+        let mut negative_b = envelope(&[], 12, 0);
+        negative_b[0x1C..0x20].copy_from_slice(&(-4i32).to_le_bytes());
+        let err = inspect_mrf(&negative_b, "sizeb").unwrap_err();
+        assert!(err.detail.contains("size"));
+
+        let mut leftover = envelope(&[], 12, 0);
+        leftover.push(0xFF);
+        let err = inspect_mrf(&leftover, "tail").unwrap_err();
+        assert!(err.detail.contains("leftover"));
+
+        let short_node = envelope(&[], 12 + 64, 0);
+        let err = inspect_mrf(&short_node, "node").unwrap_err();
+        assert!(err.detail.contains("truncated"));
+
+        let mut sig = envelope(&[], 12, 0);
+        sig[0x2C..0x30].copy_from_slice(&1u32.to_le_bytes());
+        let err = inspect_mrf(&sig, "sig").unwrap_err();
+        assert!(err.detail.contains("truncated"));
+
+        // Non-UTF-8 payload bytes are opaque. A consistent envelope must not panic.
+        let garbage = envelope(&[0xFF, 0xFE, 0xFD, 0xFC], 16, 0);
+        let details = inspect_mrf_details(&garbage, "bin\u{0}ary").unwrap();
+        assert_eq!(details.node_len, 4);
+        assert!(details.transitions.is_empty());
+
+        let mut overflow = envelope(&[], 12, 0);
+        overflow[0x18..0x1C].copy_from_slice(&i32::MAX.to_le_bytes());
+        let err = inspect_mrf(&overflow, "huge").unwrap_err();
         assert_eq!(err.kind, vise_studio_api::StudioErrorKind::InvalidFormat);
     }
 }

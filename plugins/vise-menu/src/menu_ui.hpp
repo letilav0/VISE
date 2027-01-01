@@ -163,8 +163,9 @@ struct MenuSettings {
     bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
     bool show_perf_hud = false;      // Compact corner FPS + Tick-ms profiler readout (default OFF)
     bool lock_game_input = true;
-    bool gamepad_enabled = true;     // Dynamic XInput & SDL3 PlayStation/Xbox gamepad navigation
-    int gamepad_combo = 0;           // 0 = RB/R1 + D-Pad Left, 1 = RB/R1 + A/Cross, 2 = LB/L1 + D-Pad Left, 3 = LB/L1 + D-Pad Right
+    bool gamepad_enabled = true;          // Dynamic XInput & SDL3 PlayStation/Xbox gamepad navigation
+    bool gamepad_shortcut_enabled = true; // Controller open/close chord (false = keyboard toggle only, pad still navigates once open)
+    int gamepad_combo = 0;                // 0 = RB/R1 + D-Pad Left, 1 = RB/R1 + A/Cross, 2 = LB/L1 + D-Pad Left, 3 = LB/L1 + D-Pad Right
     bool sound_haptics = true;       // Subtle UI sound cues + gamepad haptics
     bool live_hover_previews = true;
     // Adds a "Quit Game" row (with a confirm press) to the game's pause menu. Off by

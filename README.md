@@ -74,7 +74,7 @@ On [VODKA 0.7.0](https://github.com/skuza-oss/vodka/blob/v0.7.0/README.md#mods),
 
 **Loader conflicts.** Keep VISE's `xinput1_4.dll` next to the runner executable. Another mod loader's `xinput1_4.dll` would replace it. Put plain `.asi` mods in the runner's `plugins/` directory and `.luau` scripts in `scripts/`.
 
-**Release assets.** Use `VISE-Runner-Bundle-<version>-windows-x64.zip` to play on Windows or with Wine/Proton. Use `VISE-Kelvaroq-<version>-windows-x64.zip` for **Kelvaroq & Coroq** script-hook installs (exports both `kelvaroq_on_title_mapped` and `coroq_on_title_mapped`). Use `VISE-Linux-Runner-Bundle-<version>-linux-x64.tar.gz` for native Linux runners. The `VISE-Offline-Luau-<version>-windows-x64.zip` archive contains the SDK and offline hosts for mod development and testing.
+**Release assets.** Use `VISE-Runner-Bundle-<version>-windows-x64.zip` to play on Windows or with Wine/Proton. Use `VISE-Kelvaroq-<version>-windows-x64.zip` for **Kelvaroq & Coroq** script-hook installs (exports both `kelvaroq_on_title_mapped` and `coroq_on_title_mapped`). Use `VISE-Linux-Runner-Bundle-<version>-linux-x64.tar.gz` for native Linux runners. The `VISE-Offline-Luau-<version>-windows-x64.zip` archive contains the SDK and offline hosts for mod development and testing. If Windows Defender or another scanner flags a freshly published unsigned build, see the **[Antivirus & Release Verification FAQ](docs/antivirus-faq.md)** to verify `SHA256SUMS.txt.minisig` and SHA-256 digests before restoring files.
 
 > **Verify it worked:** After launching once, a `vise.log` file appears next to your runner `.exe`. You should see `matched target image: build='1.0.2.1'` and, if you installed the trainer, `loaded plugin 'vise-menu.asi'`.
 
@@ -745,6 +745,7 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [Offline Core Contract](core/README.md) — Session ownership, core internals, fault isolation, DX12 overlay host, and `vise_core.dll` runtime
 - [Offline Test Hosts & DX12 Fixture](hosts/README.md) — Running CTest, diagnostic fixtures, overlay/vtable tests, and the DX12 window
 - [Luau Plugin & Windows Demo Guide](plugins/luau/README.md) — Quickstart, hot-reload semantics, `WAIT` limits, and external SDK builds
+- [Antivirus & Release Verification FAQ](docs/antivirus-faq.md) — Why unsigned game hooks trigger Defender/AV heuristics (`Wacatac.B!ml`), Minisign + SHA-256 verification, VirusTotal, and reporting false positives
 - [Offline Release Checklist](docs/offline-release-checklist.md) — Verification steps for Windows x64 candidate packages
 - [Contributing Guide](CONTRIBUTING.md) — Local workflow, coding rules, and pull request checklist
 

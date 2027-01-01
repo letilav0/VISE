@@ -12,6 +12,16 @@
 #include <string_view>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
 int g_failures = 0;
@@ -878,6 +888,46 @@ void test_thread_guard_and_disabled()
     g_world = nullptr;
 }
 
+void test_default_memory_accessors_safety()
+{
+    uint32_t value = 0x12345678u;
+    uint32_t out = 0u;
+    const auto addr = reinterpret_cast<uintptr_t>(&value);
+    CHECK(vise::core::default_vehicle_handling_read(addr, &out, sizeof(out)));
+    CHECK(out == 0x12345678u);
+
+    const uint32_t updated = 0x89ABCDEFu;
+    CHECK(vise::core::default_vehicle_handling_write(addr, &updated, sizeof(updated)));
+    CHECK(value == 0x89ABCDEFu);
+    CHECK(vise::core::default_vehicle_handling_readable(&value, sizeof(value), nullptr));
+
+    // Null, low-page, and kernel-range addresses must be rejected cleanly.
+    CHECK(!vise::core::default_vehicle_handling_read(0u, &out, sizeof(out)));
+    CHECK(!vise::core::default_vehicle_handling_read(0x1000u, &out, sizeof(out)));
+    CHECK(!vise::core::default_vehicle_handling_write(0x1000u, &updated, sizeof(updated)));
+    CHECK(!vise::core::default_vehicle_handling_read(0xFFFF800000000000ull, &out, sizeof(out)));
+    CHECK(!vise::core::default_vehicle_handling_write(0xFFFF800000000000ull, &updated, sizeof(updated)));
+    CHECK(!vise::core::default_vehicle_handling_readable(nullptr, 4u, nullptr));
+
+#ifdef _WIN32
+    void* const noaccess = VirtualAlloc(nullptr, 4096u, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+    CHECK(noaccess != nullptr);
+    if (noaccess != nullptr) {
+        const auto bad = reinterpret_cast<uintptr_t>(noaccess);
+        CHECK(!vise::core::default_vehicle_handling_read(bad, &out, sizeof(out)));
+        CHECK(!vise::core::default_vehicle_handling_write(bad, &updated, sizeof(updated)));
+        CHECK(!vise::core::default_vehicle_handling_readable(noaccess, sizeof(out), nullptr));
+
+        DWORD old_prot = 0u;
+        CHECK(VirtualProtect(noaccess, 4096u, PAGE_READONLY, &old_prot) != 0);
+        CHECK(vise::core::default_vehicle_handling_read(bad, &out, sizeof(out)));
+        CHECK(!vise::core::default_vehicle_handling_write(bad, &updated, sizeof(updated)));
+        CHECK(vise::core::default_vehicle_handling_readable(noaccess, sizeof(out), nullptr));
+        VirtualFree(noaccess, 0u, MEM_RELEASE);
+    }
+#endif
+}
+
 } // namespace
 
 int main()
@@ -887,6 +937,7 @@ int main()
     test_handling_get_set_reset_and_bounds();
     test_mod_kit_introspection_natives();
     test_thread_guard_and_disabled();
+    test_default_memory_accessors_safety();
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_vehicle_handling_natives_tests: %d failure(s)\n", g_failures);
         return 1;

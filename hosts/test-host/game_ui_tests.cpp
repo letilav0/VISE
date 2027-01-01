@@ -1456,28 +1456,33 @@ bool test_handset_frames()
             return api->picture_rgba(api->ctx, name, 512, 1024, pixels.data(), pixels.size(), &key);
         };
         const bool handheld = std::string_view(name).starts_with("gd_display_") && name[11] < '4';
+        // #759: gd_display_0..3 notify on initial creation + every replacement; any other
+        // picture notifies on every replacement (i >= 1) so Darner/Tequila refresh reused
+        // guest texture memory regardless of picture name.
         for (unsigned i = 0; i < 8; ++i) {
-            pixels[0] = static_cast<uint8_t>(i & 1u);
+            const uint32_t expected_notifications = handheld ? (i + 1u) : i;
+            pixels[0] = static_cast<uint8_t>((expected_notifications > 0u ? (expected_notifications - 1u) : 0u) & 1u);
             g_fake.frame_memory = 0x40000u + 0x1000u * (i % 2u);
             g_fake.frame_resource = i < 2 ? 0u : i < 4 ? 0xdead0000u : 0x10000u + 64u * (i % 2u);
             CHECK(upload() == VISE_OK);
-            CHECK(g_fake.frame_notifications == (handheld ? i + 1u : 0u));
+            CHECK(g_fake.frame_notifications == expected_notifications);
         }
-        CHECK(g_fake.frame_misses == (handheld ? 2u : 0u));
-        if (handheld) {
+        CHECK(g_fake.frame_misses == 2u);
+        {
+            const uint32_t base_notifications = g_fake.frame_notifications;
             auto* previous = g_fake.dictionary_texture;
             const auto released = g_fake.texture_release_calls;
             g_fake.frame_result = -1;
-            pixels[0] = 0;
+            pixels[0] = static_cast<uint8_t>(base_notifications & 1u);
             CHECK(upload() == VISE_ERR_UNAVAILABLE);
             CHECK(g_fake.dictionary_texture == previous && g_fake.lock_depth == 0);
             CHECK(g_fake.texture_release_calls == released + 1);
             g_fake.frame_result = 1;
-            pixels[0] = 1;
+            pixels[0] = static_cast<uint8_t>(g_fake.frame_notifications & 1u);
             CHECK(upload() == VISE_OK && g_fake.dictionary_texture != previous);
-            CHECK(g_fake.frame_notifications == 10);
+            CHECK(g_fake.frame_notifications == base_notifications + 2u);
             runtime.handset_frame.store(nullptr);
-            CHECK(upload() == VISE_OK && g_fake.frame_notifications == 10);
+            CHECK(upload() == VISE_OK && g_fake.frame_notifications == base_notifications + 2u);
         }
     }
     return true;
@@ -12956,13 +12961,23 @@ bool test_map_row_list_state()
     };
 
     CHECK(state.hear(focus_row(0u)) == MapRowHeard::Title);
+    CHECK(!state.take_prime_stock_row().has_value());
     CHECK(!state.due().has_value());
     state.delivered();
     auto d = state.due();
     CHECK(d.has_value() && d->kind == MapRowDueKind::Add);
     state.added(std::make_pair(9u, 2u));
 
+    // #762: Focusing a custom row directly from row 0 (upward wrap) primes the
+    // adjacent stock row (8) first; stepping to another custom row does not re-prime.
+    CHECK(state.hear(focus_row(10u)) == MapRowHeard::Ours);
+    CHECK(state.take_prime_stock_row() == std::optional<uint32_t>(8u));
+    CHECK(!state.take_prime_stock_row().has_value());
+    d = state.due();
+    CHECK(d.has_value() && d->kind == MapRowDueKind::Focus && d->category == 1u);
+
     CHECK(state.hear(focus_row(9u)) == MapRowHeard::Ours);
+    CHECK(!state.take_prime_stock_row().has_value());
     d = state.due();
     CHECK(d.has_value() && d->kind == MapRowDueKind::Focus && d->category == 0u);
     state.showing(2u, 1u); // 2 markers + 1 group at entry 2
@@ -13019,6 +13034,12 @@ bool test_map_row_list_state()
     state.restored(3u);
     CHECK(!state.has_due());
     CHECK(!state.refilled());
+
+    // Normal downward navigation from adjacent stock row 8 -> custom row 9 needs no prime.
+    CHECK(state.hear(focus_row(8u)) == MapRowHeard::Title);
+    state.delivered();
+    CHECK(state.hear(focus_row(9u)) == MapRowHeard::Ours);
+    CHECK(!state.take_prime_stock_row().has_value());
     return true;
 }
 
@@ -13439,6 +13460,54 @@ bool test_map_row_heap_ops()
         h.field_notifies.clear();
         (void)map_marker_strip_give_back(h, source_at, shown);
         CHECK(h.field_notifies == std::vector<uint64_t>{source_at + kMapSourceHeading});
+
+        // #762: >10 blips where rebuild_items realizes a 10-row window and a delegate
+        // clobbers unrealized slots >= 10; backup slots must repair them before verify_strip_kept.
+        auto big_h = make_fixture();
+        std::vector<MapStripRow> many_rows;
+        many_rows.reserve(14u);
+        for (uint32_t i = 0u; i < 14u; ++i)
+            many_rows.push_back({MapStripRowKind::Marker, 0x2000u + i});
+        struct ClobberingHeap final : MapRowHeap {
+            FakeMapRowHeap& inner;
+            uint64_t bound;
+            ClobberingHeap(FakeMapRowHeap& h_, uint64_t b) : inner(h_), bound(b) {}
+            bool read_u64(uint64_t a, uint64_t& o) const noexcept override { return inner.read_u64(a, o); }
+            bool read_u32(uint64_t a, uint32_t& o) const noexcept override { return inner.read_u32(a, o); }
+            bool object_info(uint64_t obj, uint32_t& k, uint64_t& c, uint64_t& tb) const noexcept override {
+                return inner.object_info(obj, k, c, tb);
+            }
+            bool make_object(uint64_t c, uint64_t& o) noexcept override { return inner.make_object(c, o); }
+            bool make_array(uint64_t ec, uint32_t l, uint64_t& o) noexcept override { return inner.make_array(ec, l, o); }
+            bool copy_fields(uint64_t f, uint64_t t, uint64_t tb) noexcept override { return inner.copy_fields(f, t, tb); }
+            bool write_ref(uint64_t p, uint64_t v) noexcept override { return inner.write_ref(p, v); }
+            bool write_u32(uint64_t p, uint32_t v) noexcept override { return inner.write_u32(p, v); }
+            bool set_element(uint64_t a, uint32_t i, uint64_t v) noexcept override { return inner.set_element(a, i, v); }
+            bool notify_field(uint64_t f) noexcept override { return inner.notify_field(f); }
+            bool notify_appended(uint64_t f) noexcept override { return inner.notify_appended(f); }
+            bool rebuild_items(uint64_t it, uint32_t count, uint32_t focus) noexcept override {
+                const uint32_t realized = std::min<uint32_t>(count, 10u);
+                if (!inner.rebuild_items(it, realized, focus))
+                    return false;
+                uint64_t storage = 0u;
+                if (inner.read_u64(bound + kMapVmListStorage, storage) && count > 11u) {
+                    // Simulate title delegate overwriting unrealized slots 10 and 12.
+                    inner.words[storage + kMapVmArrayElements + 8u * 10u] = 0x50000u;
+                    inner.words[storage + kMapVmArrayElements + 8u * 12u] = 0u;
+                }
+                return true;
+            }
+            bool bind_row(uint64_t it, uint32_t idx, uint32_t rel, uint32_t th) noexcept override {
+                return inner.bind_row(it, idx, rel, th);
+            }
+            uint64_t resolve_handle(uint32_t handle) const noexcept override { return inner.resolve_handle(handle); }
+        } clobber(big_h, bound_at);
+        MapStripRequest big_req = req;
+        big_req.rows = many_rows.data();
+        big_req.row_count = many_rows.size();
+        std::optional<MapStripShown> big_shown;
+        const auto big_res = map_marker_strip_show(clobber, big_h, [&]() { return source_at; }, big_shown, big_req);
+        CHECK(big_res.ok && big_res.changed && big_shown.has_value() && big_shown->rows.size() == 14u);
     }
 
     // Row picture fit (full-colour + glyph) and colour filter.

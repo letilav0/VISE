@@ -8,6 +8,8 @@ pub const BC1_UNORM: u32 = 71;
 pub const BC1_UNORM_SRGB: u32 = 72;
 pub const BC3_UNORM: u32 = 77;
 pub const BC3_UNORM_SRGB: u32 = 78;
+pub const BC4_UNORM: u32 = 80;
+pub const BC4_SNORM: u32 = 81;
 pub const BC5_UNORM: u32 = 83;
 pub const BC5_SNORM: u32 = 84;
 pub const BC7_UNORM: u32 = 98;
@@ -168,6 +170,21 @@ fn decode_bc4_block(b: &[u8; 8], signed: bool) -> [i32; 16] {
 fn unorm_from_snorm(v: i32) -> u8 {
     let n = v.clamp(-127, 127);
     ((n as f32 / 127.0) * 0.5 + 0.5).mul_add(255.0, 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// BC4: single channel expanded to grayscale RGBA with opaque alpha.
+pub fn decode_bc4_rgba_block(b: &[u8; 8], signed: bool) -> [[u8; 4]; 16] {
+    let vals = decode_bc4_block(b, signed);
+    let mut px = [[0u8; 4]; 16];
+    for i in 0..16 {
+        let v = if signed {
+            unorm_from_snorm(vals[i])
+        } else {
+            vals[i].clamp(0, 255) as u8
+        };
+        px[i] = [v, v, v, 255];
+    }
+    px
 }
 
 /// BC5: R and G are the two channels. B is reconstructed Z of a unit normal. A is 255.
@@ -804,6 +821,19 @@ pub fn encode_bc1(rgba: &[u8], width: u32, height: u32) -> StudioResult<Vec<u8>>
 pub fn encode_bc3(rgba: &[u8], width: u32, height: u32) -> StudioResult<Vec<u8>> {
     encode_image(rgba, width, height, encode_bc3_block)
 }
+pub fn encode_bc4(rgba: &[u8], width: u32, height: u32, signed: bool) -> StudioResult<Vec<u8>> {
+    encode_image(rgba, width, height, |px| {
+        let src = std::array::from_fn(|i| {
+            if signed {
+                let n = (px[i][0] as i32 - 128).clamp(-127, 127);
+                n as i8 as u8
+            } else {
+                px[i][0]
+            }
+        });
+        encode_bc4_block(src, signed)
+    })
+}
 pub fn encode_bc5(rgba: &[u8], width: u32, height: u32, signed: bool) -> StudioResult<Vec<u8>> {
     encode_image(rgba, width, height, |px| encode_bc5_block(px, signed))
 }
@@ -814,7 +844,7 @@ pub fn encode_bc7(rgba: &[u8], width: u32, height: u32) -> StudioResult<Vec<u8>>
 pub fn decode_blocks(format: u32, width: u32, height: u32, blocks: &[u8]) -> StudioResult<Vec<u8>> {
     let (bx, by) = blocks_xy(width, height)?;
     let elem = match format {
-        BC1_UNORM | BC1_UNORM_SRGB => 8,
+        BC1_UNORM | BC1_UNORM_SRGB | BC4_UNORM | BC4_SNORM => 8,
         BC3_UNORM | BC3_UNORM_SRGB | BC5_UNORM | BC5_SNORM | BC7_UNORM | BC7_UNORM_SRGB => 16,
         _ => return Err(StudioError::invalid_argument(format!("unsupported BC format {format}"))),
     };
@@ -836,6 +866,16 @@ pub fn decode_blocks(format: u32, width: u32, height: u32, blocks: &[u8]) -> Stu
                     let mut b = [0u8; 16];
                     b.copy_from_slice(&blocks[at..at + 16]);
                     decode_bc3_block(&b)
+                }
+                BC4_UNORM => {
+                    let mut b = [0u8; 8];
+                    b.copy_from_slice(&blocks[at..at + 8]);
+                    decode_bc4_rgba_block(&b, false)
+                }
+                BC4_SNORM => {
+                    let mut b = [0u8; 8];
+                    b.copy_from_slice(&blocks[at..at + 8]);
+                    decode_bc4_rgba_block(&b, true)
                 }
                 BC5_UNORM => {
                     let mut b = [0u8; 16];
@@ -890,6 +930,8 @@ pub fn encode_rgba(format: u32, rgba: &[u8], width: u32, height: u32) -> StudioR
     match format {
         BC1_UNORM | BC1_UNORM_SRGB => encode_bc1(rgba, width, height),
         BC3_UNORM | BC3_UNORM_SRGB => encode_bc3(rgba, width, height),
+        BC4_UNORM => encode_bc4(rgba, width, height, false),
+        BC4_SNORM => encode_bc4(rgba, width, height, true),
         BC5_UNORM => encode_bc5(rgba, width, height, false),
         BC5_SNORM => encode_bc5(rgba, width, height, true),
         BC7_UNORM | BC7_UNORM_SRGB => encode_bc7(rgba, width, height),

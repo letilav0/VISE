@@ -17,9 +17,10 @@ mod zlib;
 pub use pool::{DecodedRgba, TtpfError, TtpfPool, TtpfPoolInfo, TtpfTextureEntry};
 
 pub use bc::{
-    decode_bc_to_rgba, decode_bc1_block, decode_bc3_block, decode_bc5_block, decode_bc7_block, encode_bc1,
-    encode_bc3, encode_bc5, encode_bc7, encode_rgba, BC1_UNORM, BC1_UNORM_SRGB, BC3_UNORM, BC3_UNORM_SRGB,
-    BC5_SNORM, BC5_UNORM, BC7_UNORM, BC7_UNORM_SRGB,
+    decode_bc_to_rgba, decode_bc1_block, decode_bc3_block, decode_bc4_rgba_block, decode_bc5_block,
+    decode_bc7_block, encode_bc1, encode_bc3, encode_bc4, encode_bc5, encode_bc7, encode_rgba,
+    BC1_UNORM, BC1_UNORM_SRGB, BC3_UNORM, BC3_UNORM_SRGB, BC4_SNORM, BC4_UNORM, BC5_SNORM,
+    BC5_UNORM, BC7_UNORM, BC7_UNORM_SRGB,
 };
 pub use dgtex::{
     normalize_pool_rel, rgba_to_dgtex_with_mips,
@@ -230,5 +231,35 @@ mod tests {
         assert!(max_err(&image.rgba, &rgba) <= 4);
         let again = write_dgtex(&parsed).unwrap();
         assert_eq!(read_dgtex(&again).unwrap().data, parsed.data);
+    }
+
+    #[test]
+    fn bc4_unorm_snorm_and_multimip_dgtex_roundtrip() {
+        let w = 16u32;
+        let h = 16u32;
+        let rgba = solid(w, h, [196, 196, 196, 255]);
+        let enc_u = encode_bc4(&rgba, w, h, false).unwrap();
+        let dec_u = decode_bc(BC4_UNORM, w, h, &enc_u).unwrap();
+        assert!(max_err(&dec_u.rgba, &rgba) <= 4);
+
+        let enc_s = encode_bc4(&rgba, w, h, true).unwrap();
+        let dec_s = decode_bc(BC4_SNORM, w, h, &enc_s).unwrap();
+        assert!(max_err(&dec_s.rgba, &rgba) <= 6);
+
+        let dgtex = rgba_to_dgtex_with_mips(
+            &rgba,
+            w,
+            h,
+            BC4_UNORM,
+            ACTION_REPLACE,
+            0x77,
+            r"data\ttdb\ui\ttdb_ui.ttpf",
+            2,
+            5,
+        )
+        .unwrap();
+        let img = decode_dgtex_to_rgba(&dgtex).unwrap();
+        assert_eq!((img.width, img.height, img.mip_count), (w, h, 5));
+        assert!(max_err(&img.rgba, &rgba) <= 4);
     }
 }

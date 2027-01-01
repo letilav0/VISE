@@ -253,6 +253,22 @@ class InstallViseCmdTests(unittest.TestCase):
             self.assertTrue((root / rel).is_file())
             self.assertFalse((old / rel).exists())
 
+    def test_lmb_081_prefers_native_bin_over_root_wrapper(self) -> None:
+        self.make_bundle("1")
+        root = self.root / "MYLMB"
+        native_bin = root / "bin"
+        (native_bin / "D3D12").mkdir(parents=True)
+        (root / "larp-launcher.exe").touch()
+        (root / "larp.exe").touch()
+        (native_bin / "larp.exe").touch()
+        (native_bin / "larp-znver5.exe").touch()
+        (native_bin / "SDL3.dll").touch()
+        self.runner = root
+        self.run_installer("/install")
+        for rel in ("xinput1_4.dll", "vise_core.dll", "plugins/vise-menu.asi", "scripts/mymod.luau"):
+            self.assertTrue((native_bin / rel).is_file())
+            self.assertFalse((root / rel).exists())
+
     def test_missing_checksummed_binary_has_quarantine_guidance(self) -> None:
         self.make_bundle("1")
         lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.bundle).as_posix()}\n"

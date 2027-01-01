@@ -27,6 +27,9 @@ export function mount(ctx) {
     pngPath = null,
     thumbObserver = null,
     resizeObserver = null,
+    drawFrame = 0,
+    surfaceW = 0,
+    surfaceH = 0,
     queryTimer;
   const rail = el("div", "texture-rail"),
     railHead = el("div", "texture-rail-head"),
@@ -274,12 +277,21 @@ export function mount(ctx) {
     context.putImageData(out, 0, 0);
   }
   function draw() {
+    if (!life.alive || drawFrame) return;
+    drawFrame = window.requestAnimationFrame(paint);
+  }
+  function paint() {
+    drawFrame = 0;
     if (!life.alive) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1),
-      w = Math.max(1, surface.clientWidth || 1),
-      h = Math.max(1, surface.clientHeight || 1);
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+      w = Math.max(1, surfaceW || surface.clientWidth || 1),
+      h = Math.max(1, surfaceH || surface.clientHeight || 1);
+    const cw = Math.round(w * dpr),
+      ch = Math.round(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
     const context = target();
     if (!context) return;
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -433,7 +445,11 @@ export function mount(ctx) {
           if (!img) {
             img = decodeImage(
               dictionary
-                ? await ctx.invoke("studio_decode_ztd_texture_vimg1", { ...dictionary, textureIndex: task.entry.index })
+                ? await ctx.invoke("studio_decode_ztd_texture_vimg1", {
+                    ...dictionary,
+                    textureIndex: task.entry.index,
+                    maxDim: 96,
+                  })
                 : await ctx.invoke("decode_ttpf_entry_vimg1", {
                 path: ctx.asset.path,
                 index: task.entry.index,
@@ -607,8 +623,8 @@ export function mount(ctx) {
       fitting = false;
       zoom = Math.max(0.02, Math.min(64, zoom * Math.exp(-e.deltaY * 0.0015)));
       const rect = canvas.getBoundingClientRect(),
-        x = e.clientX - rect.left - surface.clientWidth / 2,
-        y = e.clientY - rect.top - surface.clientHeight / 2;
+        x = e.clientX - rect.left - rect.width / 2,
+        y = e.clientY - rect.top - rect.height / 2;
       pan = {
         x: x - ((x - pan.x) * zoom) / before,
         y: y - ((y - pan.y) * zoom) / before,
@@ -633,7 +649,14 @@ export function mount(ctx) {
     life.on(canvas, type, () => (drag = null)),
   );
   if (window.ResizeObserver) {
-    resizeObserver = new window.ResizeObserver(draw);
+    resizeObserver = new window.ResizeObserver((entries) => {
+      const rect = entries[entries.length - 1]?.contentRect;
+      if (rect) {
+        surfaceW = rect.width;
+        surfaceH = rect.height;
+      }
+      draw();
+    });
     resizeObserver.observe(surface);
   } else life.on(window, "resize", draw);
   life.add(() => {
@@ -641,6 +664,7 @@ export function mount(ctx) {
     ++pageSeq;
     ++thumbSeq;
     clearTimeout(queryTimer);
+    window.cancelAnimationFrame(drawFrame);
     thumbQueue = [];
     thumbCache.clear();
     thumbObserver?.disconnect();

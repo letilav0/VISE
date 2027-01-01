@@ -1,20 +1,80 @@
 //! Wavefront OBJ in Z-up metres. Missing normals are generated per face.
+//!
+//! `usemtl`, `g`, and `o` each open a submesh. Faces with more than three
+//! corners become a triangle fan. A corner with no `vt` keeps the UV channel
+//! and stores `(0, 0)` when the file has any `vt` at all.
 
 use vise_studio_api::{MeshBuffers, StudioError, StudioResult};
+
+/// Axis convention of an OBJ file relative to VISE Z-up metres.
+///
+/// `YUp` uses the same map as glTF: `[x, y, z] -> [x, -z, y]` on the way in
+/// and `[x, y, z] -> [x, z, -y]` on the way out. Positions and normals share it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObjAxes {
+    /// File data is already VISE Z-up. This is the default.
+    #[default]
+    ZUp,
+    /// File data is Y-up. Convert to VISE Z-up on read and back on write.
+    YUp,
+}
+
+impl ObjAxes {
+    /// File-space vector into VISE Z-up.
+    pub fn to_vise(self, v: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::ZUp => v,
+            Self::YUp => [v[0], -v[2], v[1]],
+        }
+    }
+
+    /// VISE Z-up vector into the file's axes.
+    pub fn from_vise(self, v: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::ZUp => v,
+            Self::YUp => [v[0], v[2], -v[1]],
+        }
+    }
+}
 
 /// Load a mesh from OBJ text. Positions stay Z-up. Faces with more than three
 /// corners become a triangle fan. Explicit corner normals take precedence.
 pub fn parse_obj_to_mesh(obj_text: &str, name: &str) -> StudioResult<MeshBuffers> {
-    with_submeshes(obj_text, name).map(|(mesh, _)| mesh)
+    parse_obj_to_mesh_axes(obj_text, name, ObjAxes::ZUp)
+}
+
+/// [`parse_obj_to_mesh`] with an explicit axis conversion.
+pub fn parse_obj_to_mesh_axes(
+    obj_text: &str,
+    name: &str,
+    axes: ObjAxes,
+) -> StudioResult<MeshBuffers> {
+    with_submeshes_axes(obj_text, name, axes).map(|(mesh, _)| mesh)
+}
+
+/// [`parse_obj_to_mesh`] for raw bytes. Non-UTF-8 input fails as `InvalidFormat`.
+pub fn parse_obj_bytes(bytes: &[u8], name: &str) -> StudioResult<MeshBuffers> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        StudioError::invalid_format("OBJ is not utf-8")
+    })?;
+    parse_obj_to_mesh(text, name)
 }
 
 pub mod parse_obj_to_mesh {
-    pub use super::with_submeshes;
+    pub use super::{with_submeshes, with_submeshes_axes, ObjAxes};
 }
 
 pub fn with_submeshes(
     obj_text: &str,
     name: &str,
+) -> StudioResult<(MeshBuffers, Vec<vise_studio_api::Submesh>)> {
+    with_submeshes_axes(obj_text, name, ObjAxes::ZUp)
+}
+
+pub fn with_submeshes_axes(
+    obj_text: &str,
+    name: &str,
+    axes: ObjAxes,
 ) -> StudioResult<(MeshBuffers, Vec<vise_studio_api::Submesh>)> {
     let mut normals_src = Vec::new();
     let mut supplied = Vec::new();
@@ -25,6 +85,9 @@ pub fn with_submeshes(
     let mut out_pos: Vec<[f32; 3]> = Vec::new();
     let mut out_uv: Vec<[f32; 2]> = Vec::new();
     let mut material = String::new();
+    let mut object = String::new();
+    let mut group = String::new();
+    let mut last_key: Option<(String, String, String)> = None;
     let mut saw_face = false;
 
     for (line_no, raw) in obj_text.lines().enumerate() {
@@ -39,20 +102,26 @@ pub fn with_submeshes(
                 let x = num(parts.next(), line_no, "x")?;
                 let y = num(parts.next(), line_no, "y")?;
                 let z = num(parts.next(), line_no, "z")?;
-                positions.push([x, y, z]);
+                positions.push(axes.to_vise([x, y, z]));
             }
             "vt" => {
                 let u = num(parts.next(), line_no, "u")?;
                 let v = num(parts.next(), line_no, "v")?;
                 uvs_src.push([u, v]);
             }
-            "vn" => normals_src.push([
+            "vn" => normals_src.push(axes.to_vise([
                 num(parts.next(), line_no, "nx")?,
                 num(parts.next(), line_no, "ny")?,
                 num(parts.next(), line_no, "nz")?,
-            ]),
+            ])),
             "usemtl" => {
                 material = parts.collect::<Vec<_>>().join(" ");
+            }
+            "o" => {
+                object = parts.collect::<Vec<_>>().join(" ");
+            }
+            "g" => {
+                group = parts.collect::<Vec<_>>().join(" ");
             }
             "f" => {
                 saw_face = true;
@@ -80,15 +149,46 @@ pub fn with_submeshes(
                         &mut out_uv,
                     )?);
                 }
-                if groups.last().is_none_or(|g| g.material != material) {
+                let tri_count = face_idx.len().checked_sub(2).ok_or_else(|| {
+                    StudioError::invalid_format(format!(
+                        "face on line {} needs 3 corners",
+                        line_no + 1
+                    ))
+                })?;
+                let added = tri_count.checked_mul(3).ok_or_else(|| {
+                    StudioError::invalid_argument(format!("face on line {} is too large", line_no + 1))
+                })?;
+                let start = indices.len();
+                if start > u32::MAX as usize
+                    || added > u32::MAX as usize
+                    || start.checked_add(added).is_none_or(|end| end > u32::MAX as usize)
+                {
+                    return Err(StudioError::invalid_argument(
+                        "OBJ index buffer exceeds u32",
+                    ));
+                }
+                let changed = match &last_key {
+                    Some((o, g, m)) => o != &object || g != &group || m != &material,
+                    None => true,
+                };
+                if changed {
                     groups.push(vise_studio_api::Submesh {
-                        index_start: indices.len() as u32,
+                        index_start: start as u32,
                         index_count: 0,
-                        name: name.into(),
+                        name: submesh_name(name, &object, &group),
                         material: material.clone(),
                     });
+                    last_key = Some((object.clone(), group.clone(), material.clone()));
                 }
-                groups.last_mut().unwrap().index_count += 3 * (face_idx.len() as u32 - 2);
+                let group_slot = groups.last_mut().ok_or_else(|| {
+                    StudioError::invalid_format("OBJ face has no submesh")
+                })?;
+                let next = (group_slot.index_count as usize)
+                    .checked_add(added)
+                    .ok_or_else(|| StudioError::invalid_argument("OBJ index buffer exceeds u32"))?;
+                group_slot.index_count = u32::try_from(next).map_err(|_| {
+                    StudioError::invalid_argument("OBJ index buffer exceeds u32")
+                })?;
                 for i in 1..face_idx.len() - 1 {
                     indices.push(face_idx[0]);
                     indices.push(face_idx[i]);
@@ -138,6 +238,11 @@ pub fn with_submeshes(
 
 /// Write a mesh as Z-up OBJ. One `v`/`vn`/`vt` per vertex, triangles only.
 pub fn mesh_to_obj(mesh: &MeshBuffers) -> String {
+    mesh_to_obj_axes(mesh, ObjAxes::ZUp)
+}
+
+/// [`mesh_to_obj`] with the same axis map [`ObjAxes`] uses on read.
+pub fn mesh_to_obj_axes(mesh: &MeshBuffers, axes: ObjAxes) -> String {
     let mut out = String::new();
     if !mesh.name.is_empty() {
         out.push_str("o ");
@@ -150,6 +255,7 @@ pub fn mesh_to_obj(mesh: &MeshBuffers) -> String {
         out.push('\n');
     }
     for p in &mesh.positions {
+        let p = axes.from_vise(*p);
         out.push_str(&format!(
             "v {} {} {}\n",
             fmt_f(p[0]),
@@ -163,6 +269,7 @@ pub fn mesh_to_obj(mesh: &MeshBuffers) -> String {
         face_normals(&mesh.positions, &mesh.indices)
     };
     for n in &normals {
+        let n = axes.from_vise(*n);
         out.push_str(&format!(
             "vn {} {} {}\n",
             fmt_f(n[0]),
@@ -356,6 +463,11 @@ fn push_corner(
         let ui = resolve_index(vt, uvs_src.len(), line_no, "uv")?;
         Some(uvs_src[ui])
     };
+    if out_pos.len() >= u32::MAX as usize {
+        return Err(StudioError::invalid_argument(
+            "OBJ exceeds u32 vertex limit",
+        ));
+    }
     let slot = out_pos.len() as u32;
     out_pos.push(pos);
     out_uv.push(uv.unwrap_or_default());
@@ -369,13 +481,27 @@ fn resolve_index(token: &str, len: usize, line_no: usize, what: &str) -> StudioR
             line_no + 1
         )));
     }
-    let raw: i32 = token.parse().map_err(|_| {
+    let raw: i64 = token.parse().map_err(|_| {
         StudioError::invalid_format(format!("bad {what} index on line {}", line_no + 1))
     })?;
     let idx = if raw > 0 {
-        raw as usize - 1
+        let one = usize::try_from(raw).map_err(|_| {
+            StudioError::out_of_bounds(format!("{what} index {raw} on line {}", line_no + 1))
+        })?;
+        one.checked_sub(1).ok_or_else(|| {
+            StudioError::out_of_bounds(format!("{what} index {raw} on line {}", line_no + 1))
+        })?
     } else if raw < 0 {
-        len.wrapping_add(raw as usize)
+        let back = usize::try_from(raw.unsigned_abs()).map_err(|_| {
+            StudioError::out_of_bounds(format!("{what} index {raw} on line {}", line_no + 1))
+        })?;
+        if back == 0 || back > len {
+            return Err(StudioError::out_of_bounds(format!(
+                "{what} index {raw} on line {}",
+                line_no + 1
+            )));
+        }
+        len - back
     } else {
         return Err(StudioError::invalid_format(format!(
             "zero {what} index on line {}",
@@ -389,6 +515,16 @@ fn resolve_index(token: &str, len: usize, line_no: usize, what: &str) -> StudioR
         )));
     }
     Ok(idx)
+}
+
+fn submesh_name(fallback: &str, object: &str, group: &str) -> String {
+    if !group.is_empty() {
+        group.to_string()
+    } else if !object.is_empty() {
+        object.to_string()
+    } else {
+        fallback.to_string()
+    }
 }
 
 fn num(token: Option<&str>, line_no: usize, axis: &str) -> StudioResult<f32> {
@@ -577,5 +713,153 @@ f 1 2 4
         assert!(car.aabb_max[2] > 1.4);
         let unknown = make_calibration_prop_mesh("teapot");
         assert!(unknown.positions.is_empty());
+    }
+
+    #[test]
+    fn quads_ngons_negative_indices_partial_uvs_and_groups() {
+        let src = "\
+o body panel
+g door
+usemtl paint
+v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+v 0.5 1.5 0.25
+vt 0.25 0.5
+vn 0 0 1
+f 1/1/1 2//1 3/-1 4
+g hood
+usemtl paint
+f -5 -4 -3 -2 -1
+o glass
+g pane
+usemtl glass
+f 1 2 3
+";
+        let (mesh, groups) = with_submeshes(src, "fallback").unwrap();
+        assert_eq!(mesh.name, "fallback");
+        assert_eq!(mesh.material, "paint");
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].name, "door");
+        assert_eq!(groups[0].material, "paint");
+        assert_eq!((groups[0].index_start, groups[0].index_count), (0, 6));
+        assert_eq!(groups[1].name, "hood");
+        assert_eq!(groups[1].material, "paint");
+        assert_eq!((groups[1].index_start, groups[1].index_count), (6, 9));
+        assert_eq!(groups[2].name, "pane");
+        assert_eq!(groups[2].material, "glass");
+        assert_eq!((groups[2].index_start, groups[2].index_count), (15, 3));
+        assert_eq!(mesh.indices.len(), 18);
+        assert_eq!(mesh.uvs.len(), mesh.positions.len());
+        assert_eq!(mesh.uvs[0], [0.25, 0.5]);
+        assert_eq!(mesh.uvs[1], [0.0, 0.0]);
+        assert_eq!(mesh.uvs[2], [0.25, 0.5]);
+        assert_eq!(mesh.uvs[3], [0.0, 0.0]);
+        assert_eq!(mesh.normals[0], [0.0, 0.0, 1.0]);
+        assert_eq!(mesh.positions[4], [0.0, 0.0, 0.0]);
+        assert_eq!(mesh.positions[8], [0.5, 1.5, 0.25]);
+        let quad = &mesh.indices[..6];
+        assert_eq!(quad, &[0, 1, 2, 0, 2, 3]);
+
+        let bare = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        let no_uv = parse_obj_to_mesh(bare, "tri").unwrap();
+        assert!(no_uv.uvs.is_empty());
+        let relative = "v 9 9 9\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.5 0.25\nf -3/-1 -2 -1\n";
+        let rel = parse_obj_to_mesh(relative, "rel").unwrap();
+        assert_eq!(rel.positions[0], [0.0, 0.0, 0.0]);
+        assert_eq!(rel.positions[2], [0.0, 1.0, 0.0]);
+        assert_eq!(rel.uvs[0], [0.5, 0.25]);
+        assert_eq!(rel.uvs[1], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn axis_option_converts_positions_and_normals_both_ways() {
+        let src = "\
+v 1 2 -3
+v 0 0 0
+v 1 0 0
+vn 0 1 0
+vn 1 0 0
+vn 0 0 1
+f 1//1 2//2 3//3
+";
+        let z = parse_obj_to_mesh(src, "same").unwrap();
+        let z_axes = parse_obj_to_mesh_axes(src, "same", ObjAxes::ZUp).unwrap();
+        assert_eq!(z.positions, z_axes.positions);
+        assert_eq!(z.positions[0], [1.0, 2.0, -3.0]);
+        assert_eq!(z.normals[0], [0.0, 1.0, 0.0]);
+
+        let y = parse_obj_to_mesh_axes(src, "y", ObjAxes::YUp).unwrap();
+        assert_eq!(y.positions[0], [1.0, 3.0, 2.0]);
+        assert_eq!(y.normals[0], [0.0, 0.0, 1.0]);
+        assert_eq!(y.normals[1], [1.0, 0.0, 0.0]);
+        assert_eq!(y.normals[2], [0.0, -1.0, 0.0]);
+        let written = mesh_to_obj_axes(&y, ObjAxes::YUp);
+        let back = parse_obj_to_mesh_axes(&written, "y", ObjAxes::YUp).unwrap();
+        assert_eq!(back.positions, y.positions);
+        for (a, b) in back.normals.iter().zip(y.normals.iter()) {
+            for k in 0..3 {
+                assert!((a[k] - b[k]).abs() < 1.0e-5, "{a:?} vs {b:?}");
+            }
+        }
+        assert_eq!(ObjAxes::ZUp.to_vise([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]);
+        assert_eq!(ObjAxes::YUp.from_vise(ObjAxes::YUp.to_vise([1.0, 2.0, -3.0])), [
+            1.0, 2.0, -3.0
+        ]);
+    }
+
+    #[test]
+    fn malformed_and_lookalike_obj_fail_cleanly() {
+        use vise_studio_api::StudioErrorKind;
+
+        let bad = [
+            "",
+            "v 0 0 0\n",
+            "f 1 2 3\n",
+            "v 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 0 1 2\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 99\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -1 -2 -4\n",
+            "v 0 0 inf\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+            "v 0 0 NaN\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nf 1/nope 2/1 3/1\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1/1/1 2/1/1 3/1/1\n",
+            "V 0 0 0\nV 1 0 0\nV 0 1 0\nF 1 2 3\n",
+            "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nf 1 2 3\n",
+            "vv 0 0 0\nvv 1 0 0\nvv 0 1 0\nf 1 2 3\n",
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 999999999999999999999 1 2\n",
+        ];
+        for src in bad {
+            let err = parse_obj_to_mesh(src, "bad").expect_err(src);
+            assert!(
+                matches!(
+                    err.kind,
+                    StudioErrorKind::InvalidFormat | StudioErrorKind::OutOfBounds
+                ),
+                "{src:?} -> {err:?}"
+            );
+        }
+
+        let bytes_err = parse_obj_bytes(&[b'v', b' ', 0xff, 0xfe, 0x00], "bad").unwrap_err();
+        assert_eq!(bytes_err.kind, StudioErrorKind::InvalidFormat);
+        assert!(bytes_err.detail.contains("utf-8"));
+
+        let alongside = "\
+vv 9 9 9
+v 0 0 0
+v 1 0 0
+v 0 1 0
+vertex 4 4 4
+usemtlred sneak
+f 1 2 3
+V 8 8 8
+";
+        let mesh = parse_obj_to_mesh(alongside, "ok").unwrap();
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(mesh.positions[0], [0.0, 0.0, 0.0]);
+        assert_eq!(mesh.indices, vec![0, 1, 2]);
+        assert!(mesh.material.is_empty(), "usemtlred is not usemtl");
     }
 }

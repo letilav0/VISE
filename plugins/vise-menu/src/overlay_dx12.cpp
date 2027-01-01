@@ -1,5 +1,6 @@
 #include "overlay_dx12.hpp"
 
+#include "dx12_canvas_probe.hpp"
 #include "hid_gamepad.hpp"
 #include "input_nav.hpp"
 #include "filter_keyboard.hpp"
@@ -1140,7 +1141,8 @@ void OverlayDx12::render() {
 
     if (fg && cfg.gamepad_enabled && pad_connected) {
         const GamepadNavActions actions = pad_nav.poll_snapshot(
-            pad_snap, ui_->is_open() || studio_curtain_nav_block, cfg.gamepad_enabled, cfg.gamepad_combo, now_ms);
+            pad_snap, ui_->is_open() || studio_curtain_nav_block, cfg.gamepad_enabled, cfg.gamepad_combo, now_ms,
+            cfg.gamepad_shortcut_enabled);
         if (actions.any()) {
             g_last_input_was_gamepad = true;
         }
@@ -1238,26 +1240,33 @@ void OverlayDx12::render() {
         if (cjk_canvas_id_ == 0u && cjk_atlas_) {
             cjk_canvas_id_ = overlay_->create_canvas(CjkGlyphAtlas::kAtlasSize, CjkGlyphAtlas::kAtlasSize);
             if (cjk_canvas_id_ != 0u) {
-                (void)overlay_->update_canvas(
+                if (overlay_->update_canvas(
+                        cjk_canvas_id_, cjk_atlas_->rgba.data(), cjk_atlas_->rgba.size(),
+                        CjkGlyphAtlas::kAtlasSize * 4u)) {
+                    cjk_atlas_->dirty = false;
+                }
+            }
+        }
+        if (cjk_canvas_id_ != 0u && cjk_atlas_ && cjk_atlas_->dirty) {
+            if (overlay_->update_canvas(
                     cjk_canvas_id_, cjk_atlas_->rgba.data(), cjk_atlas_->rgba.size(),
-                    CjkGlyphAtlas::kAtlasSize * 4u);
+                    CjkGlyphAtlas::kAtlasSize * 4u)) {
                 cjk_atlas_->dirty = false;
             }
         }
         if (cjk_canvas_id_ != 0u && cjk_atlas_) {
-            // Probe live GPU SRV handle via a clipped 0-alpha 1x1 sentinel draw_canvas call.
-            dl->PushClipRect(ImVec2(0.0f, 0.0f), ImVec2(0.0f, 0.0f), false);
-            const bool ready = overlay_->draw_canvas(cjk_canvas_id_, -4.0f, -4.0f, 1.0f, 1.0f,
-                                                     0.0f, 0.0f, 0.0f, 0.0f);
-            dl->PopClipRect();
-            if (ready && !dl->CmdBuffer.empty()) {
-                const ImTextureID tex = dl->CmdBuffer.back().GetTexID();
-                if (tex != 0u) {
-                    fb_provider.ctx = cjk_atlas_.get();
-                    fb_provider.reference_size_px = CjkGlyphAtlas::kRefFontPx;
-                    fb_provider.texture_id = static_cast<std::uint64_t>(tex);
-                    fb_provider.lookup_glyph = &CjkGlyphAtlas::lookup_thunk;
-                }
+            // Probe live GPU SRV handle via a non-empty clip rect and an off-screen
+            // opaque sentinel draw_canvas call so ImGui emits the real canvas ImDrawCmd
+            // without shading any on-screen pixels.
+            const std::uint64_t tex = probe_draw_list_canvas_texture_id(dl, [this]() {
+                return overlay_->draw_canvas(cjk_canvas_id_, -4.0f, -4.0f, 1.0f, 1.0f,
+                                             0.0f, 0.0f, 0.0f, 1.0f);
+            });
+            if (tex != 0u) {
+                fb_provider.ctx = cjk_atlas_.get();
+                fb_provider.reference_size_px = CjkGlyphAtlas::kRefFontPx;
+                fb_provider.texture_id = tex;
+                fb_provider.lookup_glyph = &CjkGlyphAtlas::lookup_thunk;
             }
         }
     }
@@ -1351,10 +1360,11 @@ void OverlayDx12::render() {
 
     // Flush any newly rasterized glyphs on this very same frame before DX12 DrawData renders.
     if (cjk_canvas_id_ != 0u && cjk_atlas_ && cjk_atlas_->dirty) {
-        (void)overlay_->update_canvas(
-            cjk_canvas_id_, cjk_atlas_->rgba.data(), cjk_atlas_->rgba.size(),
-            CjkGlyphAtlas::kAtlasSize * 4u);
-        cjk_atlas_->dirty = false;
+        if (overlay_->update_canvas(
+                cjk_canvas_id_, cjk_atlas_->rgba.data(), cjk_atlas_->rgba.size(),
+                CjkGlyphAtlas::kAtlasSize * 4u)) {
+            cjk_atlas_->dirty = false;
+        }
     }
 }
 

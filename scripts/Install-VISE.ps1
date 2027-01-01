@@ -1680,6 +1680,17 @@ function Get-PackageRuntime {
     if ((Split-Path -Leaf $root) -match '^(lmb|larp[ -]?more[ -]?better)' -or (Test-LmbNativeMarkers $root) -or
         (@('larp-launcher.exe','larp_runtime.dll','larp-manifest.json','moonshot-setup.json') |
             Where-Object { [IO.File]::Exists((Join-Path $root $_)) })) {
+        $binD3d12 = Join-Path $bin 'D3D12'
+        $binHasNativeLmb = [IO.File]::Exists((Join-Path $bin 'larp.exe')) -and
+            ([IO.File]::Exists((Join-Path $bin 'larp-znver5.exe')) -or
+             [IO.File]::Exists((Join-Path $bin 'SDL3.dll')) -or
+             ([IO.Directory]::Exists($binD3d12) -and
+              -not ([IO.File]::GetAttributes($binD3d12) -band [IO.FileAttributes]::ReparsePoint)))
+        if ($binHasNativeLmb -and
+            [IO.File]::Exists((Join-Path $root 'larp-launcher.exe')) -and
+            -not [IO.File]::Exists((Join-Path $root 'game_scarlett_master.exe'))) {
+            return [PSCustomObject]@{ DirPath = $bin; RunnerExes = @(Get-RunnerExesInDir $bin) }
+        }
         if ([IO.File]::Exists((Join-Path $root 'larp.exe'))) {
             if ([IO.File]::Exists((Join-Path $bin 'vise_core.dll'))) { Write-Info "Ignoring stale bin VISE. Moonshot uses the root runtime." }
             return [PSCustomObject]@{ DirPath = $root; RunnerExes = @('larp.exe') }

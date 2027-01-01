@@ -20,13 +20,11 @@
     "win.minimize": "Свернуть",
     "win.maximize": "Развернуть",
     "win.close": "Закрыть",
-
     "self_update.ready": "Готово обновление VISE Manager",
     "self_update.available": "Доступна версия VISE Manager {version}",
     "self_update.update_restart": "Обновить и перезапустить",
     "self_update.view_release": "Открыть релиз",
     "self_update.dismiss": "Закрыть",
-
     "busy.working": "Выполняется...",
     "busy.idle": "Ожидание",
     "busy.checking_updates": "Проверка обновлений",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "Удаление VISE",
     "busy.updating_manager": "Обновление VISE Manager до v{version}",
     "busy.installing_mod": "Установка {name}",
-
     "hud.ready": "Готово",
     "hud.latest_vise": "Последний VISE {version}",
     "hud.installations_count": {
@@ -59,7 +56,6 @@
     "hud.export": "Экспорт",
     "hud.level": "Уровень",
     "hud.action": "Действие",
-
     "common.close": "Закрыть",
     "common.cancel": "Отмена",
     "common.done": "Готово",
@@ -105,7 +101,6 @@
     "common.installed_named_summary": "Установлено: {name} ({detail})",
     "common.install_failed": "Ошибка установки",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "ШАГ 1 ИЗ 3",
     "ob.step1.title": "Подключите раннер GTA VI",
     "ob.step1.desc": "Выберите папку раннера VIctory/Bogdy, VODKA, Darner, ReVictory или другого раннера GTA VI. Существующие моды, скрипты и vise.ini останутся нетронутыми.",
@@ -120,7 +115,6 @@
     "ob.step3.cta": "Выбрать папку раннера",
     "ob.select_folder": "Выбрать папку",
     "ob.step_aria": "Шаг {step}",
-
     "play.installations": "Установки",
     "play.rescan": "Обновить список",
     "play.add_folder": "+ Добавить папку",
@@ -187,7 +181,6 @@
     "play.stat_assets": "Модели и ассеты",
     "play.stat_conflicts": "Конфликты",
     "play.set_game_dir_failed": "Не удалось задать папку игры",
-
     "mods.title": "Моды",
     "mods.sub_default": "Управление установленными плагинами и скриптами Luau.",
     "mods.sub_select_install": "Выберите установку на вкладке «Играть», чтобы управлять модами.",
@@ -362,7 +355,6 @@
       "many": "{count} ассетов",
       "other": "{count} ассета"
     },
-
     "hub.search_aria": "Поиск по хабу",
     "hub.search_placeholder": "Поиск модов...",
     "hub.category_aria": "Категория",
@@ -387,6 +379,22 @@
     "hub.sort_trending": "Популярные",
     "hub.sort_updated": "Обновлённые",
     "hub.sort_downloads": "Загрузки",
+    "hub.filter_installed": "Установленные",
+    "hub.update_badge": "Обновление",
+    "hub.installed_empty_title": "Нет установленных модов из Hub",
+    "hub.installed_empty_desc": "Моды, установленные из Hub для выбранного раннера, появятся здесь.",
+    "hub.installed_count": {
+      "one": "{count} установленный мод из Hub",
+      "few": "{count} установленных мода из Hub",
+      "many": "{count} установленных модов из Hub",
+      "other": "{count} установленных модов из Hub"
+    },
+    "hub.installed_updates_count": {
+      "one": "Доступно {count} обновление",
+      "few": "Доступно {count} обновления",
+      "many": "Доступно {count} обновлений",
+      "other": "Доступно {count} обновлений"
+    },
     "hub.refresh_title": "Обновить каталог",
     "hub.source_select": "Выберите установку на вкладке «Играть»",
     "hub.loading": "Загрузка каталога...",
@@ -425,7 +433,6 @@
     "hub.detail_sha_default": "Проверяется при загрузке",
     "hub.detail_changelog": "История изменений",
     "hub.detail_no_notes": "Примечаний к релизу нет.",
-
     "profiles.title": "Профили",
     "profiles.view_aria": "Раздел профилей",
     "profiles.view_profiles": "Профили",
@@ -495,7 +502,6 @@
     },
     "profiles.collection_install_failed": "Не удалось установить коллекцию",
     "profiles.collection_installed": "Коллекция установлена и сохранена в профиль",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} слот",
@@ -538,7 +544,6 @@
     "saves.backup_deleted": "Резервная копия удалена",
     "saves.live_deleted": "Текущие сохранения удалены",
     "saves.exported": "Сохранения экспортированы",
-
     "cfg.title": "Конфигурация",
     "cfg.sub_prefix": "Редактируйте ",
     "cfg.sub_suffix": " без потери комментариев и форматирования.",
@@ -571,7 +576,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "Автоматически перезагружать изменённые скрипты .luau прямо во время игры.",
     "cfg.field.luau.max_scripts.title": "Макс. число одновременных скриптов",
     "cfg.field.luau.max_scripts.desc": "Верхний предел загружаемых скриптов Luau за сессию.",
-
     "logs.title": "Диагностические логи",
     "logs.sub_prefix": "Просматривайте ",
     "logs.sub_suffix": " в реальном времени или экспортируйте очищенный архив диагностики.",
@@ -590,17 +594,13 @@
     "logs.empty_match_desc": "Очистите поиск или измените фильтр.",
     "logs.footer_summary": "показано: {shown} · ошибок: {errors} · предупреждений: {warnings}",
     "logs.exported": "Экспортирован {filename}",
-
     "drop.kicker": "ПЕРЕТАЩИТЕ МОДЫ ДЛЯ УСТАНОВКИ",
     "drop.desc": "плагины .asi · скрипты .luau · текстуры .dgtex · .vpatch.json · стриминговые ассеты · пакеты .zip",
-
     "drawer.title": "Активность",
     "drawer.empty": "Событий пока нет.",
-
     "modal.default_title": "Диалог",
     "rn.title": "Примечания к релизу VISE {tag}",
     "rn.open_github": "Открыть на GitHub",
-
     "pref.title": "Настройки",
     "pref.game_folder": "Папка игры",
     "pref.game_folder_desc": "Необязательно · Выберите папку GTA VI 1.0.2.1 с файлом game_scarlett_master.exe.",
@@ -650,7 +650,6 @@
     "pref.hidden_runner": "Скрытый раннер",
     "pref.settings_folder": "Папка настроек",
     "pref.settings_folder_desc": "Открыть папку с файлом manager-settings.json.",
-
     "av.title": "Антивирус заблокировал обновление",
     "av.intro": "Загруженный файл совпадает с контрольной суммой релиза, поэтому это, скорее всего, ложное срабатывание. Если вы доверяете VISE, добавьте эти пути в исключения и повторите попытку:",
     "av.step1": "Нажмите «Открыть исключения» ниже. Также этот раздел доступен через Безопасность Windows > Защита от вирусов и угроз > Управление параметрами > Добавление или удаление исключений.",
@@ -661,7 +660,6 @@
     "av.try_again": "Повторить",
     "av.kind_folder": "Папка",
     "av.kind_file": "Файл",
-
     "dlg.select_runner": "Выберите папку раннера GTA VI",
     "dlg.select_game": "Выберите папку игры GTA VI 1.0.2.1",
     "dlg.select_download_dir": "Выберите папку для загрузок",
@@ -674,7 +672,6 @@
     "dlg.filter_collection": "Коллекция хаба",
     "dlg.filter_linked": "Профиль с сохранениями",
     "dlg.filter_profile": "Профиль модов",
-
     "toast.update_check_failed": "Ошибка проверки обновлений: {error}",
     "toast.already_on_version": "В {name} уже установлен VISE {version}.",
     "toast.action_installed": "Установлен",
@@ -693,12 +690,10 @@
     "toast.update_all_current": "Все установки уже обновлены до VISE {version}.",
     "toast.uninstalled": "VISE удалён из {name} (моды и конфигурация сохранены).",
     "toast.hub_installed": "Установлено: {name} ({detail})",
-
     "uninstall.title": "Удаление VISE",
     "uninstall.confirm_prefix": "Удалить рабочие DLL-файлы VISE из «",
     "uninstall.confirm_suffix": "»?",
     "uninstall.preserve_note": "Ваш vise.ini, пользовательские плагины, скрипты Luau и папка mods/ останутся нетронутыми, а резервная копия xinput1_4.dll (если была) будет восстановлена.",
-
     "gamepad.connected_ps": "PlayStation подключён — LB/RB или крестовина для навигации",
     "gamepad.connected_xbox": "Геймпад подключён — LB/RB или крестовина для навигации"
   }

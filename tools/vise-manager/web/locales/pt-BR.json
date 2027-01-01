@@ -20,13 +20,11 @@
     "win.minimize": "Minimizar",
     "win.maximize": "Maximizar",
     "win.close": "Fechar",
-
     "self_update.ready": "Atualização do VISE Manager pronta",
     "self_update.available": "VISE Manager {version} está disponível",
     "self_update.update_restart": "Atualizar e reiniciar",
     "self_update.view_release": "Ver versão",
     "self_update.dismiss": "Dispensar",
-
     "busy.working": "Trabalhando...",
     "busy.idle": "Ocioso",
     "busy.checking_updates": "Verificando atualizações",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "Desinstalando o VISE",
     "busy.updating_manager": "Atualizando o VISE Manager para v{version}",
     "busy.installing_mod": "Instalando {name}",
-
     "hud.ready": "Pronto",
     "hud.latest_vise": "VISE mais recente {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "Exportar",
     "hud.level": "Nível",
     "hud.action": "Ação",
-
     "common.close": "Fechar",
     "common.cancel": "Cancelar",
     "common.done": "Concluído",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "{name} instalado ({detail})",
     "common.install_failed": "Falha na instalação",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "PASSO 1 DE 3",
     "ob.step1.title": "Conecte seu runner do GTA VI",
     "ob.step1.desc": "Selecione a pasta do seu runner VIctory/Bogdy, VODKA, Darner, ReVictory ou personalizado do GTA VI. Seus mods, scripts e vise.ini existentes permanecem intactos.",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "Selecionar pasta do runner",
     "ob.select_folder": "Selecionar pasta",
     "ob.step_aria": "Passo {step}",
-
     "play.installations": "Instalações",
     "play.rescan": "Reescanear",
     "play.add_folder": "+ Adicionar pasta",
@@ -181,7 +175,6 @@
     "play.stat_assets": "Modelos e recursos",
     "play.stat_conflicts": "Conflitos",
     "play.set_game_dir_failed": "Não foi possível definir a pasta do jogo",
-
     "mods.title": "Mods",
     "mods.sub_default": "Gerencie plugins instalados e scripts Luau.",
     "mods.sub_select_install": "Selecione uma instalação em Jogar para gerenciar mods.",
@@ -322,7 +315,6 @@
       "one": "{count} recurso",
       "other": "{count} recursos"
     },
-
     "hub.search_aria": "Pesquisar no Hub",
     "hub.search_placeholder": "Pesquisar mods...",
     "hub.category_aria": "Categoria",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "Em alta",
     "hub.sort_updated": "Atualizados",
     "hub.sort_downloads": "Downloads",
+    "hub.filter_installed": "Instalados",
+    "hub.update_badge": "Atualização",
+    "hub.installed_empty_title": "Nenhum mod do Hub instalado",
+    "hub.installed_empty_desc": "Os mods instalados pelo Hub para o runner selecionado aparecerão aqui.",
+    "hub.installed_count": {
+      "one": "{count} mod do Hub instalado",
+      "other": "{count} mods do Hub instalados"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} atualização disponível",
+      "other": "{count} atualizações disponíveis"
+    },
     "hub.refresh_title": "Atualizar catálogo",
     "hub.source_select": "Selecione uma instalação em Jogar",
     "hub.loading": "Carregando catálogo...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "Verificado ao baixar",
     "hub.detail_changelog": "Changelog",
     "hub.detail_no_notes": "Sem notas da versão.",
-
     "profiles.title": "Perfis",
     "profiles.view_aria": "Visualização de perfis",
     "profiles.view_profiles": "Perfis",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "Falha ao instalar a coleção",
     "profiles.collection_installed": "Coleção instalada e capturada",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} slot",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "Backup excluído",
     "saves.live_deleted": "Saves ativos excluídos",
     "saves.exported": "Saves exportados",
-
     "cfg.title": "Configuração",
     "cfg.sub_prefix": "Edite ",
     "cfg.sub_suffix": " sem perder comentários ou formatação.",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "Recarrega automaticamente scripts .luau modificados enquanto o jogo está em execução.",
     "cfg.field.luau.max_scripts.title": "Máximo de scripts simultâneos",
     "cfg.field.luau.max_scripts.desc": "Limite máximo de scripts Luau carregados por sessão.",
-
     "logs.title": "Logs de diagnóstico",
     "logs.sub_prefix": "Inspecione ",
     "logs.sub_suffix": " ao vivo ou exporte um pacote de suporte sanitizado.",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "Limpe sua pesquisa ou filtro.",
     "logs.footer_summary": "{shown} exibidas · {errors} erros · {warnings} avisos",
     "logs.exported": "{filename} exportado",
-
     "drop.kicker": "SOLTE MODS PARA INSTALAR",
     "drop.desc": "plugins .asi · scripts .luau · texturas .dgtex · .vpatch.json · recursos de streaming · pacotes .zip",
-
     "drawer.title": "Atividade",
     "drawer.empty": "Nenhuma atividade registrada ainda.",
-
     "modal.default_title": "Diálogo",
     "rn.title": "Notas da versão do VISE {tag}",
     "rn.open_github": "Abrir no GitHub",
-
     "pref.title": "Preferências",
     "pref.game_folder": "Pasta do jogo",
     "pref.game_folder_desc": "Opcional · Escolha a pasta do GTA VI 1.0.2.1 que contém game_scarlett_master.exe.",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "Runner oculto",
     "pref.settings_folder": "Pasta de configurações",
     "pref.settings_folder_desc": "Abre a pasta onde fica manager-settings.json.",
-
     "av.title": "O antivírus bloqueou a atualização",
     "av.intro": "O download corresponde ao checksum publicado com esta versão, então provavelmente é um falso positivo. Se você confia no VISE, exclua estes locais e tente novamente:",
     "av.step1": "Selecione Abrir exclusões abaixo. Você também pode acessar em Segurança do Windows > Proteção contra vírus e ameaças > Gerenciar configurações > Adicionar ou remover exclusões.",
@@ -611,7 +606,6 @@
     "av.try_again": "Tentar novamente",
     "av.kind_folder": "Pasta",
     "av.kind_file": "Arquivo",
-
     "dlg.select_runner": "Selecionar pasta do runner do GTA VI",
     "dlg.select_game": "Selecionar pasta do jogo GTA VI 1.0.2.1",
     "dlg.select_download_dir": "Selecionar pasta de downloads",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "Coleção do Hub",
     "dlg.filter_linked": "Perfil com saves",
     "dlg.filter_profile": "Perfil de mods",
-
     "toast.update_check_failed": "Falha ao verificar atualizações: {error}",
     "toast.already_on_version": "{name} já está no VISE {version}.",
     "toast.action_installed": "Instalado",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "Todas as instalações já estão no VISE {version}.",
     "toast.uninstalled": "VISE desinstalado de {name} (mods e configurações preservados).",
     "toast.hub_installed": "{name} instalado ({detail})",
-
     "uninstall.title": "Desinstalar VISE",
     "uninstall.confirm_prefix": "Remover as DLLs de tempo de execução do VISE de ",
     "uninstall.confirm_suffix": "?",
     "uninstall.preserve_note": "Seu vise.ini, plugins de usuário, scripts Luau e a pasta mods/ permanecem preservados, e qualquer backup de xinput1_4.dll será restaurado.",
-
     "gamepad.connected_ps": "PlayStation conectado — LB/RB ou D-pad para navegar",
     "gamepad.connected_xbox": "Controle conectado — LB/RB ou D-pad para navegar"
   }

@@ -3167,6 +3167,17 @@ bool callback_capacity_limits()
     CHECK(api.register_key(+noop_key, nullptr, &overflow) == VISE_ERR_OUT_OF_MEMORY);
     CHECK(has_warning("key callback limit reached (64)"));
 
+    // #739: Event callback capacity raised to 256, and overflow warning names the plugin
+    // and "event callback" rather than an opaque out_of_memory failure.
+    static_assert(Core::event_capacity == 256u);
+    const auto noop_event = [](void*, vise_str_view_t, vise_str_view_t) {};
+    std::array<int, Core::event_capacity> event_tags{};
+    std::array<vise_handle_t, Core::event_capacity> event_handles{};
+    for (std::size_t i = 0; i < Core::event_capacity; ++i)
+        CHECK(api.subscribe_event("vise.test", +noop_event, &event_tags[i], &event_handles[i]) == VISE_OK);
+    CHECK(api.subscribe_event("vise.test", +noop_event, nullptr, &overflow) == VISE_ERR_OUT_OF_MEMORY);
+    CHECK(has_warning("plugin 'first': event callback limit reached (256)"));
+
     first.stop();
     return true;
 }

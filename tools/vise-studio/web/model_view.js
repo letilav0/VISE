@@ -201,6 +201,12 @@ export function mount(ctx) {
     parts = [],
     detail = {},
     frameId = 0,
+    renderId = 0,
+    wheelIdleTimer = 0,
+    wheelActive = false,
+    viewW = 0,
+    viewH = 0,
+    uniforms = null,
     radius = 1,
     target = [0, 0, 0],
     distance = 4,
@@ -279,7 +285,7 @@ export function mount(ctx) {
   });
   bonesBtn.setAttribute("aria-pressed", "false");
   const shot = button("Screenshot", () => {
-    requestRender();
+    if (life.alive && gl && program) render(true);
     canvas.toBlob((blob) => {
       if (blob)
         download(
@@ -451,6 +457,18 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
     if (!gl.getProgramParameter(program, gl.LINK_STATUS))
       throw new Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
+    uniforms = {
+      mvp: gl.getUniformLocation(program, "mvp"),
+      color: gl.getUniformLocation(program, "color"),
+      lit: gl.getUniformLocation(program, "lit"),
+      paintTint: gl.getUniformLocation(program, "paintTint"),
+      usePaint: gl.getUniformLocation(program, "usePaint"),
+      specPower: gl.getUniformLocation(program, "specPower"),
+      specStrength: gl.getUniformLocation(program, "specStrength"),
+      fresnelBoost: gl.getUniformLocation(program, "fresnelBoost"),
+      opacity: gl.getUniformLocation(program, "opacity"),
+      textured: gl.getUniformLocation(program, "textured"),
+    };
     const fallback = gl.createTexture();
     resources.push(() => gl.deleteTexture(fallback));
     gl.bindTexture(gl.TEXTURE_2D, fallback);
@@ -528,22 +546,32 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
     gl.disable(gl.CULL_FACE);
   }
   function requestRender() {
-    if (!life.alive || !gl || !program) return;
-    render();
-    if (turntable && !frameId) frameId = window.requestAnimationFrame(spin);
+    if (!life.alive || !gl || !program || renderId) return;
+    renderId = window.requestAnimationFrame(() => {
+      renderId = 0;
+      if (!life.alive || !gl || !program) return;
+      render();
+      if (turntable && !frameId) frameId = window.requestAnimationFrame(spin);
+    });
   }
   function spin(time) {
     frameId = 0;
-    if (!turntable) return;
+    if (!turntable || !life.alive) return;
     if (lastTime) yaw += Math.min((time - lastTime) / 1000, 0.1) * 0.4;
     lastTime = time;
     requestRender();
   }
-  function render() {
-    // Supersampling keeps edges and PNG readback crisp without MSAA resolve feedback in WebView/ANGLE.
-    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2);
-    const w = Math.max(1, Math.round(canvas.clientWidth * dpr)),
-      h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  function render(forceCrisp = false) {
+    // Use 1.0 DPR while actively orbiting/zooming, then render one supersampled frame when idle.
+    const interactive =
+      !forceCrisp && (Boolean(drag) || wheelActive || turntable);
+    const dpr = interactive
+      ? 1
+      : Math.min(Math.max(window.devicePixelRatio || 1, 1.5), 2);
+    const cssW = viewW || canvas.clientWidth || 1,
+      cssH = viewH || canvas.clientHeight || 1;
+    const w = Math.max(1, Math.round(cssW * dpr)),
+      h = Math.max(1, Math.round(cssH * dpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -558,7 +586,7 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
       target[2] + distance * Math.sin(pitch),
     ];
     gl.uniformMatrix4fv(
-      gl.getUniformLocation(program, "mvp"),
+      uniforms.mvp,
       false,
       camera(
         eye,
@@ -568,20 +596,24 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
         Math.max(radius * 1000, distance * 10),
       ),
     );
-    const color = gl.getUniformLocation(program, "color"),
-      lit = gl.getUniformLocation(program, "lit"),
-      paintTintLoc = gl.getUniformLocation(program, "paintTint"),
-      usePaintLoc = gl.getUniformLocation(program, "usePaint"),
-      specPowerLoc = gl.getUniformLocation(program, "specPower"),
-      specStrengthLoc = gl.getUniformLocation(program, "specStrength"),
-      fresnelLoc = gl.getUniformLocation(program, "fresnelBoost");
+    const {
+      color,
+      lit,
+      paintTint: paintTintLoc,
+      usePaint: usePaintLoc,
+      specPower: specPowerLoc,
+      specStrength: specStrengthLoc,
+      fresnelBoost: fresnelLoc,
+      opacity: opacityLoc,
+      textured: texturedLoc,
+    } = uniforms;
     gl.uniform3f(paintTintLoc, paintRgb[0], paintRgb[1], paintRgb[2]);
     gl.uniform1f(usePaintLoc, 0);
     gl.uniform1f(specPowerLoc, 24);
     gl.uniform1f(specStrengthLoc, 0.22);
     gl.uniform1f(fresnelLoc, 0);
-    gl.uniform1f(gl.getUniformLocation(program, "opacity"), 1);
-    gl.uniform1i(gl.getUniformLocation(program, "textured"), 0);
+    gl.uniform1f(opacityLoc, 1);
+    gl.uniform1i(texturedLoc, 0);
     gl.uniform1i(lit, 0);
     if (grid) {
       gl.bindVertexArray(gridVao);
@@ -633,10 +665,7 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
         (mode.value === "Textured" || mode.value === "Lit Clay") &&
         (role === "paint" || (!hasExplicitPaint && role === "standard"));
       if (isGlass) gl.depthMask(false);
-      gl.uniform1f(
-        gl.getUniformLocation(program, "opacity"),
-        ghost ? 0.28 : isGlass ? 0.44 : 1,
-      );
+      gl.uniform1f(opacityLoc, ghost ? 0.28 : isGlass ? 0.44 : 1);
       if (ghost) {
         gl.uniform3f(color, 0.45, 0.66, 1);
       } else if (isGlass) {
@@ -650,10 +679,7 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
       } else {
         gl.uniform3f(color, 0.78, 0.76, 0.83);
       }
-      gl.uniform1i(
-        gl.getUniformLocation(program, "textured"),
-        textured && !isGlass ? 1 : 0,
-      );
+      gl.uniform1i(texturedLoc, textured && !isGlass ? 1 : 0);
       gl.uniform1f(usePaintLoc, paintable ? 1 : 0);
       if (paintable) {
         gl.uniform1f(specPowerLoc, finishParams[0]);
@@ -689,8 +715,8 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
     }
     if (overlay) {
       gl.uniform1f(usePaintLoc, 0);
-      gl.uniform1f(gl.getUniformLocation(program, "opacity"), 1);
-      gl.uniform1i(gl.getUniformLocation(program, "textured"), 0);
+      gl.uniform1f(opacityLoc, 1);
+      gl.uniform1i(texturedLoc, 0);
       gl.uniform1i(lit, 1);
       gl.uniform3f(color, 0.9, 0.48, 0.68);
       gl.bindVertexArray(overlay.vao);
@@ -703,9 +729,9 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
       );
       draws++;
     }
-    gl.uniform1f(gl.getUniformLocation(program, "opacity"), 1);
+    gl.uniform1f(opacityLoc, 1);
     root.dataset.drawCalls = String(draws);
-    gl.uniform1i(gl.getUniformLocation(program, "textured"), 0);
+    gl.uniform1i(texturedLoc, 0);
     if (bounds) {
       gl.bindVertexArray(boundsVao);
       gl.uniform1i(lit, 0);
@@ -737,7 +763,14 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
     }
     root.dataset.bonesVisible = String(bones && boneJoints > 0);
   }
-  const resize = new ResizeObserver(requestRender);
+  const resize = new ResizeObserver((entries) => {
+    const rect = entries[entries.length - 1]?.contentRect;
+    if (rect) {
+      viewW = rect.width;
+      viewH = rect.height;
+    }
+    requestRender();
+  });
   resize.observe(canvas);
   life.on(mode, "change", requestRender);
   life.on(canvas, "contextmenu", (e) => e.preventDefault());
@@ -753,7 +786,7 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
     drag.x = e.clientX;
     drag.y = e.clientY;
     if (drag.pan) {
-      const k = distance / (canvas.clientHeight || 600);
+      const k = distance / (viewH || canvas.clientHeight || 600);
       target[0] +=
         (-Math.sin(yaw) * dx + Math.cos(yaw) * Math.sin(pitch) * dy) * k;
       target[1] +=
@@ -765,9 +798,14 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
     }
     requestRender();
   });
-  life.on(canvas, "pointerup", () => (drag = null));
-  life.on(canvas, "pointercancel", () => (drag = null));
-  life.on(canvas, "lostpointercapture", () => (drag = null));
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    requestRender();
+  };
+  life.on(canvas, "pointerup", endDrag);
+  life.on(canvas, "pointercancel", endDrag);
+  life.on(canvas, "lostpointercapture", endDrag);
   life.on(
     canvas,
     "wheel",
@@ -777,6 +815,12 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
         radius * 10000,
         Math.max(radius * 0.03, distance * Math.exp(e.deltaY * 0.001)),
       );
+      wheelActive = true;
+      clearTimeout(wheelIdleTimer);
+      wheelIdleTimer = setTimeout(() => {
+        wheelActive = false;
+        requestRender();
+      }, 120);
       requestRender();
     },
     { passive: false },
@@ -790,6 +834,8 @@ precision highp float;in vec3 n;in vec2 texcoord;uniform vec3 color;uniform vec3
   life.add(() => {
     resize.disconnect();
     window.cancelAnimationFrame(frameId);
+    window.cancelAnimationFrame(renderId);
+    clearTimeout(wheelIdleTimer);
     if (gl) {
       resources.reverse().forEach((dispose) => dispose());
       gl.getExtension("WEBGL_lose_context")?.loseContext();

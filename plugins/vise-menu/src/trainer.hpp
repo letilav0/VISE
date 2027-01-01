@@ -746,6 +746,8 @@ public:
     void equip_catalog_wardrobe_item(uint32_t item_hash, const std::string& label, bool equip_on);
     void set_wardrobe_show_all_genders(bool show_all);
     [[nodiscard]] bool wardrobe_show_all_genders() const;
+    void set_wardrobe_default_modeled_base_parts(bool enabled);
+    [[nodiscard]] bool wardrobe_default_modeled_base_parts() const;
     [[nodiscard]] bool wardrobe_is_male() const;
     // Random outfit (idea credit: Menyoo DX12 "Randomize Outfit (Full Reroll)", MIT).
     void randomize_wardrobe_outfit(uint32_t slot_mask);
@@ -1248,6 +1250,8 @@ private:
         vise::NativeHandle target_veh{};
         int32_t target_seat = -2;
         vise::NativeHandle source_outfit_ped{};
+        uint32_t target_rel_group_hash = 0u;
+        bool target_is_human = true;
         bool copy_outfit = false;
         bool old_ped_settled = false;
         scarlett::AsyncEntityTask spawn_task{};
@@ -1811,6 +1815,7 @@ private:
     std::array<bool, ped_catalog::kPedCategories.size()> ped_cat_validated_{};
     std::array<uint8_t, ped_catalog::kPedCatalog.size()> ped_model_valid_cache_{};
     bool wardrobe_show_all_genders_ = false;
+    bool wardrobe_default_modeled_base_parts_ = true;
     bool wardrobe_inventory_loaded_ = false;
     bool wardrobe_is_male_ = true;
     std::unordered_map<uint32_t, bool> wardrobe_owned_map_;
@@ -2095,6 +2100,7 @@ private:
     vise::NativeHandle original_protagonist_ped_{};
     uint64_t original_protagonist_model_hash_ = 0u;
     uint32_t original_protagonist_perschar_hash_ = 0u;
+    uint32_t original_protagonist_personality_hash_ = 0u;
     bool original_protagonist_hidden_ = false;
     std::vector<vise::NativeHandle> morphed_temp_peds_;
     std::deque<vise::NativeHandle> cannon_vehicles_;

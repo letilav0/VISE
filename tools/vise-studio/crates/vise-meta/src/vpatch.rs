@@ -1,8 +1,12 @@
 //! Visual diff of two [`MetaNode`] trees into `vise.xml_patch.v1` ops.
 //!
-//! Paths are slash-separated. A repeated sibling tag becomes `Tag[index]`
-//! (zero-based) unless a unique `name`, `handlingName`, or `type` attribute
-//! can identify it (`Tag[@handlingName=COQUETTE]`, `Tag[@type=WITNESS]`).
+//! Paths match `xml_patch_engine.hpp`: no leading slash, no quotes around
+//! predicate values. `Tag[@attr=val]` is an attribute, `Tag[child=val]` is a
+//! child element's trimmed text, `Tag[text()=val]` is the element's own text,
+//! and `Tag[index]` is a zero-based index among elements of that tag. `]`
+//! inside a value falls back to another identity or an index. The engine has
+//! no attribute-delete op: a removed attribute on a child is `remove_node`
+//! plus `append_child`, and a removed attribute on the diff root is rejected.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -45,9 +49,16 @@ fn diff_node(path: &str, base: &MetaNode, edited: &MetaNode, ops: &mut Vec<Vpatc
     let mut keep = 0;
     if !text_changed {
         let selectors = selectors_for(&old);
+        let counts = identity_counts(&old);
+        let mut tag_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for kid in &old {
+            *tag_counts.entry(kid.name.as_str()).or_insert(0usize) += 1;
+        }
         let mut removals = Vec::new();
         // Only append_child can insert nodes. If a replacement is needed,
         // rebuild the suffix so interleaved siblings retain their order.
+        // Pair on a unique predicate so a shared non-unique key cannot
+        // rewrite a different sibling (COQUETTE must not match COQUETTE2).
         for (index, a) in old.iter().enumerate() {
             let child_path = format!("{path}/{}", selectors[index]);
             let Some(b) = new.get(keep) else {
@@ -56,7 +67,7 @@ fn diff_node(path: &str, base: &MetaNode, edited: &MetaNode, ops: &mut Vec<Vpatc
             };
             if a.name != b.name
                 || attributes_removed(a, b)
-                || (old.len() > 1 && identity(a) != identity(b))
+                || !same_node(a, b, &counts, tag_counts[&a.name.as_str()])
             {
                 removals.push(child_path);
                 continue;
@@ -128,53 +139,187 @@ fn element_children(node: &MetaNode) -> Vec<&MetaNode> {
     node.children.iter().filter(|c| c.name != "#text").collect()
 }
 
-fn identity(node: &MetaNode) -> Option<String> {
-    identities_for_node(node).next()
+const IDENTITY_KEYS: &[&str] = &[
+    "handlingName",
+    "archetypeName",
+    "name",
+    "type",
+    "Name",
+    "id",
+    "key",
+];
+
+fn identities_for_node(node: &MetaNode) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in IDENTITY_KEYS {
+        if !selector_key_ok(key) {
+            continue;
+        }
+        if let Some(value) = node.attributes.get(*key) {
+            if selector_value_ok(value) {
+                out.push(format!("@{key}={value}"));
+            }
+        }
+        for child in node.children.iter().filter(|c| c.name == *key) {
+            if let Some(raw) = text_of(child) {
+                let value = raw.trim();
+                if selector_value_ok(value) {
+                    out.push(format!("{key}={value}"));
+                }
+            }
+        }
+    }
+    if let Some(raw) = text_of(node) {
+        let value = raw.trim();
+        if selector_value_ok(value) {
+            out.push(format!("text()={value}"));
+        }
+    }
+    out
 }
 
-fn identities_for_node(node: &MetaNode) -> impl Iterator<Item = String> + '_ {
-    ["handlingName", "name", "type", "Name", "id", "key"]
-        .into_iter()
-        .flat_map(move |key| {
-            let attr = node
-                .attributes
-                .get(key)
-                .filter(|v| !v.is_empty() && !v.contains(']'))
-                .map(|v| format!("@{key}={v}"));
-            let children = node
-                .children
-                .iter()
-                .filter(move |c| c.name == key)
-                .filter_map(text_of)
-                .filter(|v| !v.is_empty() && !v.contains(']') && v.trim() == v)
-                .map(move |v| format!("{key}={v}"));
-            attr.into_iter().chain(children)
-        })
+fn selector_key_ok(key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains([']', '[', '/', '='])
+        && !key.chars().any(|c| c == '\0')
+}
+
+fn selector_value_ok(value: &str) -> bool {
+    !value.is_empty() && !value.contains(']') && !value.chars().any(|c| c == '\0')
+}
+
+fn identity_counts(kids: &[&MetaNode]) -> BTreeMap<(String, String), usize> {
+    let mut identities = BTreeMap::new();
+    for kid in kids {
+        for id in identities_for_node(kid) {
+            *identities.entry((kid.name.clone(), id)).or_insert(0usize) += 1;
+        }
+    }
+    identities
+}
+
+fn same_node(
+    a: &MetaNode,
+    b: &MetaNode,
+    counts: &BTreeMap<(String, String), usize>,
+    tag_count: usize,
+) -> bool {
+    if a.name != b.name {
+        return false;
+    }
+    let a_ids = identities_for_node(a);
+    let b_ids = identities_for_node(b);
+    let structural = |id: &str| !id.starts_with("text()=");
+    if let Some(id) = a_ids.iter().filter(|id| structural(id)).find(|id| {
+        counts.get(&(a.name.clone(), (*id).clone())) == Some(&1)
+    }) {
+        return b_ids.iter().any(|other| other == id);
+    }
+    // Own text disambiguates duplicate tags. A unique tag is the field itself,
+    // so a text change stays `set_text` instead of a remove/append pair.
+    if tag_count > 1 {
+        if let Some(id) = a_ids.iter().find(|id| {
+            id.starts_with("text()=") && counts.get(&(a.name.clone(), (*id).clone())) == Some(&1)
+        }) {
+            return b_ids.iter().any(|other| other == id);
+        }
+    }
+    true
 }
 
 fn selectors_for(kids: &[&MetaNode]) -> Vec<String> {
-    let mut counts = BTreeMap::new();
-    let mut identities = BTreeMap::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for kid in kids {
-        *counts.entry(&kid.name).or_insert(0usize) += 1;
-        for id in identities_for_node(kid) {
-            *identities.entry((&kid.name, id)).or_insert(0usize) += 1;
-        }
+        *counts.entry(kid.name.clone()).or_insert(0usize) += 1;
     }
-    let mut seen = BTreeMap::new();
+    let identities = identity_counts(kids);
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     kids.iter()
         .map(|kid| {
-            let name = &kid.name;
-            let index = seen.entry(name).or_insert(0usize);
-            let ordinal = *index;
-            *index += 1;
-            match identities_for_node(kid).find(|id| identities[&(name, id.clone())] == 1) {
-                Some(id) => format!("{name}[{id}]"),
-                _ if counts[name] > 1 => format!("{name}[{ordinal}]"),
-                _ => name.clone(),
+            let slot = seen.entry(kid.name.clone()).or_insert(0usize);
+            let ordinal = *slot;
+            *slot += 1;
+            match identities_for_node(kid).into_iter().find(|id| {
+                if id.starts_with("text()=") && counts[&kid.name] == 1 {
+                    return false;
+                }
+                identities.get(&(kid.name.clone(), id.clone())) == Some(&1)
+            }) {
+                Some(id) => format!("{}[{id}]", kid.name),
+                _ if counts[&kid.name] > 1 => format!("{}[{ordinal}]", kid.name),
+                _ => kid.name.clone(),
             }
         })
         .collect()
+}
+
+fn check_selector(path: &str) -> StudioResult<()> {
+    if path.is_empty() || path.len() > 4096 || path.chars().any(|c| c == '\0') {
+        return Err(invalid("empty or oversized selector"));
+    }
+    let bytes = path.as_bytes();
+    let mut index = 0usize;
+    let mut depth = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'/' {
+            return Err(invalid("empty selector segment"));
+        }
+        let start = index;
+        while index < bytes.len() && bytes[index] != b'/' && bytes[index] != b'[' {
+            index += 1;
+        }
+        let tag_len = index - start;
+        if tag_len == 0 || tag_len > 1024 {
+            return Err(invalid("invalid selector tag"));
+        }
+        if index < bytes.len() && bytes[index] == b'[' {
+            let body_start = index + 1;
+            let Some(rel) = path[body_start..].find(']') else {
+                return Err(invalid("unclosed selector predicate"));
+            };
+            let body = &path[body_start..body_start + rel];
+            index = body_start + rel + 1;
+            if body.is_empty() {
+                return Err(invalid("empty selector predicate"));
+            }
+            let digits = body.bytes().all(|c| c.is_ascii_digit());
+            if digits {
+                if body.len() > 1 && body.as_bytes()[0] == b'0' {
+                    return Err(invalid("invalid selector index"));
+                }
+                if body.parse::<u64>().is_err() {
+                    return Err(invalid("invalid selector index"));
+                }
+            } else if body.len() >= 7 && body.starts_with("text()=") {
+                // Value is literal through the closing bracket, including ':'.
+            } else if body.starts_with('@') {
+                match body.find('=') {
+                    Some(eq) if eq > 1 => {}
+                    _ => return Err(invalid("invalid attribute predicate")),
+                }
+            } else {
+                match body.find('=') {
+                    Some(0) | None => return Err(invalid("invalid child predicate")),
+                    Some(_) => {}
+                }
+            }
+        }
+        depth += 1;
+        if index == bytes.len() {
+            break;
+        }
+        if bytes[index] != b'/' {
+            return Err(invalid("trailing junk in selector"));
+        }
+        index += 1;
+        if index >= bytes.len() {
+            return Err(invalid("trailing slash in selector"));
+        }
+    }
+    if depth == 0 || depth > 128 {
+        return Err(invalid("selector depth rejected"));
+    }
+    Ok(())
 }
 
 fn fragment_xml(node: &MetaNode) -> String {
@@ -193,7 +338,11 @@ pub fn vpatch_to_json(doc: &VpatchDocument) -> StudioResult<String> {
             "vpatch exceeds v1 operation, priority or mod name limits",
         ));
     }
-    if doc.target.is_empty() || doc.mod_name.is_empty() {
+    if doc.target.is_empty()
+        || doc.mod_name.is_empty()
+        || doc.mod_name.contains('\0')
+        || doc.target.contains('\0')
+    {
         return Err(invalid("vpatch needs mod and target"));
     }
     let ops: Vec<Value> = doc
@@ -212,7 +361,8 @@ pub fn vpatch_to_json(doc: &VpatchDocument) -> StudioResult<String> {
 }
 
 fn op_to_json(op: &VpatchOpDto) -> StudioResult<Value> {
-    if op.path.is_empty() || op.path.len() > 4096 {
+    check_selector(&op.path)?;
+    if op.path.chars().any(|c| c == '\0') {
         return Err(invalid("empty or oversized vpatch path"));
     }
     match op.op.as_str() {
@@ -221,35 +371,52 @@ fn op_to_json(op: &VpatchOpDto) -> StudioResult<Value> {
                 .map_err(|_| invalid("set_attr requires an attribute and a value"))?;
             let attr = parsed["attr"]
                 .as_str()
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && !s.contains('\0'))
                 .ok_or_else(|| invalid("missing attribute name"))?;
             let value = parsed["value"]
                 .as_str()
+                .filter(|s| !s.contains('\0'))
                 .ok_or_else(|| invalid("missing attribute value"))?;
             Ok(json!({ "op": "set_attr", "path": op.path, "attr": attr, "value": value }))
         }
-        "set_text" => Ok(json!({
-            "op": "set_text",
-            "path": op.path,
-            "value": op.payload.clone().unwrap_or_default()
-        })),
-        "append_child" => Ok(json!({
-            "op": "append_child",
-            "path": op.path,
-            "xml": op.payload.clone().unwrap_or_default()
-        })),
+        "set_text" => {
+            let value = op.payload.clone().unwrap_or_default();
+            if value.contains('\0') {
+                return Err(invalid("set_text value contains NUL"));
+            }
+            Ok(json!({
+                "op": "set_text",
+                "path": op.path,
+                "value": value
+            }))
+        }
+        "append_child" => {
+            let xml = op.payload.clone().unwrap_or_default();
+            if xml.trim().is_empty() || xml.contains('\0') {
+                return Err(invalid("append_child missing xml"));
+            }
+            Ok(json!({
+                "op": "append_child",
+                "path": op.path,
+                "xml": xml
+            }))
+        }
         "unsupported_root_replacement" => Err(invalid(
             "vise.xml_patch.v1 cannot rename the root or remove a root attribute",
         )),
         "remove_node" => Ok(json!({ "op": "remove_node", "path": op.path })),
         "scale_attr" | "add_attr" | "bitset_set" | "bitset_clear" | "upsert_item" => {
-            let extra: Value =
-                serde_json::from_str(op.payload.as_deref().unwrap_or("{}")).unwrap_or(Value::Null);
-            if !extra.is_object() || extra.get("op").is_some() || extra.get("path").is_some() {
+            let extra: Value = serde_json::from_str(op.payload.as_deref().unwrap_or("{}"))
+                .map_err(|_| invalid("invalid vpatch operation payload"))?;
+            let Some(extra_map) = extra.as_object() else {
+                return Err(invalid("invalid vpatch operation payload"));
+            };
+            if extra_map.contains_key("op") || extra_map.contains_key("path") {
                 return Err(invalid("invalid vpatch operation payload"));
             }
+            validate_extra(op.op.as_str(), extra_map)?;
             let mut obj = json!({ "op": op.op, "path": op.path });
-            if let (Some(map), Some(extra_map)) = (obj.as_object_mut(), extra.as_object()) {
+            if let Some(map) = obj.as_object_mut() {
                 for (k, v) in extra_map {
                     map.insert(k.clone(), v.clone());
                 }
@@ -257,6 +424,70 @@ fn op_to_json(op: &VpatchOpDto) -> StudioResult<Value> {
             Ok(obj)
         }
         other => Err(invalid(format!("unknown vpatch op {other}"))),
+    }
+}
+
+fn validate_extra(op: &str, extra: &serde_json::Map<String, Value>) -> StudioResult<()> {
+    let attr = extra.get("attr").and_then(Value::as_str);
+    match op {
+        "scale_attr" | "add_attr" => {
+            if attr.map(|s| s.is_empty() || s.contains('\0')).unwrap_or(true) {
+                return Err(invalid("numeric op missing attr"));
+            }
+            let key = if op == "scale_attr" { "factor" } else { "delta" };
+            let operand = finite_number(extra, key)?;
+            let min = optional_finite(extra, "min")?;
+            let max = optional_finite(extra, "max")?;
+            if let (Some(min), Some(max)) = (min, max) {
+                if min > max {
+                    return Err(invalid("min is greater than max"));
+                }
+            }
+            let _ = operand;
+            Ok(())
+        }
+        "bitset_set" | "bitset_clear" => {
+            let mask = extra
+                .get("mask")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && !s.contains('\0'))
+                .ok_or_else(|| invalid("bitset missing mask"))?;
+            if attr.is_some_and(|s| s.is_empty() || s.contains('\0')) {
+                return Err(invalid("bitset attr is empty"));
+            }
+            let _ = mask;
+            Ok(())
+        }
+        "upsert_item" => {
+            let child = extra
+                .get("match_child")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && !s.contains('\0'))
+                .ok_or_else(|| invalid("upsert_item missing match"))?;
+            let xml = extra
+                .get("xml")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
+                .ok_or_else(|| invalid("upsert_item missing xml"))?;
+            let _ = (child, xml);
+            Ok(())
+        }
+        _ => Err(invalid(format!("unknown vpatch op {op}"))),
+    }
+}
+
+fn finite_number(extra: &serde_json::Map<String, Value>, key: &str) -> StudioResult<f64> {
+    extra
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| invalid(format!("field {key} must be a finite number")))
+}
+
+fn optional_finite(extra: &serde_json::Map<String, Value>, key: &str) -> StudioResult<Option<f64>> {
+    match extra.get(key) {
+        None => Ok(None),
+        Some(_) => finite_number(extra, key).map(Some),
     }
 }
 

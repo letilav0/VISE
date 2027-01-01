@@ -252,8 +252,25 @@ bool wide_name_is(const wchar_t* have, const wchar_t* want) noexcept
     return *have == L'\0' && *want == L'\0';
 }
 
-// The file name of the module that owns `address`, compared to Clancy's
-// service DLL and the native host executable.
+bool wide_name_starts_with(const wchar_t* have, const wchar_t* prefix) noexcept
+{
+    for (; *prefix != L'\0'; ++have, ++prefix) {
+        if (*have == L'\0')
+            return false;
+        wchar_t left = *have;
+        wchar_t right = *prefix;
+        if (left >= L'A' && left <= L'Z')
+            left = static_cast<wchar_t>(left - L'A' + L'a');
+        if (right >= L'A' && right <= L'Z')
+            right = static_cast<wchar_t>(right - L'A' + L'a');
+        if (left != right)
+            return false;
+    }
+    return true;
+}
+
+// The file name of the module that owns `address`, compared to Clancy's and
+// Coroq's spin-fix modules (service DLLs and native host executables).
 bool clancy_module_owns(const void* address) noexcept
 {
     HMODULE module = nullptr;
@@ -272,7 +289,9 @@ bool clancy_module_owns(const void* address) noexcept
         if (*cursor == L'\\' || *cursor == L'/')
             base = cursor + 1;
     }
-    return wide_name_is(base, L"clancy_native.dll") || wide_name_is(base, L"clancy-game.exe");
+    return wide_name_is(base, L"clancy_native.dll") ||
+           wide_name_is(base, L"clancy-game.exe") ||
+           wide_name_starts_with(base, L"coroq");
 }
 
 std::uintptr_t add_disp(const std::uint8_t* base, std::size_t offset, std::int32_t disp) noexcept

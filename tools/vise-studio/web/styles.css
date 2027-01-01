@@ -418,7 +418,7 @@ kbd {
 }
 .texture-layout {
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
+  grid-template-columns: 280px minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
@@ -638,12 +638,12 @@ kbd {
 #topbar {
   display: flex;
   align-items: center;
-  height: 44px;
+  flex-wrap: wrap;
   min-height: 44px;
   min-width: 0;
-  flex: 0 0 44px;
-  padding: 0 18px;
-  gap: 14px;
+  flex: 0 0 auto;
+  padding: 6px 18px;
+  gap: 6px 14px;
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--line);
 }
@@ -689,14 +689,25 @@ kbd {
 }
 @media (max-width: 1100px) {
   #topbar {
-    gap: 8px;
-    padding-inline: 14px;
+    gap: 6px 8px;
+    padding: 6px 12px;
+  }
+  #topbar > .pill:not(#bridge) {
+    display: none;
+  }
+  #runtime {
+    font-size: 10px;
+    padding: 3px 7px;
   }
   .runner-label > span {
     display: none;
   }
   #runner {
-    max-width: 145px;
+    max-width: 155px;
+    min-width: 100px;
+  }
+  .top-spacer {
+    flex: 1 1 8px;
   }
 }
 .top-spacer {
@@ -865,6 +876,7 @@ kbd {
   padding: 8px;
 }
 #statusbar {
+  order: 3;
   height: 28px;
   flex: 0 0 28px;
   border-top: 1px solid var(--line);
@@ -877,13 +889,14 @@ kbd {
   font-size: 10px;
 }
 #console {
-  position: absolute;
-  left: 200px;
-  right: 0;
-  bottom: 28px;
+  order: 2;
+  position: relative;
+  flex: 0 0 180px;
   height: 180px;
   z-index: 15;
   padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-chrome);
   font: 11px/1.8 var(--font-mono);
   box-shadow: 0 -12px 30px #0004;
 }
@@ -1133,9 +1146,6 @@ kbd {
   width: 100%;
   height: 100%;
 }
-.texture-layout {
-  grid-template-columns: 280px minmax(0, 1fr);
-}
 .texture-rail-head {
   padding: 18px 15px 10px;
 }
@@ -1196,6 +1206,7 @@ kbd {
 }
 .archive-table td {
   height: 48px;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1207,6 +1218,22 @@ kbd {
 }
 .asset-table-name {
   font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+.xml-truncated-notice {
+  margin: 8px 16px 0;
+  flex-shrink: 0;
 }
 .archive-table button {
   font-size: 11px;
@@ -1275,24 +1302,31 @@ kbd {
 }
 .mod-form {
   display: flex;
-  gap: 30px;
+  flex-wrap: wrap;
+  gap: 16px 24px;
   align-items: end;
   margin: 30px 0;
 }
 .mod-form label {
   display: flex;
   flex-direction: column;
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 320px;
   gap: 8px;
   font-size: 11px;
   color: var(--fg-3);
 }
 .mod-form input {
-  width: 280px;
+  width: 100%;
+  max-width: 100%;
 }
 .runner-target {
   font-size: 12px;
   color: var(--fg-3);
   padding-bottom: 7px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .staged-empty {
   padding: 30px;
@@ -1333,6 +1367,7 @@ kbd {
 }
 .build-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 22px;
 }
@@ -1902,14 +1937,14 @@ kbd {
 }
 .graph-world {
   position: absolute;
-  width: 1px;
-  height: 1px;
+  inset: 0;
   transform-origin: 0 0;
 }
 .graph-edges {
   position: absolute;
-  width: 10000px;
-  height: 10000px;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
   pointer-events: none;
 }
@@ -2130,6 +2165,7 @@ kbd {
 }
 .clip-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
   align-items: center;
@@ -2175,10 +2211,11 @@ kbd {
 
 .replace-actions {
   position: sticky;
-  bottom: -24px;
+  bottom: 0;
   display: grid;
   gap: 6px;
-  padding: 12px 0;
+  margin-top: 14px;
+  padding: 12px 0 4px;
   background: var(--bg-chrome);
   border-top: 1px solid var(--line);
   z-index: 2;
@@ -2515,4 +2552,18 @@ kbd {
   font-size: 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.anim-asset-pager {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+@media (max-width: 960px) {
+  .config-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  [data-view="addons"] form.card,
+  [data-view="addons"] .encode-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

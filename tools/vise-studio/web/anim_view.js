@@ -912,15 +912,18 @@ export function mount(ctx, options = {}) {
     );
     inspector.append(details);
   }
+  let assetsControls = null;
   async function renderLibrary() {
     const id = ++seq;
-    left.replaceChildren();
     tabs
       .querySelectorAll("button")
       .forEach((b) =>
         b.classList.toggle("active", b.dataset.library === library),
       );
     if (library === "Presets") {
+      left.dataset.libraryMode = "presets";
+      assetsControls = null;
+      left.replaceChildren();
       for (const g of presets)
         left.append(
           button(
@@ -953,6 +956,9 @@ export function mount(ctx, options = {}) {
       return;
     }
     if (library === "Signals") {
+      left.dataset.libraryMode = "signals";
+      assetsControls = null;
+      left.replaceChildren();
       for (const signal of graph.signals) {
         const row = el("section", "part-card");
         const name = field(row, signal, "name", "Signal name");
@@ -1076,50 +1082,68 @@ export function mount(ctx, options = {}) {
       );
       return;
     }
-    const search = el("input"),
-      filter = el("select");
-    search.placeholder = "Search animation assets";
-    search.setAttribute("aria-label", "Search animations");
-    search.value = query;
-    filter.setAttribute("aria-label", "Animation kind");
-    for (const [v, t] of [
-      ["all", "All"],
-      ["zcd", "Clips (.zcd)"],
-      ["mrf", "Graphs (.mrf)"],
-    ]) {
-      const o = el("option", "", t);
-      o.value = v;
-      filter.append(o);
-    }
-    filter.value = assetsKind;
-    left.append(search, filter);
-    search.oninput = () => {
-      query = search.value;
-      clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
+    if (left.dataset.libraryMode !== "assets" || !assetsControls) {
+      left.dataset.libraryMode = "assets";
+      left.replaceChildren();
+      const search = el("input"),
+        filter = el("select"),
+        summary = el("p", "muted"),
+        list = el("div", "anim-asset-list"),
+        pager = el("div", "anim-asset-pager"),
+        prev = button("Prev", () => {
+          offset = Math.max(0, offset - 80);
+          ctx.run(renderLibrary);
+        }),
+        next = button("Next", () => {
+          offset += 80;
+          ctx.run(renderLibrary);
+        });
+      search.placeholder = "Search animation assets";
+      search.setAttribute("aria-label", "Search animations");
+      search.value = query;
+      filter.setAttribute("aria-label", "Animation kind");
+      for (const [v, t] of [
+        ["all", "All"],
+        ["zcd", "Clips (.zcd)"],
+        ["mrf", "Graphs (.mrf)"],
+      ]) {
+        const o = el("option", "", t);
+        o.value = v;
+        filter.append(o);
+      }
+      filter.value = assetsKind;
+      search.oninput = () => {
+        query = search.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          offset = 0;
+          ctx.run(renderLibrary);
+        }, 220);
+      };
+      filter.onchange = () => {
+        assetsKind = filter.value;
         offset = 0;
         ctx.run(renderLibrary);
-      }, 220);
-    };
-    filter.onchange = () => {
-      assetsKind = filter.value;
-      offset = 0;
-      ctx.run(renderLibrary);
-    };
+      };
+      pager.append(prev, next);
+      left.append(search, filter, summary, list, pager);
+      assetsControls = { search, filter, summary, list, prev, next };
+    } else {
+      if (document.activeElement !== assetsControls.search)
+        assetsControls.search.value = query;
+      assetsControls.filter.value = assetsKind;
+    }
+    const { summary, list, prev, next } = assetsControls;
     const page = await ctx.invoke("studio_index_anim_assets", {
       kind: assetsKind,
       query: query || null,
       offset,
       limit: 80,
     });
-    if (!life.alive || id !== seq) return;
-    left.append(
-      el(
-        "p",
-        "muted",
-        `${page.total} assets · ${page.zcdCount} clips · ${page.mrfCount} graphs`,
-      ),
-    );
+    if (!life.alive || id !== seq || left.dataset.libraryMode !== "assets")
+      return;
+    summary.textContent = `${page.total} assets · ${page.zcdCount} clips · ${page.mrfCount} graphs`;
+    const frag = document.createDocumentFragment();
     for (const a of page.items) {
       const row = button("", safe(() => openAsset(a)), "model-row anim-asset-row");
       const ext = (a.ext || a.name.split(".").pop() || "").toLowerCase();
@@ -1134,19 +1158,11 @@ export function mount(ctx, options = {}) {
           lastOpenedAsset.entryIndex === a.entryIndex,
       );
       row.append(el("span", "anim-asset-name", a.name));
-      left.append(row);
+      frag.append(row);
     }
-    const prev = button("Prev", () => {
-        offset = Math.max(0, offset - 80);
-        ctx.run(renderLibrary);
-      }),
-      next = button("Next", () => {
-        offset += 80;
-        ctx.run(renderLibrary);
-      });
+    list.replaceChildren(frag);
     prev.disabled = !offset;
     next.disabled = offset + 80 >= page.total;
-    left.append(prev, next);
   }
   async function openAsset(a) {
     const id = ++assetSeq;
@@ -1155,7 +1171,7 @@ export function mount(ctx, options = {}) {
     left
       .querySelectorAll(".anim-asset-row")
       .forEach((r) => r.classList.toggle("selected", r.dataset.assetKey === matchKey));
-    const kind = a.ext || a.name.split(".").pop();
+    const kind = (a.ext || a.name?.split(".").pop() || "").toLowerCase();
     const d =
       kind === "vanim"
         ? await ctx.invoke("studio_import_vanim_json", { path: a.path })
@@ -1181,21 +1197,27 @@ export function mount(ctx, options = {}) {
     drawer.hidden = false;
     drawer.replaceChildren();
     const header = el("div", "clip-header");
-    const exportZcdBtn = button(
-      "Export .zcd",
-      safe(async () => {
-        const res = a.path
-          ? kind === "vanim"
-            ? await ctx.invoke("studio_export_vanim_to_zcd", { path: a.path })
-            : null
-          : await ctx.invoke("studio_export_rpf_anim", {
-              archiveChain: a.archiveChain,
-              entryIndex: a.entryIndex,
-              ext: "zcd",
-            });
-        if (res?.saved) ctx.toast(`Exported ${res.filename} (${res.byteSize} bytes)`);
-      }),
-    );
+    const exportExt = (a.ext || (kind === "mrf" ? "mrf" : "zcd")).toLowerCase();
+    const canExport = a.path
+      ? kind === "vanim"
+      : exportExt === "zcd" || exportExt === "mrf";
+    const exportLabel = exportExt === "mrf" ? "Export .mrf" : "Export .zcd";
+    const exportZcdBtn = canExport
+      ? button(
+          exportLabel,
+          safe(async () => {
+            const res = a.path
+              ? await ctx.invoke("studio_export_vanim_to_zcd", { path: a.path })
+              : await ctx.invoke("studio_export_rpf_anim", {
+                  archiveChain: a.archiveChain,
+                  entryIndex: a.entryIndex,
+                  ext: exportExt,
+                });
+            if (res?.saved)
+              ctx.toast(`Exported ${res.filename} (${res.byteSize} bytes)`);
+          }),
+        )
+      : null;
     const stageAddonZcdBtn = a.path
       ? button(
           "Stage Add-on .zcd",
@@ -1211,7 +1233,7 @@ export function mount(ctx, options = {}) {
       : null;
     header.append(
       el("h3", "", `${d.name} · ${d.clipCount} clips`),
-      ...(a.path && kind === "zcd" ? [] : [exportZcdBtn]),
+      ...(exportZcdBtn ? [exportZcdBtn] : []),
       ...(stageAddonZcdBtn ? [stageAddonZcdBtn] : []),
       button("Collapse Clips", () => (drawer.hidden = true)),
       button("Export Clip JSON", () => {

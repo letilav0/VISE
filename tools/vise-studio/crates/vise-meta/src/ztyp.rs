@@ -105,4 +105,27 @@ mod tests {
         );
         assert_eq!(&row[8..16], &0x1111u64.to_le_bytes());
     }
+
+    #[test]
+    fn rejects_empty_truncated_bad_tag_and_donor_overflow() {
+        assert!(inspect_ztyp(&[]).is_err());
+        assert!(inspect_ztyp(b"RSC8").is_err());
+        assert!(inspect_ztyp(&[0u8; 0x20]).is_err());
+        let mut tagged = vec![0xFFu8; 0x50];
+        tagged[0x10..0x18].copy_from_slice(b"0DRP\x7a\x00\x00\x01");
+        assert!(inspect_ztyp(&tagged).is_err());
+        let row = vec![0xABu8; 0x20];
+        let original = row.clone();
+        assert!(build_donor_row(&[], &[0], &[0], 1, 2).is_err());
+        assert!(build_donor_row(&row, &[], &[0], 1, 2).is_err());
+        assert!(build_donor_row(&row, &[0], &[], 1, 2).is_err());
+        assert!(build_donor_row(&row, &[usize::MAX], &[0], 1, 2).is_err());
+        assert!(build_donor_row(&row, &[0x1E], &[0], 1, 2).is_err());
+        assert_eq!(row, original);
+        let built = build_donor_row(&row, &[4], &[8], 0x11, 0x22).unwrap();
+        assert_eq!(built[0..4], original[0..4]);
+        assert_eq!(built[16..], original[16..]);
+        assert_eq!(u32::from_le_bytes(built[4..8].try_into().unwrap()), 0x11);
+        assert_eq!(u64::from_le_bytes(built[8..16].try_into().unwrap()), 0x22);
+    }
 }

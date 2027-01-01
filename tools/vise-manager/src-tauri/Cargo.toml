@@ -1,6 +1,6 @@
 [package]
 name = "vise-manager"
-version = "1.2.5"
+version = "1.2.6"
 description = "VISE Manager — Native GTA VI VISE & Mod Hub Companion"
 authors = ["letilav0"]
 edition = "2021"

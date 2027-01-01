@@ -89,6 +89,53 @@ impl crate::FkAnimKeyframe {
         }
         Ok(text)
     }
+
+    /// Generates a packaged Luau script wrapped in a `vise.on_tick` retry-until-applied
+    /// guard so staging into `scripts/` works even when `PLAYER_PED_ID` is not ready at
+    /// `require` time.
+    pub fn to_staged_pose_luau(&self) -> StudioResult<String> {
+        let mut groups: Vec<(f32, String)> = Vec::new();
+        for &(id, [roll, pitch, yaw], scale, weight) in &self.bones {
+            let [x, y, z, w] = quat_from_euler(pitch, yaw, roll)?;
+            if !scale.is_finite() || scale <= 0.0 || !(0.0..=1.0).contains(&weight) {
+                return Err(StudioError::invalid_argument("invalid FK scale or weight"));
+            }
+            if [roll, pitch, yaw] == [0.0; 3] && scale == 1.0 {
+                continue;
+            }
+            let bone = ped_bone_name(id)
+                .ok_or_else(|| StudioError::invalid_argument("unknown ped bone"))?;
+            let row = format!(
+                "            {{ bone = \"{bone}\", rot = {{ x = {}, y = {}, z = {}, w = {} }}, scale = {scale}, weight = {weight} }},\n",
+                fmt_num(x), fmt_num(y), fmt_num(z), fmt_num(w),
+            );
+            if let Some((_, rows)) = groups.iter_mut().find(|(w, _)| *w == weight) {
+                rows.push_str(&row);
+            } else {
+                groups.push((weight, row));
+            }
+        }
+        let mut text = String::from(
+            "--!strict\nlocal applied = false\nvise.on_tick(function()\n\
+             \x20   if applied then return end\n\
+             \x20   local ok_ped, ped = pcall(vise.native.call, \"PLAYER::PLAYER_PED_ID\", \"->h\")\n\
+             \x20   if not ok_ped or not vise.native.handle_valid(ped) then return end\n",
+        );
+        if groups.is_empty() {
+            text.push_str("    applied = true\nend)\n");
+            return Ok(text);
+        }
+        text.push_str("    local ok_apply = pcall(function()\n");
+        for (_, rows) in groups {
+            text.push_str("        local bones = {\n");
+            text.push_str(&rows);
+            text.push_str("        }\n        assert(vise.anim.pose.set_many(ped, bones))\n");
+        }
+        text.push_str(
+            "    end)\n    if ok_apply then\n        applied = true\n    end\nend)\n",
+        );
+        Ok(text)
+    }
 }
 
 fn quat_from_euler(pitch_deg: f32, yaw_deg: f32, roll_deg: f32) -> StudioResult<[f32; 4]> {
@@ -185,5 +232,35 @@ mod tests {
         assert!(build_fk_pose_luau(1, f32::NAN, 0.0, 0.0).is_empty());
         let err = build_fk_pose_luau_checked(1, f32::INFINITY, 0.0, 0.0).unwrap_err();
         assert_eq!(err.kind, vise_studio_api::StudioErrorKind::InvalidArgument);
+    }
+
+    #[test]
+    fn joaat_and_tag_both_emit_the_runtime_bone_name() {
+        let by_tag = build_fk_pose_luau(31086, 0.0, 20.0, 0.0);
+        let by_hash = build_fk_pose_luau(vise_hash::joaat32("SKEL_HEAD"), 0.0, 20.0, 0.0);
+        assert!(by_tag.contains("PLAYER::PLAYER_PED_ID"));
+        assert!(by_tag.contains("\"->h\""));
+        assert!(by_tag.contains("vise.anim.pose.set_many"));
+        assert!(by_tag.contains("bone = \"skel_head\""));
+        assert!(by_hash.contains("bone = \"skel_head\""));
+        assert!(!by_tag.contains("31086"));
+        assert!(!by_hash.contains("SKEL_HEAD"));
+    }
+
+    #[test]
+    fn staged_pose_luau_wraps_in_on_tick_retry_guard() {
+        let script = crate::FkAnimKeyframe {
+            frame: 0,
+            bones: vec![(40269, [0.0, -45.0, 0.0], 1.0, 1.0)],
+        }
+        .to_staged_pose_luau()
+        .unwrap();
+        assert!(script.contains("local applied = false"));
+        assert!(script.contains("vise.on_tick(function()"));
+        assert!(script.contains("if applied then return end"));
+        assert!(script.contains("PLAYER::PLAYER_PED_ID"));
+        assert!(script.contains("vise.native.handle_valid(ped)"));
+        assert!(script.contains("vise.anim.pose.set_many(ped, bones)"));
+        assert!(script.contains("applied = true"));
     }
 }

@@ -20,13 +20,11 @@
     "win.minimize": "Thu nhỏ",
     "win.maximize": "Phóng to",
     "win.close": "Đóng",
-
     "self_update.ready": "Bản cập nhật VISE Manager đã sẵn sàng",
     "self_update.available": "Đã có VISE Manager {version}",
     "self_update.update_restart": "Cập nhật & Khởi động lại",
     "self_update.view_release": "Xem bản phát hành",
     "self_update.dismiss": "Bỏ qua",
-
     "busy.working": "Đang xử lý...",
     "busy.idle": "Rảnh",
     "busy.checking_updates": "Đang kiểm tra cập nhật",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "Đang gỡ cài đặt VISE",
     "busy.updating_manager": "Đang cập nhật VISE Manager lên v{version}",
     "busy.installing_mod": "Đang cài đặt {name}",
-
     "hud.ready": "Sẵn sàng",
     "hud.latest_vise": "VISE mới nhất {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "Xuất",
     "hud.level": "Mức",
     "hud.action": "Thao tác",
-
     "common.close": "Đóng",
     "common.cancel": "Hủy",
     "common.done": "Xong",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "Đã cài đặt {name} ({detail})",
     "common.install_failed": "Cài đặt thất bại",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "BƯỚC 1 / 3",
     "ob.step1.title": "Kết nối trình chạy GTA VI",
     "ob.step1.desc": "Chọn thư mục trình chạy GTA VI của bạn (VIctory/Bogdy, VODKA, Darner, ReVictory hoặc tùy chỉnh). Mod, tập lệnh và vise.ini hiện có sẽ được giữ nguyên.",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "Chọn thư mục trình chạy",
     "ob.select_folder": "Chọn thư mục",
     "ob.step_aria": "Bước {step}",
-
     "play.installations": "Bản cài đặt",
     "play.rescan": "Quét lại",
     "play.add_folder": "+ Thêm thư mục",
@@ -181,7 +175,6 @@
     "play.stat_assets": "Mô hình & Tài nguyên",
     "play.stat_conflicts": "Xung đột",
     "play.set_game_dir_failed": "Không thể đặt thư mục game",
-
     "mods.title": "Mod",
     "mods.sub_default": "Quản lý plugin và tập lệnh Luau đã cài đặt.",
     "mods.sub_select_install": "Chọn một bản cài đặt ở trang Chơi để quản lý mod.",
@@ -322,7 +315,6 @@
       "one": "{count} tài nguyên",
       "other": "{count} tài nguyên"
     },
-
     "hub.search_aria": "Tìm kiếm trên Hub",
     "hub.search_placeholder": "Tìm mod...",
     "hub.category_aria": "Danh mục",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "Thịnh hành",
     "hub.sort_updated": "Mới cập nhật",
     "hub.sort_downloads": "Lượt tải",
+    "hub.filter_installed": "Đã cài",
+    "hub.update_badge": "Cập nhật",
+    "hub.installed_empty_title": "Chưa cài mod Hub nào",
+    "hub.installed_empty_desc": "Các mod bạn cài từ Hub cho runner đang chọn sẽ hiện ở đây.",
+    "hub.installed_count": {
+      "one": "{count} mod Hub đã cài",
+      "other": "{count} mod Hub đã cài"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} bản cập nhật khả dụng",
+      "other": "{count} bản cập nhật khả dụng"
+    },
     "hub.refresh_title": "Làm mới danh mục",
     "hub.source_select": "Chọn một bản cài đặt ở trang Chơi",
     "hub.loading": "Đang tải danh mục...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "Kiểm tra khi tải xuống",
     "hub.detail_changelog": "Nhật ký thay đổi",
     "hub.detail_no_notes": "Không có ghi chú phát hành.",
-
     "profiles.title": "Hồ sơ",
     "profiles.view_aria": "Chế độ xem Hồ sơ",
     "profiles.view_profiles": "Hồ sơ",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "Cài đặt bộ sưu tập thất bại",
     "profiles.collection_installed": "Đã cài đặt và lưu bộ sưu tập",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} ô lưu",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "Đã xóa bản sao lưu",
     "saves.live_deleted": "Đã xóa bản lưu hiện tại",
     "saves.exported": "Đã xuất bản lưu",
-
     "cfg.title": "Cấu hình",
     "cfg.sub_prefix": "Chỉnh sửa ",
     "cfg.sub_suffix": " mà không làm mất chú thích hoặc định dạng.",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "Tự động tải lại các tập lệnh .luau đã sửa trong khi game đang chạy.",
     "cfg.field.luau.max_scripts.title": "Số tập lệnh tối đa cùng lúc",
     "cfg.field.luau.max_scripts.desc": "Giới hạn trên số tập lệnh Luau được tải trong mỗi phiên.",
-
     "logs.title": "Nhật ký chẩn đoán",
     "logs.sub_prefix": "Xem trực tiếp ",
     "logs.sub_suffix": " hoặc xuất gói hỗ trợ đã ẩn thông tin nhạy cảm.",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "Xóa từ khóa tìm kiếm hoặc bộ lọc.",
     "logs.footer_summary": "Hiển thị {shown} · {errors} lỗi · {warnings} cảnh báo",
     "logs.exported": "Đã xuất {filename}",
-
     "drop.kicker": "THẢ MOD ĐỂ CÀI ĐẶT",
     "drop.desc": "plugin .asi · tập lệnh .luau · kết cấu .dgtex · .vpatch.json · tài nguyên luồng · gói .zip",
-
     "drawer.title": "Hoạt động",
     "drawer.empty": "Chưa có hoạt động nào được ghi nhận.",
-
     "modal.default_title": "Hộp thoại",
     "rn.title": "Ghi chú phát hành VISE {tag}",
     "rn.open_github": "Mở trên GitHub",
-
     "pref.title": "Tùy chọn",
     "pref.game_folder": "Thư mục game",
     "pref.game_folder_desc": "Tùy chọn · Chọn thư mục GTA VI 1.0.2.1 chứa game_scarlett_master.exe.",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "Trình chạy đã ẩn",
     "pref.settings_folder": "Thư mục cài đặt",
     "pref.settings_folder_desc": "Mở thư mục lưu manager-settings.json.",
-
     "av.title": "Phần mềm diệt vi-rút đã chặn bản cập nhật",
     "av.intro": "Tệp tải về khớp với mã kiểm tra được công bố cùng bản phát hành này, nên đây có thể là cảnh báo nhầm. Nếu bạn tin tưởng VISE, hãy loại trừ các vị trí sau rồi thử lại:",
     "av.step1": "Chọn Mở mục loại trừ bên dưới. Bạn cũng có thể mở qua Bảo mật Windows > Bảo vệ khỏi vi-rút và mối đe dọa > Quản lý cài đặt > Thêm hoặc xóa loại trừ.",
@@ -611,7 +606,6 @@
     "av.try_again": "Thử lại",
     "av.kind_folder": "Thư mục",
     "av.kind_file": "Tệp",
-
     "dlg.select_runner": "Chọn thư mục trình chạy GTA VI",
     "dlg.select_game": "Chọn thư mục game GTA VI 1.0.2.1",
     "dlg.select_download_dir": "Chọn thư mục tải xuống",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "Bộ sưu tập Hub",
     "dlg.filter_linked": "Hồ sơ kèm bản lưu",
     "dlg.filter_profile": "Hồ sơ mod",
-
     "toast.update_check_failed": "Kiểm tra cập nhật thất bại: {error}",
     "toast.already_on_version": "{name} đã ở phiên bản VISE {version}.",
     "toast.action_installed": "Đã cài đặt",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "Tất cả bản cài đặt đều đã ở VISE {version}.",
     "toast.uninstalled": "Đã gỡ VISE khỏi {name} (mod và cấu hình được giữ nguyên).",
     "toast.hub_installed": "Đã cài đặt {name} ({detail})",
-
     "uninstall.title": "Gỡ cài đặt VISE",
     "uninstall.confirm_prefix": "Gỡ bỏ các DLL runtime của VISE khỏi ",
     "uninstall.confirm_suffix": "?",
     "uninstall.preserve_note": "vise.ini, plugin người dùng, tập lệnh Luau và thư mục mods/ vẫn được giữ nguyên, và mọi xinput1_4.dll đã sao lưu sẽ được khôi phục.",
-
     "gamepad.connected_ps": "Đã kết nối PlayStation — dùng LB/RB hoặc phím D-pad để điều hướng",
     "gamepad.connected_xbox": "Đã kết nối tay cầm — dùng LB/RB hoặc phím D-pad để điều hướng"
   }

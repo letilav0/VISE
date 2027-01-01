@@ -8680,23 +8680,29 @@ public:
 
 private:
     bool open_log_with_fallbacks(const std::filesystem::path& root_path,
-                                 std::filesystem::path* opened_path)
+                                 std::filesystem::path* opened_path) noexcept
     {
-        std::vector<std::filesystem::path> candidates;
-        candidates.push_back(root_path / L"vise.log");
+        try {
+            std::vector<std::filesystem::path> candidates;
+            candidates.push_back(root_path / L"vise.log");
 
-        wchar_t env_buf[32768]{};
-        const DWORD local_len = GetEnvironmentVariableW(
-            L"LOCALAPPDATA", env_buf, static_cast<DWORD>(std::size(env_buf)));
-        if (local_len > 0u && local_len < std::size(env_buf))
-            candidates.push_back(std::filesystem::path(env_buf, env_buf + local_len) / L"VISE" / L"vise.log");
+            wchar_t env_buf[32768]{};
+            const DWORD local_len = GetEnvironmentVariableW(
+                L"LOCALAPPDATA", env_buf, static_cast<DWORD>(std::size(env_buf)));
+            if (local_len > 0u && local_len < std::size(env_buf))
+                candidates.push_back(std::filesystem::path(env_buf, env_buf + local_len) / L"VISE" / L"vise.log");
 
-        wchar_t temp_buf[MAX_PATH + 2u]{};
-        const DWORD temp_len = GetTempPathW(static_cast<DWORD>(std::size(temp_buf)), temp_buf);
-        if (temp_len > 0u && temp_len < std::size(temp_buf))
-            candidates.push_back(std::filesystem::path(temp_buf, temp_buf + temp_len) / L"VISE" / L"vise.log");
+            wchar_t temp_buf[MAX_PATH + 2u]{};
+            const DWORD temp_len = GetTempPathW(static_cast<DWORD>(std::size(temp_buf)), temp_buf);
+            if (temp_len > 0u && temp_len < std::size(temp_buf))
+                candidates.push_back(std::filesystem::path(temp_buf, temp_buf + temp_len) / L"VISE" / L"vise.log");
 
-        return log_writer_.open_with_fallbacks(candidates, opened_path);
+            return log_writer_.open_with_fallbacks(candidates, opened_path);
+        } catch (...) {
+            if (opened_path)
+                opened_path->clear();
+            return false;
+        }
     }
 
     void close_log()

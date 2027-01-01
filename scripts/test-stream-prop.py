@@ -459,6 +459,94 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(r[16 + 256 + 0x10100:16 + 256 + 0x10110], b"B" * 16)
         self.assertEqual(r[16 + 256 + 0x10110:], bytes(0x20000 - 0x10110))
 
+    def test_transplant_rebuilds_visibility_boxes_and_expands_bound_for_large_mesh(self):
+        """Issue #757: a large replacement mesh transplanted onto a small donor must
+        update both the +0xB0 visibility box table and the +0xC8 bound outer box
+        without zeroing collision flags."""
+        samples_dir = REPO_ROOT / "scripts" / "stream-prop" / "samples"
+        sys.path.insert(0, str(samples_dir))
+        import make_sample_donor  # noqa: E402
+
+        raw_donor, (sys_flags, gfx_flags) = make_sample_donor.build_sample_donor_dr()
+        sys_size = sys_flags & rsc8.SYSTEM_SIZE_MASK
+        sys_ = bytearray(raw_donor[:sys_size])
+        gfx_ = raw_donor[sys_size:]
+
+        def alloc(size: int) -> int:
+            pad = -len(sys_) % 16
+            if pad:
+                sys_.extend(bytes(pad))
+            at = len(sys_)
+            sys_.extend(bytes(size))
+            return at
+
+        # Populate a tiny donor +0xB0 visibility table (5 atArrays: 4th list = 2 <HH ranges,
+        # 5th list = 3 80-byte boxes around the 8 cm donor).
+        vis_at = alloc(5 * 16)
+        ranges_at = alloc(2 * 4)
+        boxes_at = alloc(3 * 80)
+        struct.pack_into("<Q", sys_, 0xB0, drawable_write.zdr.SYS + vis_at)
+        struct.pack_into("<QHH", sys_, vis_at + 3 * 16, drawable_write.zdr.SYS + ranges_at, 2, 2)
+        struct.pack_into("<QHH", sys_, vis_at + 4 * 16, drawable_write.zdr.SYS + boxes_at, 3, 3)
+        struct.pack_into("<2H2H", sys_, ranges_at, 0, 1, 2, 2)
+        for bi in range(3):
+            drawable_write._write_vis_box80(sys_, boxes_at + bi * 80, (-0.04, -0.04, 0.0), (0.04, 0.04, 0.08))
+
+        # Populate a tiny donor +0xC8 composite bound with outer box at +0x20 (max) / +0x30 (min)
+        # and non-zero flags that must be preserved.
+        bnd_at = alloc(0xB0)
+        flags_at = alloc(16)
+        struct.pack_into("<Q", sys_, 0xC8, drawable_write.zdr.SYS + bnd_at)
+        sys_[bnd_at + 0x10] = 10  # phBoundComposite
+        sys_[bnd_at + 0x11] = 0x5A  # non-zero header flags
+        struct.pack_into("<f", sys_, bnd_at + 0x14, 0.07)
+        struct.pack_into("<4f", sys_, bnd_at + 0x20, 0.04, 0.04, 0.08, 1.0)
+        struct.pack_into("<4f", sys_, bnd_at + 0x30, -0.04, -0.04, 0.0, 2.0)
+        struct.pack_into("<3f", sys_, bnd_at + 0x40, 0.0, 0.0, 0.04)
+        struct.pack_into("<Q", sys_, bnd_at + 0x90, drawable_write.zdr.SYS + flags_at)
+        struct.pack_into("<4I", sys_, flags_at, 0x00000001, 0x00000002, 0x00000004, 0x00000008)
+
+        new_sys_size = len(sys_)
+        new_sys_flags = new_sys_size | (sys_flags & ~rsc8.SYSTEM_SIZE_MASK)
+
+        # Build a 20 m x 14 m x 10 m replacement mesh (much larger than the 8 cm donor).
+        big = Mesh()
+        v0 = big.vert((-10.0, -4.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0))
+        v1 = big.vert((10.0, -4.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0))
+        v2 = big.vert((10.0, 10.0, 10.0), (0.0, 0.0, 1.0), (1.0, 1.0))
+        v3 = big.vert((-10.0, 10.0, 10.0), (0.0, 0.0, 1.0), (0.0, 1.0))
+        big.tri(v0, v1, v2, (0.0, 0.0, 1.0))
+        big.tri(v0, v2, v3, (0.0, 0.0, 1.0))
+
+        out = drawable_write.transplant(bytes(sys_) + gfx_, new_sys_flags, gfx_flags, [big], 0, [])
+        _, _, out_sf, _out_gf = struct.unpack_from("<4I", out, 0)
+        out_sys = out[rsc8.HEADER_SIZE:rsc8.HEADER_SIZE + (out_sf & rsc8.SYSTEM_SIZE_MASK)]
+
+        # 1. +0xB0 fourth list updated to 1 box per geometry; fifth list boxes cover the 20 m mesh with identity axes.
+        self.assertEqual(struct.unpack_from("<2H2H", out_sys, ranges_at), (0, 0, 1, 1))
+        b0 = struct.unpack_from("<20f", out_sys, boxes_at)
+        self.assertEqual(b0[0:3], (-10.0, -4.0, 0.0))
+        self.assertEqual(b0[4:7], (10.0, 10.0, 10.0))
+        self.assertEqual(b0[8:11], (1.0, 0.0, 0.0))
+        self.assertEqual(b0[12:15], (0.0, 1.0, 0.0))
+        self.assertEqual(b0[16:19], (0.0, 0.0, 1.0))
+        # Leftover box 2 also updated to the full mesh bounds (no stale 8 cm box).
+        b2 = struct.unpack_from("<20f", out_sys, boxes_at + 2 * 80)
+        self.assertEqual(b2[0:3], (-10.0, -4.0, 0.0))
+        self.assertEqual(b2[4:7], (10.0, 10.0, 10.0))
+
+        # 2. +0xC8 bound outer box expanded to cover the 20 m mesh while preserving non-zero flags and w components.
+        out_hi = struct.unpack_from("<4f", out_sys, bnd_at + 0x20)
+        out_lo = struct.unpack_from("<4f", out_sys, bnd_at + 0x30)
+        self.assertEqual(out_hi[:3], (10.0, 10.0, 10.0))
+        self.assertEqual(out_lo[:3], (-10.0, -4.0, 0.0))
+        self.assertEqual(out_hi[3], 1.0)
+        self.assertEqual(out_lo[3], 2.0)
+        self.assertGreater(drawable_write.zdr.f32(out_sys, bnd_at + 0x14), 10.0)
+        self.assertEqual(out_sys[bnd_at + 0x10], 10)
+        self.assertEqual(out_sys[bnd_at + 0x11], 0x5A)
+        self.assertEqual(struct.unpack_from("<4I", out_sys, flags_at), (1, 2, 4, 8))
+
 
 if __name__ == "__main__":
     unittest.main()

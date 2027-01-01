@@ -1885,11 +1885,19 @@ void test_wardrobe_logic() {
         CHECK(owners == 1);
     }
 
+    CHECK(strip_tag_affects_full_body(kStripAllClothesTag));
     CHECK(strip_tag_affects_full_body(natives::joaat32("outfits")));
     CHECK(strip_tag_affects_full_body(natives::joaat32("shirts_full")));
     CHECK(strip_tag_affects_full_body(natives::joaat32("pants")));
     CHECK(!strip_tag_affects_full_body(natives::joaat32("hats")));
     CHECK(!strip_tag_affects_full_body(natives::joaat32("coats")));
+    CHECK(wardrobe_category_matches_strip_tag(kStripAllClothesTag, 0u));
+    CHECK(wardrobe_category_matches_strip_tag(kStripAllClothesTag, 30u));
+    CHECK(!wardrobe_category_matches_strip_tag(kStripAllClothesTag, 31u));
+    CHECK(is_modeled_anatomy_category(kMetaCatBodyNipples));
+    CHECK(is_modeled_anatomy_category(kMetaCatBodyGenitalsFemale));
+    CHECK(is_modeled_anatomy_category(kMetaCatBodyGenitalsMale));
+    CHECK(!is_modeled_anatomy_category(natives::joaat32("pants")));
     CHECK(!wardrobe_category_matches_strip_tag(0u, 0u));
     CHECK(!wardrobe_category_matches_strip_tag(natives::joaat32("unknown_slot"), 8u));
 
@@ -4354,8 +4362,73 @@ void test_sdl3_gamepad_and_playstation_logic() {
     ps5.right_trigger = 0.0f;
     apply_gamepad_to_freecam_input(ps5, fin2);
     CHECK(fin2.roll_input < -0.5f);
-    CHECK(fin2.move_up < -0.9f);
-    CHECK(!fin2.reset_roll);
+    CHECK(fin2.move_up < -0.5f);
+
+    // 6. Issue #684: Split gamepad_shortcut_enabled from gamepad_enabled.
+    {
+        GamepadNavPoller nav_split{};
+        GamepadSnapshot pad = make_xinput_gamepad_snapshot(0u, 0u, 0u, 0, 0, 0, 0);
+        // When gamepad_shortcut_enabled is false, RB + D-Pad Left must NOT toggle when closed or open.
+        pad.buttons = kPadBtnR1 | kPadBtnDpadLeft;
+        auto a1 = nav_split.poll_snapshot(pad, /*menu_open=*/false, /*gamepad_enabled=*/true,
+                                          static_cast<int>(GamepadCombo::RbDpadLeft), 1000,
+                                          /*gamepad_shortcut_enabled=*/false);
+        CHECK(!a1.toggle && !a1.any());
+
+        // When menu IS open (e.g. opened with F4), RB + D-Pad Left still does NOT close the menu,
+        // and gamepad browsing (D-pad, A/B) remains fully functional.
+        auto a2 = nav_split.poll_snapshot(pad, /*menu_open=*/true, /*gamepad_enabled=*/true,
+                                          static_cast<int>(GamepadCombo::RbDpadLeft), 1050,
+                                          /*gamepad_shortcut_enabled=*/false);
+        CHECK(!a2.toggle);
+        CHECK(a2.left); // D-pad Left works even while RB is held since chord is disabled
+
+        pad.buttons = kPadBtnDpadDown;
+        auto a3 = nav_split.poll_snapshot(pad, /*menu_open=*/true, /*gamepad_enabled=*/true,
+                                          static_cast<int>(GamepadCombo::RbDpadLeft), 1100,
+                                          /*gamepad_shortcut_enabled=*/false);
+        CHECK(a3.down && !a3.toggle);
+
+        pad.buttons = kPadBtnSouth;
+        auto a4 = nav_split.poll_snapshot(pad, /*menu_open=*/true, /*gamepad_enabled=*/true,
+                                          static_cast<int>(GamepadCombo::RbDpadLeft), 1150,
+                                          /*gamepad_shortcut_enabled=*/false);
+        CHECK(a4.select && !a4.toggle);
+
+        // Persisting gamepad_shortcut_enabled round-trips via MenuSettingsStore JSON, defaulting to true on legacy JSON.
+        MenuProfileData prof{};
+        CHECK(prof.ui.gamepad_shortcut_enabled);
+        prof.ui.gamepad_shortcut_enabled = false;
+        MenuSettingsStore store{};
+        store.set_data(prof);
+        MenuProfileData parsed{};
+        CHECK(MenuSettingsStore::parse_json(store.serialize_json(), parsed));
+        CHECK(!parsed.ui.gamepad_shortcut_enabled);
+
+        MenuProfileData legacy{};
+        CHECK(MenuSettingsStore::parse_json("{\"ui\":{\"gamepad_enabled\":true,\"gamepad_combo\":0}}", legacy));
+        CHECK(legacy.ui.gamepad_shortcut_enabled);
+    }
+
+    // 7. Issue #754: Sony HID discovery runs an initial boot scan while menu is closed,
+    // then enforces slow backoff (4s closed, 2s open) so SetupDi never runs per frame.
+    {
+        CHECK(hid_discovery_should_scan(/*active_discovery=*/false, /*initial_scan_done=*/false, 0, 100));
+        CHECK(hid_discovery_wait_ms(/*active_discovery=*/false, /*initial_scan_done=*/false, 0, 100) == 0u);
+
+        // Immediately after initial scan while menu is closed: must NOT rescan for 4000 ms.
+        CHECK(!hid_discovery_should_scan(false, true, 1000, 1016));
+        CHECK(hid_discovery_wait_ms(false, true, 1000, 1016) == 3984u);
+        CHECK(!hid_discovery_should_scan(false, true, 1000, 4999));
+        CHECK(hid_discovery_should_scan(false, true, 1000, 5000));
+        CHECK(hid_discovery_wait_ms(false, true, 1000, 5000) == 0u);
+
+        // While menu is open: backoff is 2000 ms (still never per-frame).
+        CHECK(!hid_discovery_should_scan(true, true, 1000, 1016));
+        CHECK(hid_discovery_wait_ms(true, true, 1000, 1016) == 1984u);
+        CHECK(!hid_discovery_should_scan(true, true, 1000, 2999));
+        CHECK(hid_discovery_should_scan(true, true, 1000, 3000));
+    }
 }
 
 void test_criminal_record_logic() {

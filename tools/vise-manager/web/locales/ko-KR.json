@@ -20,13 +20,11 @@
     "win.minimize": "최소화",
     "win.maximize": "최대화",
     "win.close": "닫기",
-
     "self_update.ready": "VISE Manager 업데이트 준비됨",
     "self_update.available": "VISE Manager {version} 버전이 출시되었습니다",
     "self_update.update_restart": "업데이트 및 재시작",
     "self_update.view_release": "릴리스 보기",
     "self_update.dismiss": "닫기",
-
     "busy.working": "작업 중...",
     "busy.idle": "대기",
     "busy.checking_updates": "업데이트 확인 중",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "VISE 제거 중",
     "busy.updating_manager": "VISE Manager를 v{version}(으)로 업데이트 중",
     "busy.installing_mod": "{name} 설치 중",
-
     "hud.ready": "준비됨",
     "hud.latest_vise": "최신 VISE {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "내보내기",
     "hud.level": "수준",
     "hud.action": "작업",
-
     "common.close": "닫기",
     "common.cancel": "취소",
     "common.done": "완료",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "{name} 설치됨 ({detail})",
     "common.install_failed": "설치 실패",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "1 / 3단계",
     "ob.step1.title": "GTA VI 런너 연결",
     "ob.step1.desc": "VIctory/Bogdy, VODKA, Darner, ReVictory 또는 직접 설정한 GTA VI 런너 폴더를 선택하세요. 기존 모드, 스크립트, vise.ini는 그대로 유지됩니다.",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "런너 폴더 선택",
     "ob.select_folder": "폴더 선택",
     "ob.step_aria": "{step}단계",
-
     "play.installations": "설치 항목",
     "play.rescan": "다시 검색",
     "play.add_folder": "+ 폴더 추가",
@@ -181,7 +175,6 @@
     "play.stat_assets": "모델 및 에셋",
     "play.stat_conflicts": "충돌",
     "play.set_game_dir_failed": "게임 폴더를 지정할 수 없습니다",
-
     "mods.title": "모드",
     "mods.sub_default": "설치된 플러그인과 Luau 스크립트를 관리합니다.",
     "mods.sub_select_install": "모드를 관리하려면 플레이 탭에서 설치 항목을 선택하세요.",
@@ -322,7 +315,6 @@
       "one": "에셋 {count}개",
       "other": "에셋 {count}개"
     },
-
     "hub.search_aria": "허브 검색",
     "hub.search_placeholder": "모드 검색...",
     "hub.category_aria": "분류",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "인기",
     "hub.sort_updated": "최신순",
     "hub.sort_downloads": "다운로드순",
+    "hub.filter_installed": "설치됨",
+    "hub.update_badge": "업데이트",
+    "hub.installed_empty_title": "설치된 Hub 모드 없음",
+    "hub.installed_empty_desc": "선택한 러너에 Hub에서 설치한 모드가 여기에 표시됩니다.",
+    "hub.installed_count": {
+      "one": "설치된 Hub 모드 {count}개",
+      "other": "설치된 Hub 모드 {count}개"
+    },
+    "hub.installed_updates_count": {
+      "one": "업데이트 {count}개 가능",
+      "other": "업데이트 {count}개 가능"
+    },
     "hub.refresh_title": "카탈로그 새로고침",
     "hub.source_select": "플레이 탭에서 설치 항목을 선택하세요",
     "hub.loading": "카탈로그 불러오는 중...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "다운로드 시 검증",
     "hub.detail_changelog": "변경 이력",
     "hub.detail_no_notes": "릴리스 노트가 없습니다.",
-
     "profiles.title": "프로필",
     "profiles.view_aria": "프로필 보기",
     "profiles.view_profiles": "프로필",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "컬렉션 설치 실패",
     "profiles.collection_installed": "컬렉션을 설치하고 캡처했습니다",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "슬롯 {count}개",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "백업을 삭제했습니다",
     "saves.live_deleted": "현재 저장 데이터를 삭제했습니다",
     "saves.exported": "저장 데이터를 내보냈습니다",
-
     "cfg.title": "설정",
     "cfg.sub_prefix": "",
     "cfg.sub_suffix": "의 주석과 서식을 유지한 채 편집합니다.",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "게임 실행 중 수정된 .luau 스크립트를 자동으로 다시 불러옵니다.",
     "cfg.field.luau.max_scripts.title": "최대 동시 스크립트 수",
     "cfg.field.luau.max_scripts.desc": "세션당 불러올 수 있는 Luau 스크립트의 최대 개수입니다.",
-
     "logs.title": "진단 로그",
     "logs.sub_prefix": "",
     "logs.sub_suffix": "를 실시간으로 확인하거나 민감 정보를 제거한 지원 번들을 내보냅니다.",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "검색어나 필터를 지워 보세요.",
     "logs.footer_summary": "{shown}개 표시 · 오류 {errors}건 · 경고 {warnings}건",
     "logs.exported": "{filename} 내보내기 완료",
-
     "drop.kicker": "모드를 놓아 설치",
     "drop.desc": ".asi 플러그인 · .luau 스크립트 · .dgtex 텍스처 · .vpatch.json · 스트리밍 에셋 · .zip 팩",
-
     "drawer.title": "활동",
     "drawer.empty": "아직 기록된 활동이 없습니다.",
-
     "modal.default_title": "대화 상자",
     "rn.title": "VISE {tag} 릴리스 노트",
     "rn.open_github": "GitHub에서 열기",
-
     "pref.title": "환경설정",
     "pref.game_folder": "게임 폴더",
     "pref.game_folder_desc": "선택 사항 · game_scarlett_master.exe가 있는 GTA VI 1.0.2.1 폴더를 선택하세요.",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "숨긴 런너",
     "pref.settings_folder": "설정 폴더",
     "pref.settings_folder_desc": "manager-settings.json이 저장된 폴더를 엽니다.",
-
     "av.title": "백신이 업데이트를 차단했습니다",
     "av.intro": "다운로드 파일이 이 릴리스에 공개된 체크섬과 일치하므로 오탐일 가능성이 높습니다. VISE를 신뢰한다면 아래 위치를 제외 항목에 추가하고 다시 시도하세요.",
     "av.step1": "아래의 제외 항목 열기를 선택하세요. Windows 보안 > 바이러스 및 위협 방지 > 설정 관리 > 제외 추가 또는 제거에서도 열 수 있습니다.",
@@ -611,7 +606,6 @@
     "av.try_again": "다시 시도",
     "av.kind_folder": "폴더",
     "av.kind_file": "파일",
-
     "dlg.select_runner": "GTA VI 런너 폴더 선택",
     "dlg.select_game": "GTA VI 1.0.2.1 게임 폴더 선택",
     "dlg.select_download_dir": "다운로드 폴더 선택",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "허브 컬렉션",
     "dlg.filter_linked": "세이브 포함 프로필",
     "dlg.filter_profile": "모드 프로필",
-
     "toast.update_check_failed": "업데이트 확인 실패: {error}",
     "toast.already_on_version": "{name}은(는) 이미 VISE {version}입니다.",
     "toast.action_installed": "설치 완료",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "모든 설치 항목이 이미 VISE {version}입니다.",
     "toast.uninstalled": "{name}에서 VISE를 제거했습니다(모드 및 설정 보존됨).",
     "toast.hub_installed": "{name} 설치됨 ({detail})",
-
     "uninstall.title": "VISE 제거",
     "uninstall.confirm_prefix": "",
     "uninstall.confirm_suffix": "에서 VISE 런타임 DLL을 제거하시겠습니까?",
     "uninstall.preserve_note": "vise.ini, 사용자 플러그인, Luau 스크립트 및 mods/ 폴더는 그대로 보존되며, 백업된 xinput1_4.dll이 있으면 복원됩니다.",
-
     "gamepad.connected_ps": "PlayStation 컨트롤러 연결됨 — LB/RB 또는 방향 패드로 이동",
     "gamepad.connected_xbox": "컨트롤러 연결됨 — LB/RB 또는 방향 패드로 이동"
   }

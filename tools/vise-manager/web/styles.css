@@ -1466,6 +1466,20 @@ code {
   align-items: center;
   gap: 6px;
 }
+.hub-filter-pill {
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.hub-filter-pill:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+.hub-filter-pill.active {
+  border-color: var(--accent);
+  background: rgba(255, 118, 170, 0.16);
+  color: var(--fg);
+}
 
 .hub-grid {
   display: grid;
@@ -1488,6 +1502,9 @@ code {
   border-color: var(--line-strong);
   border-inline-start-color: var(--accent);
   background: rgba(34, 31, 52, 0.9);
+}
+.hub-card.has-update {
+  border-inline-start-color: var(--accent);
 }
 .hub-card.gp-focus {
   outline: 2px solid var(--accent);
@@ -1560,10 +1577,24 @@ code {
   text-overflow: ellipsis;
 }
 .hub-ver {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--fg-3);
   flex-shrink: 0;
+}
+.hub-update-badge {
+  padding: 1px 5px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid rgba(255, 118, 170, 0.55);
+  background: rgba(255, 118, 170, 0.12);
 }
 .hub-summary {
   margin: 0;

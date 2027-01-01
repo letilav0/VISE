@@ -20,13 +20,11 @@
     "win.minimize": "تصغير",
     "win.maximize": "تكبير",
     "win.close": "إغلاق",
-
     "self_update.ready": "يتوفر تحديث لـ VISE Manager",
     "self_update.available": "الإصدار {version} من VISE Manager متاح الآن",
     "self_update.update_restart": "التحديث وإعادة التشغيل",
     "self_update.view_release": "عرض الإصدار",
     "self_update.dismiss": "تجاهل",
-
     "busy.working": "جارٍ العمل...",
     "busy.idle": "خامل",
     "busy.checking_updates": "جارٍ التحقق من التحديثات",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "جارٍ إزالة تثبيت VISE",
     "busy.updating_manager": "جارٍ تحديث VISE Manager إلى v{version}",
     "busy.installing_mod": "جارٍ تثبيت {name}",
-
     "hud.ready": "جاهز",
     "hud.latest_vise": "أحدث إصدار من VISE: {version}",
     "hud.installations_count": {
@@ -61,7 +58,6 @@
     "hud.export": "تصدير",
     "hud.level": "المستوى",
     "hud.action": "إجراء",
-
     "common.close": "إغلاق",
     "common.cancel": "إلغاء",
     "common.done": "تم",
@@ -109,7 +105,6 @@
     "common.installed_named_summary": "تم تثبيت {name} ({detail})",
     "common.install_failed": "فشل التثبيت",
     "common.error_with_file": "{file}: {error}",
-
     "ob.step1.kicker": "الخطوة 1 من 3",
     "ob.step1.title": "اربط مشغّل GTA VI لديك",
     "ob.step1.desc": "اختر مجلد مشغّل VIctory/Bogdy أو VODKA أو Darner أو ReVictory أو مشغّل GTA VI مخصّصًا. تبقى تعديلاتك وسكربتاتك وملف vise.ini كما هي.",
@@ -124,7 +119,6 @@
     "ob.step3.cta": "اختيار مجلد المشغّل",
     "ob.select_folder": "اختيار مجلد",
     "ob.step_aria": "الخطوة {step}",
-
     "play.installations": "التثبيتات",
     "play.rescan": "إعادة الفحص",
     "play.add_folder": "+ إضافة مجلد",
@@ -193,7 +187,6 @@
     "play.stat_assets": "النماذج والأصول",
     "play.stat_conflicts": "التعارضات",
     "play.set_game_dir_failed": "تعذر تعيين مجلد اللعبة",
-
     "mods.title": "التعديلات",
     "mods.sub_default": "إدارة الإضافات المثبّتة وسكربتات Luau.",
     "mods.sub_select_install": "اختر تثبيتًا من صفحة اللعب لإدارة التعديلات.",
@@ -402,7 +395,6 @@
       "many": "{count} أصلًا",
       "other": "{count} أصل"
     },
-
     "hub.search_aria": "البحث في المركز",
     "hub.search_placeholder": "ابحث عن تعديلات...",
     "hub.category_aria": "الفئة",
@@ -427,6 +419,26 @@
     "hub.sort_trending": "الرائج",
     "hub.sort_updated": "المحدّث",
     "hub.sort_downloads": "التنزيلات",
+    "hub.filter_installed": "المثبّتة",
+    "hub.update_badge": "تحديث",
+    "hub.installed_empty_title": "لا توجد تعديلات Hub مثبّتة",
+    "hub.installed_empty_desc": "ستظهر هنا التعديلات التي تثبّتها من Hub للمشغّل المحدد.",
+    "hub.installed_count": {
+      "zero": "لا توجد تعديلات Hub مثبّتة ({count})",
+      "one": "تعديل Hub واحد مثبّت ({count})",
+      "two": "تعديلان مثبّتان من Hub ({count})",
+      "few": "{count} تعديلات Hub مثبّتة",
+      "many": "{count} تعديلًا مثبّتًا من Hub",
+      "other": "{count} تعديل Hub مثبّت"
+    },
+    "hub.installed_updates_count": {
+      "zero": "لا توجد تحديثات متاحة ({count})",
+      "one": "تحديث واحد متاح ({count})",
+      "two": "تحديثان متاحان ({count})",
+      "few": "{count} تحديثات متاحة",
+      "many": "{count} تحديثًا متاحًا",
+      "other": "{count} تحديث متاح"
+    },
     "hub.refresh_title": "تحديث الكتالوج",
     "hub.source_select": "اختر تثبيتًا من صفحة اللعب",
     "hub.loading": "جارٍ تحميل الكتالوج...",
@@ -467,7 +479,6 @@
     "hub.detail_sha_default": "يُفحص عند التنزيل",
     "hub.detail_changelog": "سجل التغييرات",
     "hub.detail_no_notes": "لا توجد ملاحظات إصدار.",
-
     "profiles.title": "ملفات التعريف",
     "profiles.view_aria": "عرض ملفات التعريف",
     "profiles.view_profiles": "ملفات التعريف",
@@ -543,7 +554,6 @@
     },
     "profiles.collection_install_failed": "فشل تثبيت المجموعة",
     "profiles.collection_installed": "تم تثبيت المجموعة والتقاط ملف التعريف",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "zero": "لا توجد خانات ({count})",
@@ -588,7 +598,6 @@
     "saves.backup_deleted": "تم حذف النسخة الاحتياطية",
     "saves.live_deleted": "تم حذف ملفات الحفظ الحالية",
     "saves.exported": "تم تصدير ملفات الحفظ",
-
     "cfg.title": "التكوين",
     "cfg.sub_prefix": "عدّل ",
     "cfg.sub_suffix": " دون فقدان التعليقات أو التنسيق.",
@@ -621,7 +630,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "إعادة تحميل سكربتات .luau المعدّلة تلقائيًا أثناء تشغيل اللعبة.",
     "cfg.field.luau.max_scripts.title": "الحد الأقصى للسكربتات المتزامنة",
     "cfg.field.luau.max_scripts.desc": "الحد الأعلى لعدد سكربتات Luau المحمّلة في كل جلسة.",
-
     "logs.title": "السجلات التشخيصية",
     "logs.sub_prefix": "افحص ",
     "logs.sub_suffix": " مباشرةً أو صدّر حزمة دعم منقّاة.",
@@ -640,17 +648,13 @@
     "logs.empty_match_desc": "امسح البحث أو عامل التصفية.",
     "logs.footer_summary": "المعروض: {shown} · أخطاء: {errors} · تحذيرات: {warnings}",
     "logs.exported": "تم تصدير {filename}",
-
     "drop.kicker": "أفلت التعديلات للتثبيت",
     "drop.desc": "إضافات .asi · سكربتات .luau · خامات .dgtex · .vpatch.json · أصول البث · حزم .zip",
-
     "drawer.title": "النشاط",
     "drawer.empty": "لم يُسجّل أي نشاط بعد.",
-
     "modal.default_title": "مربع حوار",
     "rn.title": "ملاحظات إصدار VISE {tag}",
     "rn.open_github": "فتح على GitHub",
-
     "pref.title": "التفضيلات",
     "pref.game_folder": "مجلد اللعبة",
     "pref.game_folder_desc": "اختياري · اختر مجلد GTA VI 1.0.2.1 الذي يحتوي على game_scarlett_master.exe.",
@@ -700,7 +704,6 @@
     "pref.hidden_runner": "مشغّل مخفي",
     "pref.settings_folder": "مجلد الإعدادات",
     "pref.settings_folder_desc": "افتح المجلد الذي يخزّن manager-settings.json.",
-
     "av.title": "حظر برنامج مكافحة الفيروسات التحديث",
     "av.intro": "يتطابق التنزيل مع قيمة التحقق المنشورة مع هذا الإصدار، لذا يرجح أن يكون إنذارًا كاذبًا. إذا كنت تثق في VISE، فاستثنِ هذه المواقع ثم أعد المحاولة:",
     "av.step1": "اختر فتح الاستثناءات أدناه. يمكنك الوصول إليها أيضًا عبر أمن Windows > الحماية من الفيروسات والتهديدات > إدارة الإعدادات > إضافة استثناءات أو إزالتها.",
@@ -711,7 +714,6 @@
     "av.try_again": "إعادة المحاولة",
     "av.kind_folder": "مجلد",
     "av.kind_file": "ملف",
-
     "dlg.select_runner": "اختر مجلد مشغّل GTA VI",
     "dlg.select_game": "اختر مجلد لعبة GTA VI 1.0.2.1",
     "dlg.select_download_dir": "اختر مجلد التنزيل",
@@ -724,7 +726,6 @@
     "dlg.filter_collection": "مجموعة المركز",
     "dlg.filter_linked": "ملف تعريف مع ملفات حفظ",
     "dlg.filter_profile": "ملف تعريف تعديلات",
-
     "toast.update_check_failed": "فشل التحقق من التحديثات: {error}",
     "toast.already_on_version": "{name} يستخدم بالفعل VISE {version}.",
     "toast.action_installed": "تم تثبيت",
@@ -745,12 +746,10 @@
     "toast.update_all_current": "جميع التثبيتات تستخدم بالفعل VISE {version}.",
     "toast.uninstalled": "تمت إزالة تثبيت VISE من {name} (مع الحفاظ على التعديلات والتكوين).",
     "toast.hub_installed": "تم تثبيت {name} ({detail})",
-
     "uninstall.title": "إزالة تثبيت VISE",
     "uninstall.confirm_prefix": "هل تريد إزالة ملفات DLL الخاصة بتشغيل VISE من ",
     "uninstall.confirm_suffix": "؟",
     "uninstall.preserve_note": "تبقى إعدادات vise.ini وإضافات المستخدم وسكربتات Luau ومجلد mods/ محفوظةً، وستُستعاد أي نسخة احتياطية من xinput1_4.dll.",
-
     "gamepad.connected_ps": "تم توصيل PlayStation — استخدم LB/RB أو أزرار الاتجاهات للتنقل",
     "gamepad.connected_xbox": "تم توصيل يد التحكم — استخدم LB/RB أو أزرار الاتجاهات للتنقل"
   }

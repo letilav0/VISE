@@ -124,9 +124,23 @@ export function mount(ctx, options = {}) {
         feedback = el("div", "inline-feedback");
       editor.setAttribute("aria-label", "XML editor");
       const originalXml = d.text?.trim() ? d.text : explained.rawXml || "";
-      editor.value = originalXml;
+      const MAX_EDITABLE_XML = 1048576;
+      const PREVIEW_XML_BYTES = 262144;
+      const isHugeXml = originalXml.length > MAX_EDITABLE_XML;
+      const xmlNotice = isHugeXml
+        ? el(
+            "div",
+            "notice xml-truncated-notice",
+            `XML preview truncated to first ${bytes(PREVIEW_XML_BYTES)} of ${bytes(originalXml.length)} (${bytes(d.size)} file). Use Visual Editor or Extract File for full content.`,
+          )
+        : null;
+      if (xmlNotice) xmlNotice.hidden = true;
+      editor.value = isHugeXml
+        ? originalXml.slice(0, PREVIEW_XML_BYTES)
+        : originalXml;
       editor.spellcheck = false;
-      editor.readOnly = !(d.text?.trim() ? d.editable : explained.editable) || editor.value.length > 1048576;
+      editor.readOnly =
+        isHugeXml || !(d.text?.trim() ? d.editable : explained.editable);
       hex.textContent = (d.hexBytes || []).reduce(
         (out, b, i) =>
           out +
@@ -147,6 +161,7 @@ export function mount(ctx, options = {}) {
       placements.hidden = true;
       const selectTab = (tab) => {
         visual.hidden = tab !== "visual";
+        if (xmlNotice) xmlNotice.hidden = tab !== "xml";
         editor.hidden = tab !== "xml";
         hex.hidden = tab !== "hex";
         placements.hidden = tab !== "placements";
@@ -203,10 +218,21 @@ export function mount(ctx, options = {}) {
         visual.append(
           el("p", "muted", "Visual inspection unavailable: " + explained.error),
         );
-      body.append(toolbar, visual, editor, hex, placements, feedback);
+      body.append(
+        toolbar,
+        visual,
+        ...(xmlNotice ? [xmlNotice] : []),
+        editor,
+        hex,
+        placements,
+        feedback,
+      );
       if (!explained.error)
         configLife = mountConfig(ctx, visual, explained, args(e), (xml) => {
-          editor.value = xml;
+          editor.value =
+            xml && xml.length > MAX_EDITABLE_XML
+              ? xml.slice(0, PREVIEW_XML_BYTES)
+              : xml;
           stage.disabled = true;
         });
       selectTab(
@@ -273,6 +299,7 @@ export function mount(ctx, options = {}) {
         const payload = await ctx.invoke("studio_decode_ztd_texture_vimg1", {
           ...args(e),
           textureIndex: t.index ?? i,
+          maxDim: 1024,
         });
         if (!life.alive || id !== seq || request !== decodeSeq) return;
         selected = t.index ?? i;
@@ -324,6 +351,7 @@ export function mount(ctx, options = {}) {
     const id = ++seq;
     ctx.inspect(null);
     body.classList.remove("document-open");
+    pills.hidden = !chain.length;
     breadcrumbs();
     try {
       let entries;
@@ -342,21 +370,24 @@ export function mount(ctx, options = {}) {
           kind: "archive",
         }));
       if (!life.alive || id !== seq) return;
+      const needle = search.value.trim().toLowerCase();
       const visible = entries.filter(
         (e) =>
           !/(?:\.dll|\.exe|\.xvd)$/i.test(e.name) &&
-          (!search.value ||
-            e.name.toLowerCase().includes(search.value.toLowerCase())) &&
-          (kind === "all" || e.kind === kind),
+          (!needle || e.name.toLowerCase().includes(needle)) &&
+          (!chain.length || kind === "all" || e.kind === kind),
       );
+      const PAGE_SIZE = 250;
       const table = el("table", "archive-table"),
         thead = el("thead"),
         tr = el("tr"),
-        tbody = el("tbody");
+        tbody = el("tbody"),
+        moreBar = el("div", "table-load-more");
+      moreBar.hidden = true;
       for (const title of ["Name", "Type", "Size", "Quick Action"])
         tr.append(el("th", "", title));
       thead.append(tr);
-      for (const e of visible) {
+      const makeRow = (e) => {
         const row = el("tr");
         row.tabIndex = 0;
         row.onclick = () =>
@@ -368,8 +399,10 @@ export function mount(ctx, options = {}) {
         row.onkeydown = (event) => {
           if (event.key === "Enter") row.click();
         };
+        const nameCell = el("td", "asset-table-name", e.name);
+        nameCell.title = e.name;
         row.append(
-          el("td", "asset-table-name", e.name),
+          nameCell,
           el("td", "muted", (e.ext || e.kind).toUpperCase()),
           el("td", "mono", bytes(e.size)),
         );
@@ -390,8 +423,31 @@ export function mount(ctx, options = {}) {
           ),
         );
         row.append(action);
-        tbody.append(row);
-      }
+        return row;
+      };
+      let rendered = 0;
+      const appendSlice = () => {
+        const nextEnd = Math.min(visible.length, rendered + PAGE_SIZE);
+        const frag = document.createDocumentFragment();
+        for (let i = rendered; i < nextEnd; i++) frag.append(makeRow(visible[i]));
+        tbody.append(frag);
+        rendered = nextEnd;
+        moreBar.replaceChildren();
+        if (rendered < visible.length) {
+          moreBar.hidden = false;
+          moreBar.append(
+            el(
+              "span",
+              "muted",
+              `Showing ${rendered.toLocaleString()} of ${visible.length.toLocaleString()} entries`,
+            ),
+            button("Load more", appendSlice),
+          );
+        } else {
+          moreBar.hidden = true;
+        }
+      };
+      appendSlice();
       table.append(thead, tbody);
       body.replaceChildren();
       if (!chain.length) {
@@ -420,7 +476,7 @@ export function mount(ctx, options = {}) {
         }
         body.append(quick, el("h2", "", "Raw RPF9 Archives"));
       }
-      body.append(table);
+      body.append(table, moreBar);
       if (!visible.length)
         body.append(el("div", "empty", "No matching archive entries."));
     } catch (err) {

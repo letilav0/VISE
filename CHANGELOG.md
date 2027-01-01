@@ -8,14 +8,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.6] - 2027-01-01
+
+[Full release notes](docs/releases/v1.2.6.md)
+
 ### Added
 
-- **Clones and stock entries for add-on packages (`plugins/vise-vfs/`, `core/include/vise/mod_package.hpp`, #625):** `tables.json` takes `clone`: a stock vehicle's register rows (its model, group, and the appearances and presets of its family) or walk entry copied under a new name, with new keys, the vehicle's own sheets and handling id when `sheets` names them, and fields set by the register's own field names (`set`: enum entries, 32-bit numbers, colours, keys). The rows are built into a register fragment at each scan and merged as other packages' fragments are. `packages/<id>/entries/entries.json` (`vise.stock_entries.v1`) names stock entries to serve under new keys: `vise-vfs` reads them from the player's own archives and serves them as `addon/0x<key>.<ext>` from `mods/.vise_cache/entries/`. A key two packages give stays the earlier package's. `entries/` counts as a game-asset directory for the package caps; `enable_stock_entries` turns it off. `vise-bundle.json` lists `table_clone` and `stock_entries`.
-- **Supercar Speedometer example (`scripts/examples/supercar_speedo.luau`):** an arc speedometer with slanted digits and a D / R / N plate, in km/h or mph.
+- **Live Weapon Attachment Customizer & Restoration (`plugins/vise-menu/`, #746, #752):** browse and toggle stock weapon attachments live on the current weapon and preserve equipped attachments across loadout swaps.
+- **2D Studio Preset Capture, Smooth 3D Preview Parity & Waypoint Auto-Teleport (`plugins/vise-menu/`, #691, #721, #758):** high-altitude 2D studio preset thumbnail capture with freeze-frame curtain, DX12 readback fence safety, 11-locale studio strings, **Always Teleport to Waypoint** toggle, **Gamepad Open Shortcut** split toggle (#684), and Turkish `At Start` / `README.tr.md` localization (#758, #760).
+- **Add-on Vehicle Table Cloning & Stock Entries (`plugins/vise-vfs/`, `core/include/vise/mod_package.hpp`, #673 / #625):** `tables.json` `clone` copies stock vehicle register/walk rows under new names and sheets, and `packages/<id>/entries/entries.json` (`vise.stock_entries.v1`) serves stock archive bytes under new add-on keys without shipping game data.
+- **Runner, SDK & Mod Manager Enhancements (#729, #730, #738, #740, #748):** `vesper_engine.dll` support for story saves, `.dgtex` textures, and byte ranges (#729); `VISE::_FLOW_POST_NODE` builtin (#738); GameUI `on_settings_page_closed` callback (#740); VISE Manager cross-drive installs, custom download directory, keep-downloads toggle (#748), and Mod Hub **Installed** filter (#730); **Supercar Speedometer** example (#722) and `docs/antivirus-faq.md`.
 
 ### Changed
 
-- **World Moods example:** moods are now click buttons instead of switches, there are ten of them (including night and morning thunderstorms and a hurricane), and weather is picked from the game's loaded weather list and set directly. Parked cars are no longer thinned with traffic.
+- **World Moods Example (#720):** click-to-apply buttons with ten moods including thunderstorms and hurricane, selecting weather directly from the loaded weather list.
+- **Raised Core Event Callback Limit (`core/`, #739):** raises `Core::event_capacity` from `64` to `256` and names the plugin and callback table when a limit is hit.
+
+### Fixed
+
+- **DX12 Loading Artwork Freeze & Composition Swapchain Rebind (`core/`, #732, #733, #718):** gates D3D12 in-place picture submit locking to armed target queues only (eliminating cross-queue `ExecuteCommandLists` stalls during loading transitions on VODKA-RDNA, Steam, Darner, and Tequila Native), guards resize fence resets on `wait_for_gpu()`, and rebinds cleanly when runners switch to a `CreateSwapChainForComposition` (`OutputWindow == NULL`) swapchain.
+- **DX12 Menu CJK Glyphs, DualSense Boot Chord, NPC Morphs, Wardrobe Strip & Input Lock (`plugins/vise-menu/`, #726, #731, #754, #753):** fixes CJK/non-ASCII box glyphs caused by the zero-alpha/zero-clip canvas probe, performs one-shot Sony HID discovery on boot so `RB + D-pad Left` works before opening the menu with F4, preserves player personality (gun-holding animations & melee/punching) while retaining the target NPC's relationship group when morphing into humanoid NPCs (**Become Nearest NPC** / **Model Changer**), adds **Remove All Clothes** + **Default to Modeled Base Parts** in Wardrobe Strip so stripping clothing preserves or defaults to the game's modeled base anatomy items (`bodynipples` / `bodygenitals`) instead of wiping to blank geometry, and blocks leaked HUD/phone/holster/D-pad actions across control groups `0` and `2` while menus are open.
+- **Coroq Spinfix, Handling `VirtualQuery` Stall & VEH Fault Flood (`core/`, #763, #761, #735, #736, #750, #744):** accepts Coroq `COROQ_TTAS_SPINFIX=1` detours at `phone.lock` (`+0x4B40`), removes 72 ms per-call `VirtualQuery` stalls from vehicle handling natives and `NativeTracer`, deduplicates repeated `0xC000001D` VEH faults at `[stage: luau-watch]` (`#735`/`#736`), retries thread-suspend races (#744), and hardens read-only `vise.log` fallback.
+- **External HUD, Phone Refresh, Map Rows & VFS (`core/`, `plugins/vise-vfs/`, #727, #742, #743, #759, #762):** renders live canvases under `frame_gen_compat = safe` (#743), keeps Pause -> VISE Plugins working under external HUD (#742), hides external HUD update watermark after 2 minutes (#745), generalizes phone picture refresh & probes `darner_native.dll` (#759), fixes custom map row upward-wrap focus and >10-blip strip survival (#762), and cancels stale donor retries on stock replacement (#727).
+- **Installer, `stream-prop` & VISE Studio (`scripts/`, `tools/vise-studio/`, #747, #757):** fixes LMB 0.8.1 `bin\larp.exe` vs root launcher detection (#747), rebuilds `+0xB0` visibility boxes & `+0xC8` outer bounds in `stream-prop` `transplant()` (#757), and ships major VISE Studio stability/performance upgrades (async `spawn_blocking` IPC off the UI thread, rAF viewport coalescing, hardened ZCD/MRF/TTPF/glTF/OBJ/vpatch crates, prop LOD2 shell fix, weapon tuning & `.like` sidecar support).
 
 ## [1.2.5] - 2026-12-31
 

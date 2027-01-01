@@ -34,7 +34,13 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn need(&self, count: usize) -> StudioResult<()> {
-        if self.pos.saturating_add(count) > self.data.len() {
+        let end = self.pos.checked_add(count).ok_or_else(|| {
+            crate::bounds(
+                format!("offset overflow at {}", self.pos),
+                self.pos as u64,
+            )
+        })?;
+        if end > self.data.len() {
             return Err(crate::bounds(
                 format!("need {count} bytes at {}", self.pos),
                 self.pos as u64,
@@ -81,7 +87,7 @@ pub fn rbf0_to_meta_tree(data: &[u8]) -> StudioResult<(MetaNode, RbfInfo)> {
     let mut descriptors: Vec<(String, u8)> = Vec::new();
     let mut root: Option<Built> = None;
 
-    if r.data.len() - r.pos >= 2 && &r.data[r.pos..r.pos + 2] == b"\xfb\xff" {
+    if r.data.len().saturating_sub(r.pos) >= 2 && &r.data[r.pos..r.pos + 2] == b"\xfb\xff" {
         r.raw(2)?;
         version = r.u16()?;
         let flags = r.u16()?;
@@ -407,5 +413,50 @@ mod tests {
         assert_eq!(info.layout, "v1");
         assert_eq!(info.version, 1);
         assert_eq!(tree.attributes.get("k").unwrap(), "9");
+    }
+
+    #[test]
+    fn rejects_empty_truncated_utf8_and_huge_lengths() {
+        assert!(rbf0_to_meta_tree(&[]).is_err());
+        assert!(rbf0_to_meta_tree(b"RBF").is_err());
+        assert!(rbf0_to_meta_tree(b"RBF0").is_err());
+        assert!(rbf0_to_meta_tree(b"XXXX").is_err());
+        let mut bad_name = b"RBF0".to_vec();
+        bad_name.extend_from_slice(&[0x00, 0x00, 0x01, 0x00, 0xFF]);
+        assert!(rbf0_to_meta_tree(&bad_name).is_err());
+        let mut huge = b"RBF0".to_vec();
+        huge.extend_from_slice(&[
+            0x00, 0x00, 0x01, 0x00, b'A', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFD, 0xFF,
+        ]);
+        huge.extend_from_slice(&i32::MAX.to_le_bytes());
+        assert!(rbf0_to_meta_tree(&huge).is_err());
+        let mut neg = b"RBF0".to_vec();
+        neg.extend_from_slice(&[
+            0x00, 0x00, 0x01, 0x00, b'A', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFD, 0xFF,
+        ]);
+        neg.extend_from_slice(&(-1i32).to_le_bytes());
+        assert!(rbf0_to_meta_tree(&neg).is_err());
+        let mut wide = b"RBF0\xfb\xff".to_vec();
+        wide.extend_from_slice(&1u16.to_le_bytes());
+        assert!(rbf0_to_meta_tree(&wide).is_err());
+    }
+
+    #[test]
+    fn vec3_uses_finite_decimals() {
+        let mut buf = b"RBF0".to_vec();
+        buf.extend_from_slice(&[
+            0x00, 0x00, 0x01, 0x00, b'A', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, TYPE_VEC3,
+            0x01, 0x00, b'v',
+        ]);
+        for v in [1.5f32, 2.25, -3.0] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(&[0xFF, 0xFF]);
+        let (tree, _) = rbf0_to_meta_tree(&buf).unwrap();
+        let text = tree.children[0].children[0]
+            .attributes
+            .get("value")
+            .map(String::as_str);
+        assert_eq!(text, Some("1.5 2.25 -3"));
     }
 }

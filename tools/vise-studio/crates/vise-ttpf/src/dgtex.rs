@@ -123,7 +123,7 @@ pub fn read_dgtex(bytes: &[u8]) -> StudioResult<DgtexFile> {
         if piece == 0 || piece % 4096 != 0 {
             return Err(StudioError::invalid_format("a data piece is not a whole number of 4 KiB pages"));
         }
-        sum += piece as usize;
+        sum = sum.checked_add(piece as usize).ok_or_else(|| StudioError::invalid_format("damaged .dgtex data"))?;
         pieces.push(piece);
     }
     let pool_bytes = &bytes[178..178 + pool_len];
@@ -168,6 +168,7 @@ pub fn write_dgtex(file: &DgtexFile) -> StudioResult<Vec<u8>> {
     let mut rec = file.record;
     let address = u32::from_le_bytes(rec[8..12].try_into().unwrap()) & !0x1F_FFFF;
     rec[8..12].copy_from_slice(&address.to_le_bytes());
+    let data_len = u32::try_from(file.data.len()).map_err(|_| StudioError::invalid_argument("texture data exceeds 4 GiB"))?;
     let mut head = vec![0u8; HEAD_BYTES];
     head[0..4].copy_from_slice(b"DGTX");
     head[4..8].copy_from_slice(&VERSION.to_le_bytes());
@@ -175,7 +176,7 @@ pub fn write_dgtex(file: &DgtexFile) -> StudioResult<Vec<u8>> {
     head[12..16].copy_from_slice(&file.align.to_le_bytes());
     head[16..24].copy_from_slice(&file.key.to_le_bytes());
     head[24..40].copy_from_slice(&rec);
-    head[40..44].copy_from_slice(&(file.data.len() as u32).to_le_bytes());
+    head[40..44].copy_from_slice(&data_len.to_le_bytes());
     head[44..48].copy_from_slice(&(file.pieces.len() as u32).to_le_bytes());
     for (i, piece) in file.pieces.iter().enumerate() {
         head[48 + i * 4..52 + i * 4].copy_from_slice(&piece.to_le_bytes());
@@ -194,8 +195,19 @@ pub fn decode_dgtex_to_rgba(bytes: &[u8]) -> StudioResult<ImageRgba> {
     let element = swizzle::element_bytes(format).ok_or_else(|| {
         StudioError::invalid_argument(format!("unsupported texture format {format}"))
     })?;
-    if !matches!(format, bc::BC1_UNORM | bc::BC1_UNORM_SRGB | bc::BC3_UNORM | bc::BC3_UNORM_SRGB | bc::BC5_UNORM | bc::BC5_SNORM | bc::BC7_UNORM | bc::BC7_UNORM_SRGB)
-    {
+    if !matches!(
+        format,
+        bc::BC1_UNORM
+            | bc::BC1_UNORM_SRGB
+            | bc::BC3_UNORM
+            | bc::BC3_UNORM_SRGB
+            | bc::BC4_UNORM
+            | bc::BC4_SNORM
+            | bc::BC5_UNORM
+            | bc::BC5_SNORM
+            | bc::BC7_UNORM
+            | bc::BC7_UNORM_SRGB
+    ) {
         return Err(StudioError::invalid_argument(format!("no RGBA decoder for format {format}")));
     }
     let tile = swizzle::tile_for_mode(mode);
@@ -205,26 +217,15 @@ pub fn decode_dgtex_to_rgba(bytes: &[u8]) -> StudioResult<ImageRgba> {
             file.align
         )));
     }
-    let layout = swizzle::layout(width, height, mips.max(1), element, 4, tile)?;
+    let chain = mips.max(1);
+    let non_tail = rds5::descriptor_non_tail(&file.record);
+    // Use the same chain the encoder wrote. Re-laying mip 0 as a 1-mip image
+    // pulls a small base level out of the tail (or a large one into it).
+    let layout = swizzle::layout_with_non_tail(width, height, chain, element, 4, tile, non_tail)?;
     if file.data.len() < layout.size {
         return Err(StudioError::out_of_bounds("truncated texture mip chain"));
     }
-    let top = &layout.levels[0];
-    let linear = if top.tail {
-        // A small base mip can itself occupy a subrectangle of the shared tail tile.
-        let stride = layout.tile_across as usize * element;
-        let tile_data = swizzle::detile_blocks(
-            &file.data, layout.tile_across, layout.tile_down, element, 1, tile,
-        )?;
-        let mut blocks = Vec::new();
-        for y in top.tile_y..top.tile_y + top.down {
-            let start = y as usize * stride + top.tile_x as usize * element;
-            blocks.extend_from_slice(&tile_data[start..start + top.across as usize * element]);
-        }
-        blocks
-    } else {
-        swizzle::detile_blocks(&file.data[top.offset..], width, height, element, 4, tile)?
-    };
+    let linear = swizzle::detile_mip(&layout, 0, &file.data)?;
     let mut image = bc::decode_bc_to_rgba(format, width, height, &linear, &file.pool_rel)?;
     image.mip_count = mips.max(1);
     Ok(image)

@@ -20,13 +20,11 @@
     "win.minimize": "最小化",
     "win.maximize": "最大化",
     "win.close": "閉じる",
-
     "self_update.ready": "VISE Manager の更新が利用可能です",
     "self_update.available": "VISE Manager {version} が公開されています",
     "self_update.update_restart": "更新して再起動",
     "self_update.view_release": "リリースを表示",
     "self_update.dismiss": "閉じる",
-
     "busy.working": "処理中...",
     "busy.idle": "待機中",
     "busy.checking_updates": "更新を確認中",
@@ -35,7 +33,6 @@
     "busy.uninstalling": "VISE をアンインストール中",
     "busy.updating_manager": "VISE Manager を v{version} に更新中",
     "busy.installing_mod": "{name} をインストール中",
-
     "hud.ready": "準備完了",
     "hud.latest_vise": "最新 VISE {version}",
     "hud.installations_count": {
@@ -57,7 +54,6 @@
     "hud.export": "エクスポート",
     "hud.level": "レベル",
     "hud.action": "操作",
-
     "common.close": "閉じる",
     "common.cancel": "キャンセル",
     "common.done": "完了",
@@ -101,7 +97,6 @@
     "common.installed_named_summary": "{name}（{detail}）をインストールしました",
     "common.install_failed": "インストールに失敗しました",
     "common.error_with_file": "{file}：{error}",
-
     "ob.step1.kicker": "ステップ 1 / 3",
     "ob.step1.title": "GTA VI ランナーを接続",
     "ob.step1.desc": "VIctory/Bogdy、VODKA、Darner、ReVictory、またはカスタムの GTA VI ランナーフォルダを選択します。既存の MOD、スクリプト、vise.ini はそのまま保持されます。",
@@ -116,7 +111,6 @@
     "ob.step3.cta": "ランナーフォルダを選択",
     "ob.select_folder": "フォルダを選択",
     "ob.step_aria": "ステップ {step}",
-
     "play.installations": "インストール一覧",
     "play.rescan": "再スキャン",
     "play.add_folder": "+ フォルダを追加",
@@ -181,7 +175,6 @@
     "play.stat_assets": "モデル・アセット",
     "play.stat_conflicts": "競合",
     "play.set_game_dir_failed": "ゲームフォルダを設定できませんでした",
-
     "mods.title": "MOD",
     "mods.sub_default": "インストール済みのプラグインと Luau スクリプトを管理します。",
     "mods.sub_select_install": "MOD を管理するには「プレイ」でインストールを選択してください。",
@@ -322,7 +315,6 @@
       "one": "アセット {count}",
       "other": "アセット {count}"
     },
-
     "hub.search_aria": "Hub を検索",
     "hub.search_placeholder": "MOD を検索...",
     "hub.category_aria": "カテゴリ",
@@ -347,6 +339,18 @@
     "hub.sort_trending": "人気",
     "hub.sort_updated": "更新順",
     "hub.sort_downloads": "ダウンロード数",
+    "hub.filter_installed": "インストール済み",
+    "hub.update_badge": "更新",
+    "hub.installed_empty_title": "インストール済みの Hub MOD はありません",
+    "hub.installed_empty_desc": "選択中のランナーに Hub からインストールした MOD がここに表示されます。",
+    "hub.installed_count": {
+      "one": "インストール済み Hub MOD {count} 件",
+      "other": "インストール済み Hub MOD {count} 件"
+    },
+    "hub.installed_updates_count": {
+      "one": "{count} 件のアップデートあり",
+      "other": "{count} 件のアップデートあり"
+    },
     "hub.refresh_title": "カタログを更新",
     "hub.source_select": "「プレイ」でインストールを選択してください",
     "hub.loading": "カタログを読み込み中...",
@@ -383,7 +387,6 @@
     "hub.detail_sha_default": "ダウンロード時に検証",
     "hub.detail_changelog": "変更履歴",
     "hub.detail_no_notes": "リリースノートはありません。",
-
     "profiles.title": "プロファイル",
     "profiles.view_aria": "プロファイル表示",
     "profiles.view_profiles": "プロファイル",
@@ -447,7 +450,6 @@
     },
     "profiles.collection_install_failed": "コレクションのインストールに失敗しました",
     "profiles.collection_installed": "コレクションをインストールしてキャプチャしました",
-
     "saves.stats": "{slots} · {size}",
     "saves.slot_count": {
       "one": "{count} スロット",
@@ -488,7 +490,6 @@
     "saves.backup_deleted": "バックアップを削除しました",
     "saves.live_deleted": "現在のセーブを削除しました",
     "saves.exported": "セーブをエクスポートしました",
-
     "cfg.title": "設定",
     "cfg.sub_prefix": "設定ファイル ",
     "cfg.sub_suffix": " のコメントや書式を保持したまま編集します。",
@@ -521,7 +522,6 @@
     "cfg.field.vise.enable_luau_watch.desc": "ゲーム実行中に変更された .luau スクリプトを自動で再読み込みします。",
     "cfg.field.luau.max_scripts.title": "最大同時スクリプト数",
     "cfg.field.luau.max_scripts.desc": "1 セッションあたりに読み込める Luau スクリプトの上限数。",
-
     "logs.title": "診断ログ",
     "logs.sub_prefix": "ログファイル ",
     "logs.sub_suffix": " をリアルタイムで確認するか、サニタイズ済みサポートバンドルをエクスポートします。",
@@ -540,17 +540,13 @@
     "logs.empty_match_desc": "検索条件またはフィルターをクリアしてください。",
     "logs.footer_summary": "{shown} 件表示 · エラー {errors} 件 · 警告 {warnings} 件",
     "logs.exported": "{filename} をエクスポートしました",
-
     "drop.kicker": "ドロップして MOD をインストール",
     "drop.desc": ".asi プラグイン · .luau スクリプト · .dgtex テクスチャ · .vpatch.json · ストリームアセット · .zip パック",
-
     "drawer.title": "アクティビティ",
     "drawer.empty": "アクティビティはまだありません。",
-
     "modal.default_title": "ダイアログ",
     "rn.title": "VISE {tag} リリースノート",
     "rn.open_github": "GitHub で開く",
-
     "pref.title": "環境設定",
     "pref.game_folder": "ゲームフォルダ",
     "pref.game_folder_desc": "任意 · game_scarlett_master.exe を含む GTA VI 1.0.2.1 フォルダを選択します。",
@@ -600,7 +596,6 @@
     "pref.hidden_runner": "非表示のランナー",
     "pref.settings_folder": "設定フォルダ",
     "pref.settings_folder_desc": "manager-settings.json を保存しているフォルダを開きます。",
-
     "av.title": "ウイルス対策ソフトが更新をブロックしました",
     "av.intro": "ダウンロードはリリース時に公開されたチェックサムと一致しているため、誤検知の可能性が高いです。VISE を信頼する場合は、次の場所を除外して再試行してください：",
     "av.step1": "下の「除外設定を開く」を選択します。Windows セキュリティ > ウイルスと脅威の防止 > 設定の管理 > 除外の追加または削除 からも開けます。",
@@ -611,7 +606,6 @@
     "av.try_again": "再試行",
     "av.kind_folder": "フォルダ",
     "av.kind_file": "ファイル",
-
     "dlg.select_runner": "GTA VI ランナーフォルダを選択",
     "dlg.select_game": "GTA VI 1.0.2.1 ゲームフォルダを選択",
     "dlg.select_download_dir": "ダウンロードフォルダを選択",
@@ -624,7 +618,6 @@
     "dlg.filter_collection": "Hub コレクション",
     "dlg.filter_linked": "セーブ付きプロファイル",
     "dlg.filter_profile": "MOD プロファイル",
-
     "toast.update_check_failed": "更新の確認に失敗しました：{error}",
     "toast.already_on_version": "{name} はすでに VISE {version} です。",
     "toast.action_installed": "インストール",
@@ -641,12 +634,10 @@
     "toast.update_all_current": "すべてのインストールが最新の VISE {version} です。",
     "toast.uninstalled": "{name} から VISE をアンインストールしました（MOD と設定は保持）。",
     "toast.hub_installed": "{name}（{detail}）をインストールしました",
-
     "uninstall.title": "VISE をアンインストール",
     "uninstall.confirm_prefix": "「",
     "uninstall.confirm_suffix": "」から VISE ランタイム DLL を削除しますか？",
     "uninstall.preserve_note": "vise.ini、ユーザープラグイン、Luau スクリプト、mods/ フォルダは保持され、バックアップされた xinput1_4.dll があれば復元されます。",
-
     "gamepad.connected_ps": "PlayStation コントローラー接続 — L1/R1 または方向キーで移動",
     "gamepad.connected_xbox": "コントローラー接続 — LB/RB または方向キーで移動"
   }

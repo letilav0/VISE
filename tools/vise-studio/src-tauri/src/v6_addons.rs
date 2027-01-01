@@ -74,6 +74,8 @@ pub struct BodyPropRequest {
     drawable_path: Option<String>,
     archetype_path: Option<String>,
     needs_path: Option<String>,
+    #[serde(default)]
+    pub like_donor: Option<String>,
 }
 
 fn identifier(value: &str, label: &str, max: usize) -> Result<String> {
@@ -232,10 +234,9 @@ fn build_weapon(
         format!("        icon = {},\n", luau_string(&key))
     });
     let name = luau_string(&name);
+    let time_between_shots = 60.0 / req.fire_rate;
     let script = format!(
-        r#"-- Design targets only: damage {}, clip {}, range {} m, fire rate {} RPM.
--- Registration inherits the shared stock template stats.
-local done = false
+        r#"local done = false
 vise.on_tick(function()
     if done or not vise.weapon.can_register() then return end
     done = true
@@ -245,10 +246,23 @@ vise.on_tick(function()
         template = "{template}",
         label = {name},
 {icon_field}    }})
-    if not ok then vise.log("Weapon registration failed: " .. tostring(info)) end
+    if not ok then
+        vise.log("Weapon registration failed: " .. tostring(info))
+        return
+    end
+    if vise.weapon.tuning and vise.weapon.tuning.is_available() then
+        local hash = vise.joaat("weapon_{id}")
+        vise.weapon.tuning.set_field(hash, 1, {damage}, true)
+        vise.weapon.tuning.set_field(hash, 3, {clip}, true)
+        vise.weapon.tuning.set_field(hash, 7, {tbs:.6}, true)
+        vise.weapon.tuning.set_field(hash, 11, {range}, true)
+    end
 end)
 "#,
-        req.damage, req.clip, req.range, req.fire_rate,
+        damage = req.damage,
+        clip = req.clip,
+        tbs = time_between_shots,
+        range = req.range,
     );
     Ok((format!("scripts/weapon_{id}.luau"), script))
 }
@@ -415,8 +429,13 @@ fn body_prop_library() -> String {
 }
 
 fn prop_assets(req: &BodyPropRequest) -> Result<Vec<StagedChange>> {
+    let like_donor = req
+        .like_donor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let (drawable, archetype) = match (&req.drawable_path, &req.archetype_path) {
-        (None, None) if req.needs_path.is_none() => return Ok(Vec::new()),
+        (None, None) if req.needs_path.is_none() && like_donor.is_none() => return Ok(Vec::new()),
         (Some(drawable), Some(archetype)) => (drawable, archetype),
         _ => {
             return Err("Select both the add-on drawable (.zdr) and its archetype (.ztyp).".into())
@@ -446,6 +465,16 @@ fn prop_assets(req: &BodyPropRequest) -> Result<Vec<StagedChange>> {
             bytes,
         ));
     }
+    if let Some(donor_text) = like_donor {
+        let normalized = validate_like_donor(donor_text)?;
+        files.push(staged_file(
+            format!("stream/addon/{model}.zdr.like"),
+            "prop",
+            &model,
+            "Donor texture list (.like)",
+            normalized.into_bytes(),
+        ));
+    }
     if let Some(path) = &req.needs_path {
         let path = crate::commands::canonical_path(Path::new(path))?;
         let bytes = fs::read(&path).map_err(|e| e.to_string())?;
@@ -459,6 +488,56 @@ fn prop_assets(req: &BodyPropRequest) -> Result<Vec<StagedChange>> {
         ));
     }
     Ok(files)
+}
+
+/// Validates a `.like` donor sidecar against `plugins/vise-vfs/src/stream_like.hpp`:
+/// max 4 KiB, single donor entry (ignoring blank lines and `#` comments), either an
+/// asset name of 1..=255 `[a-z0-9_.-]` chars not starting with `0x`, or `0x` + 16
+/// nonzero hex digits.
+fn validate_like_donor(text: &str) -> Result<String> {
+    if text.len() > 4096 {
+        return Err("Donor texture list (.like) exceeds 4 KiB.".into());
+    }
+    let mut found: Option<String> = None;
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let mut line = raw_line.split('#').next().unwrap_or("");
+        if idx == 0 {
+            line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        }
+        let line = line.trim_matches([' ', '\t', '\r']);
+        if line.is_empty() {
+            continue;
+        }
+        if found.is_some() {
+            return Err(format!(
+                "Line {}: only one donor is allowed in a .like sidecar.",
+                idx + 1
+            ));
+        }
+        let lower = line.to_ascii_lowercase();
+        let is_hex_key = lower.len() == 18
+            && lower.starts_with("0x")
+            && lower[2..].bytes().all(|b| b.is_ascii_hexdigit())
+            && u64::from_str_radix(&lower[2..], 16).is_ok_and(|n| n != 0);
+        if is_hex_key {
+            found = Some(lower);
+            continue;
+        }
+        let name_ok = lower.len() <= 255
+            && !lower.starts_with("0x")
+            && lower
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.'));
+        if !name_ok {
+            return Err(format!(
+                "Line {} is neither a valid stock asset name nor 0x + 16 nonzero hex digits.",
+                idx + 1
+            ));
+        }
+        found = Some(lower);
+    }
+    let donor = found.ok_or("Enter a stock donor asset name or 0x + 16 hex digits.")?;
+    Ok(format!("{donor}\n"))
 }
 
 fn validate_needs(bytes: &[u8]) -> Result<()> {
@@ -805,67 +884,73 @@ pub fn studio_preview_addon(kind: String, req: Value) -> Result<String> {
 }
 
 #[tauri::command]
-pub fn studio_stage_custom_weapon(
+pub async fn studio_stage_custom_weapon(
     req: CustomWeaponRequest,
     state: tauri::State<'_, StudioState>,
 ) -> Result<Vec<StagedChangeDto>> {
-    let (path, script) = build_weapon(&req, None)?;
-    let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    let script = if let Some(png) = &req.icon_png {
-        let template = weapon_template(&req.template)?;
-        let requested = if req.replace_icon {
-            TextureKey::Name(template.clone())
-        } else if let Some(key) = req.icon_key.as_deref().filter(|s| !s.trim().is_empty()) {
-            texture_key(key)?
-        } else {
-            TextureKey::Name(format!(
-                "weaponspec_{}_default",
-                path.trim_start_matches("scripts/weapon_")
-                    .trim_end_matches(".luau")
-            ))
-        };
-        let target = if req.replace_icon {
-            DgtexTarget::Replace
-        } else {
-            DgtexTarget::AddIcon(vise_hash::murmur3_x64_128_low64(&template))
-        };
-        let (mut item, reference) = make_dgtex(
-            &state,
-            &staged,
-            r"data\ttdb\ui\ttdb_ui.ttpf",
-            &requested,
-            png,
-            target,
-        )?;
-        item.id = format!("{path}:{}", item.rel_path);
-        files.push(item);
-        build_weapon(
-            &req,
-            Some(if req.replace_icon {
-                &template
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (path, script) = build_weapon(&req, None)?;
+        let snapshot = state.staged.lock().map_err(|e| e.to_string())?.clone();
+        let mut files = Vec::new();
+        let script = if let Some(png) = &req.icon_png {
+            let template = weapon_template(&req.template)?;
+            let requested = if req.replace_icon {
+                TextureKey::Name(template.clone())
+            } else if let Some(key) = req.icon_key.as_deref().filter(|s| !s.trim().is_empty()) {
+                texture_key(key)?
             } else {
-                &reference
-            }),
-        )?
-        .1
-    } else {
-        script
-    };
-    // Re-staging a weapon also replaces the icon owned by its prior script.
-    let old_icon_prefix = format!("{path}:");
-    staged.retain(|file| !file.id.starts_with(&old_icon_prefix));
-    files.push(staged_file(
-        path,
-        "weapon",
-        "Weapon registration",
-        "Custom Weapon wizard",
-        script.into_bytes(),
-    ));
-    Ok(files
-        .into_iter()
-        .map(|file| upsert(&mut staged, file))
-        .collect())
+                TextureKey::Name(format!(
+                    "weaponspec_{}_default",
+                    path.trim_start_matches("scripts/weapon_")
+                        .trim_end_matches(".luau")
+                ))
+            };
+            let target = if req.replace_icon {
+                DgtexTarget::Replace
+            } else {
+                DgtexTarget::AddIcon(vise_hash::murmur3_x64_128_low64(&template))
+            };
+            let (mut item, reference) = make_dgtex(
+                &state,
+                &snapshot,
+                r"data\ttdb\ui\ttdb_ui.ttpf",
+                &requested,
+                png,
+                target,
+            )?;
+            item.id = format!("{path}:{}", item.rel_path);
+            files.push(item);
+            build_weapon(
+                &req,
+                Some(if req.replace_icon {
+                    &template
+                } else {
+                    &reference
+                }),
+            )?
+            .1
+        } else {
+            script
+        };
+        // Re-staging a weapon also replaces the icon owned by its prior script.
+        let old_icon_prefix = format!("{path}:");
+        files.push(staged_file(
+            path,
+            "weapon",
+            "Weapon registration",
+            "Custom Weapon wizard",
+            script.into_bytes(),
+        ));
+        let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
+        staged.retain(|file| !file.id.starts_with(&old_icon_prefix));
+        Ok(files
+            .into_iter()
+            .map(|file| upsert(&mut staged, file))
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -905,68 +990,86 @@ pub fn studio_stage_modshop_kit(
 }
 
 #[tauri::command]
-pub fn studio_stage_body_prop_script(
+pub async fn studio_stage_body_prop_script(
     req: BodyPropRequest,
     state: tauri::State<'_, StudioState>,
 ) -> Result<Vec<StagedChangeDto>> {
-    let (path, script) = build_body_prop(&req)?;
-    let mut files = prop_assets(&req)?;
-    files.push(staged_file(
-        "scripts/lib/studio_body_prop.luau".into(),
-        "prop",
-        "Body Prop library",
-        "VISE runtime library",
-        body_prop_library().into_bytes(),
-    ));
-    files.push(staged_file(
-        path,
-        "prop",
-        &req.model,
-        "Body Prop wizard",
-        script.into_bytes(),
-    ));
-    stage_batch(&state, files)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (path, script) = build_body_prop(&req)?;
+        let mut files = prop_assets(&req)?;
+        files.push(staged_file(
+            "scripts/lib/studio_body_prop.luau".into(),
+            "prop",
+            "Body Prop library",
+            "VISE runtime library",
+            body_prop_library().into_bytes(),
+        ));
+        files.push(staged_file(
+            path,
+            "prop",
+            &req.model,
+            "Body Prop wizard",
+            script.into_bytes(),
+        ));
+        stage_batch(&state, files)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_stage_dgtex_add(
+pub async fn studio_stage_dgtex_add(
     pool_rel: String,
     texture_key: String,
     png_path: String,
     format: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto> {
-    let requested = self::texture_key(&texture_key)?;
-    let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
-    let (item, _) = make_dgtex(
-        &state,
-        &staged,
-        &pool_rel,
-        &requested,
-        &png_path,
-        DgtexTarget::Add(dxgi_format(&format)?),
-    )?;
-    Ok(upsert(&mut staged, item))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let requested = self::texture_key(&texture_key)?;
+        let dxgi = dxgi_format(&format)?;
+        let snapshot = state.staged.lock().map_err(|e| e.to_string())?.clone();
+        let (item, _) = make_dgtex(
+            &state,
+            &snapshot,
+            &pool_rel,
+            &requested,
+            &png_path,
+            DgtexTarget::Add(dxgi),
+        )?;
+        let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
+        Ok(upsert(&mut staged, item))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn studio_stage_dgtex_replace(
+pub async fn studio_stage_dgtex_replace(
     pool_rel: String,
     texture_key: String,
     png_path: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto> {
-    let requested = self::texture_key(&texture_key)?;
-    let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
-    let (item, _) = make_dgtex(
-        &state,
-        &staged,
-        &pool_rel,
-        &requested,
-        &png_path,
-        DgtexTarget::Replace,
-    )?;
-    Ok(upsert(&mut staged, item))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let requested = self::texture_key(&texture_key)?;
+        let snapshot = state.staged.lock().map_err(|e| e.to_string())?.clone();
+        let (item, _) = make_dgtex(
+            &state,
+            &snapshot,
+            &pool_rel,
+            &requested,
+            &png_path,
+            DgtexTarget::Replace,
+        )?;
+        let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
+        Ok(upsert(&mut staged, item))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 struct StockResource {
@@ -1113,35 +1216,43 @@ fn replace_dictionary_texture(
 }
 
 #[tauri::command]
-pub fn studio_stage_ztd_texture_replace(
+pub async fn studio_stage_ztd_texture_replace(
     archive_chain: Vec<String>,
     entry_index: usize,
     texture_name: String,
     png_path: String,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto> {
-    let source = self::png_path(&png_path)?;
-    let image = texture::read_png(&fs::read(&source).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("{e:#}"))?;
-    let resource = StockResource::load(&state, &archive_chain, entry_index, "ztd")?;
-    let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
-    let (mut bytes, virt) = resource.current(&staged, &archive_chain)?;
-    replace_dictionary_texture(
-        &mut bytes,
-        virt,
-        resource.session.exe.platform,
-        &texture_name,
-        &image,
-    )?;
-    let item = resource.staged(
-        &archive_chain,
-        entry_index,
-        bytes,
-        virt,
-        "texture",
-        &source.display().to_string(),
-    )?;
-    Ok(upsert(&mut staged, item))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let source = self::png_path(&png_path)?;
+        let image = texture::read_png(&fs::read(&source).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("{e:#}"))?;
+        let resource = StockResource::load(&state, &archive_chain, entry_index, "ztd")?;
+        let (mut bytes, virt) = {
+            let staged = state.staged.lock().map_err(|e| e.to_string())?;
+            resource.current(&staged, &archive_chain)?
+        };
+        replace_dictionary_texture(
+            &mut bytes,
+            virt,
+            resource.session.exe.platform,
+            &texture_name,
+            &image,
+        )?;
+        let item = resource.staged(
+            &archive_chain,
+            entry_index,
+            bytes,
+            virt,
+            "texture",
+            &source.display().to_string(),
+        )?;
+        let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
+        Ok(upsert(&mut staged, item))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 struct PlacementEdit {
@@ -1333,7 +1444,7 @@ fn patch_placement(
 }
 
 #[tauri::command]
-pub fn studio_stage_placement_edit(
+pub async fn studio_stage_placement_edit(
     archive_chain: Vec<String>,
     entry_index: usize,
     entity_index: usize,
@@ -1344,61 +1455,75 @@ pub fn studio_stage_placement_edit(
     lod_dist: f64,
     state: tauri::State<'_, StudioState>,
 ) -> Result<StagedChangeDto> {
-    let resource = StockResource::load(&state, &archive_chain, entry_index, "zmap")?;
-    let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
-    let (bytes, virt) = resource.current(&staged, &archive_chain)?;
-    let edit = PlacementEdit {
-        pos,
-        rot,
-        scale,
-        lod: lod_dist,
-    };
-    let bytes = patch_placement(
-        &resource.file,
-        &bytes,
-        virt,
-        entity_index,
-        &archetype,
-        &edit,
-    )?;
-    let item = resource.staged(
-        &archive_chain,
-        entry_index,
-        bytes,
-        virt,
-        "placement",
-        "Placement Inspector",
-    )?;
-    Ok(upsert(&mut staged, item))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resource = StockResource::load(&state, &archive_chain, entry_index, "zmap")?;
+        let (bytes, virt) = {
+            let staged = state.staged.lock().map_err(|e| e.to_string())?;
+            resource.current(&staged, &archive_chain)?
+        };
+        let edit = PlacementEdit {
+            pos,
+            rot,
+            scale,
+            lod: lod_dist,
+        };
+        let bytes = patch_placement(
+            &resource.file,
+            &bytes,
+            virt,
+            entity_index,
+            &archetype,
+            &edit,
+        )?;
+        let item = resource.staged(
+            &archive_chain,
+            entry_index,
+            bytes,
+            virt,
+            "placement",
+            "Placement Inspector",
+        )?;
+        let mut staged = state.staged.lock().map_err(|e| e.to_string())?;
+        Ok(upsert(&mut staged, item))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // Keep the archive view's existing command and payload, with an edit target
 // supplied by the backend so the view never infers an archive from its label.
 #[tauri::command(rename = "studio_parse_zmap_entities")]
-pub fn studio_read_editable_placements(
+pub async fn studio_read_editable_placements(
     archive_chain: Vec<String>,
     entry_index: usize,
     state: tauri::State<'_, StudioState>,
 ) -> Result<Value> {
-    if let Ok(resource) = StockResource::load(&state, &archive_chain, entry_index, "zmap") {
-        let staged = state.staged.lock().map_err(|e| e.to_string())?;
-        let (bytes, virt) = resource.current(&staged, &archive_chain)?;
-        let (xml, editable) = placements_xml(&resource.file, &bytes, virt)?;
-        let mut data = serde_json::to_value(crate::v4::parse_placements(&resource.file, &xml)?)
-            .map_err(|e| e.to_string())?;
-        if editable {
-            data["editTarget"] =
-                json!({ "archiveChain": archive_chain, "entryIndex": entry_index });
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(resource) = StockResource::load(&state, &archive_chain, entry_index, "zmap") {
+            let (bytes, virt) = {
+                let staged = state.staged.lock().map_err(|e| e.to_string())?;
+                resource.current(&staged, &archive_chain)?
+            };
+            let (xml, editable) = placements_xml(&resource.file, &bytes, virt)?;
+            let mut data =
+                serde_json::to_value(crate::v4::parse_placements(&resource.file, &xml)?)
+                    .map_err(|e| e.to_string())?;
+            if editable {
+                data["editTarget"] =
+                    json!({ "archiveChain": archive_chain, "entryIndex": entry_index });
+            }
+            Ok(data)
+        } else {
+            let game = v3::game_from(&state)?;
+            let session = v3::session(&state, &game)?;
+            serde_json::to_value(crate::v4::placements(&session, &archive_chain, entry_index)?)
+                .map_err(|e| e.to_string())
         }
-        Ok(data)
-    } else {
-        serde_json::to_value(crate::v4::studio_parse_zmap_entities(
-            archive_chain,
-            entry_index,
-            state,
-        )?)
-        .map_err(|e| e.to_string())
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -1432,6 +1557,11 @@ mod tests {
         assert!(script.contains(r#"template = "weaponspec_pistol_polymer_default""#));
         assert!(script.contains(r#"label = "Lumière \"Night\" \\ Studio""#));
         assert!(script.contains(r#"icon = "0xFEDCBA9876543210""#));
+        assert!(script.contains(r#"local hash = vise.joaat("weapon_neon_pistol")"#));
+        assert!(script.contains("vise.weapon.tuning.set_field(hash, 1, 24.5, true)"));
+        assert!(script.contains("vise.weapon.tuning.set_field(hash, 3, 12, true)"));
+        assert!(script.contains("vise.weapon.tuning.set_field(hash, 7, 0.133333, true)"));
+        assert!(script.contains("vise.weapon.tuning.set_field(hash, 11, 60, true)"));
         assert!(!script.contains("damage ="));
         let (_, script) = build_weapon(&weapon(), Some("my_icon_17")).unwrap();
         assert!(script.contains(r#"icon = "my_icon_17""#));
@@ -1482,6 +1612,7 @@ mod tests {
             drawable_path: None,
             archetype_path: None,
             needs_path: None,
+            like_donor: None,
         };
         let (body_path, body_script) = build_body_prop(&req).unwrap();
         let library = "scripts/lib/studio_body_prop.luau";
@@ -1622,6 +1753,7 @@ mod tests {
             drawable_path: None,
             archetype_path: None,
             needs_path: None,
+            like_donor: None,
         };
         let (path, script) = build_body_prop(&req).unwrap();
         assert_eq!(
@@ -1644,6 +1776,46 @@ mod tests {
         assert!(validate_needs(b"0xBEEF # description\nbeef\n0001\n").is_ok());
         assert!(validate_needs(b"# No texture keys").is_err());
         assert!(validate_needs(b"hello").is_err());
+        assert_eq!(
+            validate_like_donor("  Prop_Candle_01A # donor\n").unwrap(),
+            "prop_candle_01a\n"
+        );
+        assert_eq!(
+            validate_like_donor("0xFEDCBA9876543210").unwrap(),
+            "0xfedcba9876543210\n"
+        );
+        assert!(validate_like_donor("# only comment").is_err());
+        assert!(validate_like_donor("one\ntwo").is_err());
+        assert!(validate_like_donor("0x1234").is_err());
+        assert!(validate_like_donor("0x0000000000000000").is_err());
+        assert!(validate_like_donor("bad/path").is_err());
+        let mut like_only = BodyPropRequest {
+            model: "prop_custom_test".into(),
+            bone: "SKEL_R_Hand".into(),
+            offset: [0.; 3],
+            rotation: [0.; 3],
+            drawable_path: None,
+            archetype_path: None,
+            needs_path: None,
+            like_donor: Some("prop_candle_01a".into()),
+        };
+        assert!(prop_assets(&like_only).is_err());
+        let tmp = std::env::temp_dir().join(format!("vise-like-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp);
+        let zdr = tmp.join("prop_custom_test.zdr");
+        let ztyp = tmp.join("prop_custom_test.ztyp");
+        let packed = vise_rsc8::pack_uncompressed(0x2F, b"sys", b"gfx");
+        fs::write(&zdr, &packed).unwrap();
+        fs::write(&ztyp, &packed).unwrap();
+        like_only.drawable_path = Some(zdr.display().to_string());
+        like_only.archetype_path = Some(ztyp.display().to_string());
+        let staged_props = prop_assets(&like_only).unwrap();
+        let like_item = staged_props
+            .iter()
+            .find(|f| f.rel_path == "stream/addon/prop_custom_test.zdr.like")
+            .expect("staged .like sidecar");
+        assert_eq!(like_item.bytes, b"prop_candle_01a\n");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

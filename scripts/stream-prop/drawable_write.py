@@ -181,6 +181,185 @@ def write_box(sys_, at, lo, hi):
     struct.pack_into('<8f', sys_, at, lo[0], lo[1], lo[2], lo[0], hi[0], hi[1], hi[2], hi[0])
 
 
+def _write_vis_box80(sys_, at, lo, hi):
+    """Writes one 80-byte visibility OBB entry (lo, hi along axes, then identity axes)."""
+    struct.pack_into(
+        '<4f4f4f4f4f',
+        sys_,
+        at,
+        lo[0], lo[1], lo[2], 0.0,
+        hi[0], hi[1], hi[2], 0.0,
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+    )
+
+
+def _looks_like_vis_box80(sys_, at):
+    """True when the 80-byte entry at `at` holds finite lo/hi and 3 near-unit axes."""
+    if at < 0 or at + 80 > len(sys_):
+        return False
+    vals = struct.unpack_from('<20f', sys_, at)
+    if not all(math.isfinite(v) for v in vals):
+        return False
+    lo, hi = vals[0:3], vals[4:7]
+    if any(lo[k] > hi[k] + 1e-2 for k in range(3)):
+        return False
+    for ax_off in (8, 12, 16):
+        ax = vals[ax_off:ax_off + 3]
+        norm = math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2])
+        if not (0.5 <= norm <= 1.5):
+            return False
+    return True
+
+
+def _detect_range_entry_format(sys_, rng_ptr, rng_count, box_count):
+    """Detects whether the +0xB0 fourth list stores <HH (4 B) or <II (8 B) (first, last) pairs,
+    and whether the upper index is inclusive or half-open. Returns (fmt, stride, half_open) or None."""
+    if rng_ptr is None or rng_count == 0 or box_count == 0:
+        return None
+    if rng_ptr + rng_count * 4 <= len(sys_):
+        pairs16 = [struct.unpack_from('<2H', sys_, rng_ptr + i * 4) for i in range(rng_count)]
+        # Distinguish <II from <HH: in <II, small values have 0 in the upper 16 bits,
+        # so reading them as <HH yields (f0, 0), (l0, 0) where f0 > 0 violates f <= l.
+        looks_u32 = False
+        if rng_ptr + rng_count * 8 <= len(sys_):
+            pairs32 = [struct.unpack_from('<2I', sys_, rng_ptr + i * 8) for i in range(rng_count)]
+            u32_valid = all(0 <= f <= l <= box_count for f, l in pairs32)
+            u16_valid = all(0 <= f <= l <= box_count for f, l in pairs16)
+            if u32_valid and not u16_valid:
+                looks_u32 = True
+            elif u32_valid and u16_valid and any(l > 0 for _, l in pairs32):
+                # If every odd u16 word is 0 while even u16 words hold the real indices, it is <II.
+                raw16 = struct.unpack_from(f'<{rng_count * 4}H', sys_, rng_ptr)
+                if all(raw16[k] == 0 for k in range(1, len(raw16), 2)):
+                    looks_u32 = True
+        if not looks_u32 and all(0 <= f <= l <= box_count for f, l in pairs16):
+            half_open = any(l == box_count for _, l in pairs16)
+            return '<2H', 4, half_open
+    if rng_ptr + rng_count * 8 <= len(sys_):
+        pairs32 = [struct.unpack_from('<2I', sys_, rng_ptr + i * 8) for i in range(rng_count)]
+        if all(0 <= f <= l <= box_count for f, l in pairs32):
+            half_open = any(l == box_count for _, l in pairs32)
+            return '<2I', 8, half_open
+    return None
+
+
+def rebuild_visibility_table(r, dr_at, geom_boxes, lo, hi):
+    """Rebuilds the drawable +0xB0 visibility box table (fifth list 80-byte OBBs
+    and fourth list per-geometry first/last box ranges) to fit the new mesh."""
+    sys_ = r.sys
+    if dr_at + 0xB8 > len(sys_):
+        return False
+    vis = r.sp(dr_at + 0xB0)
+    if vis is None:
+        return False
+    # Locate the 5 consecutive 16-byte atArray headers (at +0x00, +0x10, or +0x08).
+    found = None
+    for base_off in (0x00, 0x10, 0x08):
+        list4_at = vis + base_off + 3 * 16
+        list5_at = vis + base_off + 4 * 16
+        if list5_at + 16 > len(sys_):
+            continue
+        box_ptr = r.sp(list5_at)
+        box_count, box_cap = struct.unpack_from('<2H', sys_, list5_at + 8)
+        if box_ptr is None or box_count == 0 or box_count > box_cap:
+            continue
+        if box_ptr + box_count * 80 > len(sys_):
+            continue
+        if not _looks_like_vis_box80(sys_, box_ptr):
+            continue
+        rng_ptr = r.sp(list4_at)
+        rng_count, rng_cap = struct.unpack_from('<2H', sys_, list4_at + 8)
+        if rng_count > rng_cap:
+            continue
+        found = (rng_ptr, rng_count, box_ptr, box_count)
+        break
+    if found is None:
+        return False
+    rng_ptr, rng_count, box_ptr, box_count = found
+    rng_fmt = _detect_range_entry_format(sys_, rng_ptr, rng_count, box_count) if rng_ptr is not None and rng_count > 0 else None
+
+    if rng_fmt is not None and rng_count > 0:
+        fmt, stride, half_open = rng_fmt
+        if box_count >= rng_count:
+            for gi in range(rng_count):
+                blo, bhi = geom_boxes[gi] if gi < len(geom_boxes) else (lo, hi)
+                _write_vis_box80(sys_, box_ptr + gi * 80, blo, bhi)
+                struct.pack_into(fmt, sys_, rng_ptr + gi * stride, gi, gi + (1 if half_open else 0))
+            for bi in range(rng_count, box_count):
+                _write_vis_box80(sys_, box_ptr + bi * 80, lo, hi)
+        else:
+            for bi in range(box_count):
+                _write_vis_box80(sys_, box_ptr + bi * 80, lo, hi)
+            for gi in range(rng_count):
+                struct.pack_into(fmt, sys_, rng_ptr + gi * stride, 0, 1 if half_open else 0)
+    else:
+        for bi in range(box_count):
+            blo, bhi = geom_boxes[bi] if bi < len(geom_boxes) else (lo, hi)
+            _write_vis_box80(sys_, box_ptr + bi * 80, blo, bhi)
+    return True
+
+
+def update_drawable_bound(r, dr_at, lo, hi, centre, radius):
+    """Expands the drawable +0xC8 collision bound's outer group box (+0x20/+0x30)
+    to cover the new mesh while preserving the donor's child shapes and flags so
+    it never creates a solid blocking body."""
+    sys_ = r.sys
+    if dr_at + 0xD0 > len(sys_):
+        return False
+    bnd = r.sp(dr_at + 0xC8)
+    if bnd is None or bnd + 0x40 > len(sys_):
+        return False
+    v20 = zdr.vec3(sys_, bnd + 0x20)
+    v30 = zdr.vec3(sys_, bnd + 0x30)
+    if not (all(math.isfinite(v) for v in v20) and all(math.isfinite(v) for v in v30)):
+        return False
+
+    # Preserve whether the donor stores (max, min) or (min, max) at (+0x20, +0x30).
+    is_max_first = (
+        all(v20[k] >= v30[k] - 1e-4 for k in range(3))
+        and any(v20[k] > v30[k] + 1e-5 for k in range(3))
+    )
+    is_min_first = (
+        all(v20[k] <= v30[k] + 1e-4 for k in range(3))
+        and any(v20[k] < v30[k] - 1e-5 for k in range(3))
+    )
+    if is_max_first:
+        old_hi, old_lo = v20, v30
+        new_lo = tuple(min(old_lo[k], lo[k]) for k in range(3))
+        new_hi = tuple(max(old_hi[k], hi[k]) for k in range(3))
+        struct.pack_into('<3f', sys_, bnd + 0x20, *new_hi)
+        struct.pack_into('<3f', sys_, bnd + 0x30, *new_lo)
+    elif is_min_first:
+        old_lo, old_hi = v20, v30
+        new_lo = tuple(min(old_lo[k], lo[k]) for k in range(3))
+        new_hi = tuple(max(old_hi[k], hi[k]) for k in range(3))
+        struct.pack_into('<3f', sys_, bnd + 0x20, *new_lo)
+        struct.pack_into('<3f', sys_, bnd + 0x30, *new_hi)
+    else:
+        old_lo, old_hi = lo, hi
+        new_lo, new_hi = lo, hi
+        struct.pack_into('<3f', sys_, bnd + 0x20, *new_lo)
+        struct.pack_into('<3f', sys_, bnd + 0x30, *new_hi)
+
+    new_centre = tuple((new_lo[k] + new_hi[k]) / 2.0 for k in range(3))
+    new_radius = max(radius, math.dist(new_lo, new_hi) * 0.5)
+    old_mid = tuple((old_lo[k] + old_hi[k]) / 2.0 for k in range(3))
+    old_half = math.dist(old_lo, old_hi) * 0.5
+
+    # Update radius (+0x14) and centroid (+0x40) when they match the donor's outer box.
+    if bnd + 0x18 <= len(sys_):
+        old_rad = zdr.f32(sys_, bnd + 0x14)
+        if math.isfinite(old_rad) and old_rad > 0.0 and old_half > 0.0 and abs(old_rad - old_half) <= max(0.5, old_half * 1.5):
+            struct.pack_into('<f', sys_, bnd + 0x14, max(old_rad, new_radius))
+    if bnd + 0x4C <= len(sys_):
+        old_cen = zdr.vec3(sys_, bnd + 0x40)
+        if all(math.isfinite(v) for v in old_cen) and math.dist(old_cen, old_mid) <= max(0.25, old_half + 0.25):
+            struct.pack_into('<3f', sys_, bnd + 0x40, *new_centre)
+    return True
+
+
 def parts_of(entry, shader):
     """A level of detail as (shader, mesh) parts: a bare mesh is one part on `shader`."""
     return list(entry) if isinstance(entry, (list, tuple)) else [(shader, entry)]
@@ -233,6 +412,7 @@ def transplant(data, sys_flags, gfx_flags, lod_meshes, shader, lod_dist):
     new_blob = {}  # old graphics offset -> new bytes
     old_len = {}  # old graphics offset -> old length
     formats = {}
+    all_geom_boxes = []
     for li, lod in enumerate(dr.lods):
         if not lod:
             continue
@@ -271,7 +451,9 @@ def transplant(data, sys_flags, gfx_flags, lod_meshes, shader, lod_dist):
                     if old in new_blob and new_blob[old] != new:
                         raise SystemExit('two geometries share a buffer')
                     new_blob[old] = new
-                boxes.append(m.bounds())
+                gb = m.bounds()
+                boxes.append(gb)
+                all_geom_boxes.append(gb)
                 if part_shader is not None:
                     struct.pack_into('<H', sys_, r.sp(model.at + 32) + gi * 2, part_shader)
             # the model's boxes: all of it, then one per geometry
@@ -290,6 +472,9 @@ def transplant(data, sys_flags, gfx_flags, lod_meshes, shader, lod_dist):
     radius = max(math.dist(p, centre) for p in points)
     struct.pack_into('<3ff3f', sys_, 32, *centre, radius, *lo)
     struct.pack_into('<3f', sys_, 64, *hi)
+    dr_at = getattr(dr, 'at', 0)
+    rebuild_visibility_table(r, dr_at, all_geom_boxes, lo, hi)
+    update_drawable_bound(r, dr_at, lo, hi, centre, radius)
     if lod_dist:
         if len(lod_dist) > 4:
             raise SystemExit(f'{len(lod_dist)} level-of-detail distances: a drawable has four')

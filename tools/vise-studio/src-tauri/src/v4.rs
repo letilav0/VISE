@@ -65,20 +65,32 @@ impl TextureData {
 }
 
 pub(crate) fn texture_index(state: &StudioState, game: &Path) -> Result<Arc<TextureData>, String> {
+    {
+        let root = state.game_override.lock().map_err(|e| e.to_string())?;
+        if root.as_deref().is_some_and(|path| path != game) {
+            return Err("game folder changed".into());
+        }
+        let index = state.model_textures.lock().map_err(|e| e.to_string())?;
+        if index.game.as_deref() == Some(game) {
+            return Ok(Arc::clone(&index.data));
+        }
+    }
+    let scanned = Arc::new(TextureData::scan(game));
     let root = state.game_override.lock().map_err(|e| e.to_string())?;
     if root.as_deref().is_some_and(|path| path != game) {
         return Err("game folder changed".into());
     }
     let mut index = state.model_textures.lock().map_err(|e| e.to_string())?;
     drop(root);
-    if index.game.as_deref() != Some(game) {
-        *index = TextureIndex {
-            game: Some(game.to_owned()),
-            data: Arc::new(TextureData::scan(game)),
-            reset_pools: true,
-        };
+    if index.game.as_deref() == Some(game) {
+        return Ok(Arc::clone(&index.data));
     }
-    Ok(Arc::clone(&index.data))
+    *index = TextureIndex {
+        game: Some(game.to_owned()),
+        data: Arc::clone(&scanned),
+        reset_pools: true,
+    };
+    Ok(scanned)
 }
 
 pub(crate) fn pool_summaries(state: &StudioState, game: &Path) -> Vec<v3::TtpfPoolDto> {
@@ -186,10 +198,12 @@ fn runtime_shader_names(game: &Path, exe: &vicerpf_core::exe::Exe) -> &'static H
     use std::sync::OnceLock;
     static CACHE: OnceLock<std::sync::Mutex<Option<(PathBuf, &'static HashMap<u32, String>)>>> = OnceLock::new();
     let lock = CACHE.get_or_init(|| std::sync::Mutex::new(None));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((ref cached_game, map)) = *guard {
-        if cached_game == game {
-            return map;
+    {
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref cached_game, map)) = *guard {
+            if cached_game == game {
+                return map;
+            }
         }
     }
     let mut map = HashMap::new();
@@ -217,6 +231,12 @@ fn runtime_shader_names(game: &Path, exe: &vicerpf_core::exe::Exe) -> &'static H
                     }
                 }
             }
+        }
+    }
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ref cached_game, existing)) = *guard {
+        if cached_game == game {
+            return existing;
         }
     }
     let leaked: &'static HashMap<u32, String> = Box::leak(Box::new(map));
@@ -563,24 +583,30 @@ pub fn inspect_model(
     Ok(detail)
 }
 #[tauri::command]
-pub fn studio_load_model_texture_vimg1(
+pub async fn studio_load_model_texture_vimg1(
     archive_chain: Vec<String>,
     entry_index: usize,
     texture_key: String,
     state: tauri::State<'_, StudioState>,
     cache: tauri::State<'_, TtpfCache>,
 ) -> Result<tauri::ipc::Response, String> {
-    let game = v3::game_from(&state)?;
-    let session = v3::session(&state, &game)?;
-    load_texture(
-        &state,
-        &cache,
-        &session,
-        &archive_chain,
-        entry_index,
-        &texture_key,
-    )
-    .map(tauri::ipc::Response::new)
+    let state = state.inner().clone();
+    let cache = cache.inner().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let game = v3::game_from(&state)?;
+        let session = v3::session(&state, &game)?;
+        load_texture(
+            &state,
+            &cache,
+            &session,
+            &archive_chain,
+            entry_index,
+            &texture_key,
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 const XML_NAMES: &[&str] = &[
@@ -971,16 +997,6 @@ pub fn placements(
         return Err(format!("{name} has no readable map data"));
     }
     parse_placements(&name, &xml)
-}
-#[tauri::command]
-pub fn studio_parse_zmap_entities(
-    archive_chain: Vec<String>,
-    entry_index: usize,
-    state: tauri::State<'_, StudioState>,
-) -> Result<ZmapPlacementsDto, String> {
-    let game = v3::game_from(&state)?;
-    let session = v3::session(&state, &game)?;
-    placements(&session, &archive_chain, entry_index)
 }
 
 pub fn append_real_tests(

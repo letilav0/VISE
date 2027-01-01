@@ -590,6 +590,7 @@ inline constexpr std::string_view kOnAtStartRows[] = {
     "veh_spawn_opts/auto_warp_into_spawned_vehicle",
     "veh_spawn_opts/delete_previous_spawned_vehicle",
     "veh_spawn_opts/unlock_clear_hotwire",
+    "wardrobe_strip/default_to_modeled_base_parts",
     "weap_loadouts/clear_existing_slots_before_loadout",
     "world_pop/random_boats",
     "world_pop/random_cops",
