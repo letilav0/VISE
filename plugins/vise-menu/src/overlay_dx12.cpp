@@ -1245,19 +1245,39 @@ void OverlayDx12::render() {
             }
         }
         if (cjk_canvas_id_ != 0u && cjk_atlas_) {
-            // Probe live GPU SRV handle via a clipped 0-alpha 1x1 sentinel draw_canvas call.
+            // Probe the live GPU SRV handle via a clipped 1x1 sentinel draw_canvas call.
+            // The sentinel must stay opaque: ImDrawList::AddImage() drops fully transparent
+            // colours, so an alpha-0 call records no command at all and the handle read from
+            // CmdBuffer would belong to an earlier draw (the font atlas). Every fallback glyph
+            // would then sample that atlas at its CJK UVs and come out as garbled fragments.
+            // The empty clip rect pushed above keeps this opaque quad off the screen.
             dl->PushClipRect(ImVec2(0.0f, 0.0f), ImVec2(0.0f, 0.0f), false);
             const bool ready = overlay_->draw_canvas(cjk_canvas_id_, -4.0f, -4.0f, 1.0f, 1.0f,
-                                                     0.0f, 0.0f, 0.0f, 0.0f);
-            dl->PopClipRect();
-            if (ready && !dl->CmdBuffer.empty()) {
-                const ImTextureID tex = dl->CmdBuffer.back().GetTexID();
-                if (tex != 0u) {
-                    fb_provider.ctx = cjk_atlas_.get();
-                    fb_provider.reference_size_px = CjkGlyphAtlas::kRefFontPx;
-                    fb_provider.texture_id = static_cast<std::uint64_t>(tex);
-                    fb_provider.lookup_glyph = &CjkGlyphAtlas::lookup_thunk;
+                                                     1.0f, 1.0f, 1.0f, 1.0f);
+            // PopTextureID() leaves an empty trailing command after the image, so read the
+            // texture from the last command that actually carries geometry (the sentinel).
+            ImTextureID tex = static_cast<ImTextureID>(0);
+            if (ready) {
+                for (int i = dl->CmdBuffer.Size - 1; i >= 0; --i) {
+                    const ImDrawCmd& cmd = dl->CmdBuffer[i];
+                    if (cmd.UserCallback != nullptr) {
+                        break;
+                    }
+                    if (cmd.ElemCount == 0u) {
+                        continue;
+                    }
+                    if (cmd.ClipRect.x == 0.0f && cmd.ClipRect.z == 0.0f) {
+                        tex = cmd.GetTexID();
+                    }
+                    break;
                 }
+            }
+            dl->PopClipRect();
+            if (tex != 0u) {
+                fb_provider.ctx = cjk_atlas_.get();
+                fb_provider.reference_size_px = CjkGlyphAtlas::kRefFontPx;
+                fb_provider.texture_id = static_cast<std::uint64_t>(tex);
+                fb_provider.lookup_glyph = &CjkGlyphAtlas::lookup_thunk;
             }
         }
     }
