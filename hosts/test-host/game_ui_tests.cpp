@@ -13576,6 +13576,9 @@ bool test_nested_map_strip()
 
     uint64_t blips[6][0x150 / 8]{};
     uint32_t flags[std::size(blips)]{};
+    // MSVC (C2326) refuses std::size(blips) inside the `open` lambda below
+    // when it is used as an array bound: read the count once here instead.
+    constexpr std::size_t kBlipCount = std::size(blips);
     for (uint32_t i = 0u; i < std::size(blips); ++i) {
         flags[i] = 7u << 24;
         blips[i][0x88 / 8] = i == 0u ? 0u : bank_style;
@@ -13634,7 +13637,7 @@ bool test_nested_map_strip()
     const auto open = [&](Program& program, bool stock_group, bool test_retry = false) {
         uint64_t source[8]{program.type(0)}, strip[4]{program.type(2)};
         uint64_t items[0x150 / 8]{program.type(3)}, bound[3]{program.type(5)};
-        uint64_t descriptors[std::size(blips) * kMapItemRowBytes / 8]{};
+        uint64_t descriptors[kBlipCount * kMapItemRowBytes / 8]{};
         uint64_t group[9]{program.type(4), 1u};
         uint64_t storage[6]{program.type(6), 1u, kMapVmArrayRefTag, 0u, program.type(6),
                             reinterpret_cast<uint64_t>(group)};

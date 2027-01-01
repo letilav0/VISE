@@ -657,7 +657,7 @@ if(TARGET vise_mapped_image_tests)
     add_dependencies(vise_core_tests vise_mapped_image_tests)
 endif()
 
-foreach(regression IN ITEMS hook_chaining picture_retirement font_archive)
+foreach(regression IN ITEMS hook_chaining picture_retirement font_archive gpu_arena)
     add_executable(vise_${regression}_tests ${regression}_tests.cpp)
     target_link_libraries(vise_${regression}_tests PRIVATE vise::offline_core)
     target_compile_features(vise_${regression}_tests PRIVATE cxx_std_20)
