@@ -3367,6 +3367,7 @@ namespace {
 [[maybe_unused]] void gpu_forget_texture(void*) noexcept {}
 [[maybe_unused]] void gpu_shutdown() noexcept {}
 [[maybe_unused]] bool picture_gpu_try_update(void**, PictureInsert&) noexcept { return false; }
+[[maybe_unused]] bool gpu_texture_copy_untracked(const void*) noexcept { return false; }
 } // namespace
 #endif
 
@@ -3717,6 +3718,10 @@ struct GpuUploadState {
     // that copy's slot and arena range are untracked, so no upload may touch
     // either again (the slow path takes over until the game restarts).
     bool broken = false;
+    // The texture whose copy went out without a fence value (same failure as
+    // `broken`). That copy may still be writing the texture, so it is never
+    // released for the rest of the run.
+    const void* untracked_texture = nullptr;
 };
 
 GpuUploadState g_gpu_upload;
@@ -4007,6 +4012,7 @@ bool gpu_update_texture(void* texture, const uint8_t* pixels, std::size_t bytes,
                 g_gpu_upload.arena.commit(offset, aligned, target_value);
                 submitted = true;
             } catch (...) {
+                g_gpu_upload.untracked_texture = texture;
                 g_gpu_upload.broken = true;
                 g_gpu_upload_failed.store(1, std::memory_order_release);
             }
@@ -4015,6 +4021,7 @@ bool gpu_update_texture(void* texture, const uint8_t* pixels, std::size_t bytes,
             // the copy may still be reading this slot's list and the arena
             // range, and there is no value to track either by. Leave both
             // alone for good; the slow path takes over until the game restarts.
+            g_gpu_upload.untracked_texture = texture;
             g_gpu_upload.broken = true;
             g_gpu_upload_failed.store(1, std::memory_order_release);
         }
@@ -4028,6 +4035,13 @@ bool gpu_update_texture(void* texture, const uint8_t* pixels, std::size_t bytes,
     if (!g_gpu_upload.broken)
         g_gpu_upload.arena.rollback(offset, aligned);
     return false;
+}
+
+// True when `texture` is the target of a copy that went out without a fence
+// value: it may still be written, so it must not be released.
+bool gpu_texture_copy_untracked(const void* texture) noexcept
+{
+    return texture != nullptr && texture == g_gpu_upload.untracked_texture;
 }
 
 bool picture_gpu_try_update(void** slot, PictureInsert& insert) noexcept
@@ -4061,6 +4075,7 @@ void gpu_shutdown() noexcept
         }
         g_gpu_upload.arena.reset(0u);
         g_gpu_upload.broken = false;
+        g_gpu_upload.untracked_texture = nullptr;
         for (auto& slot : g_gpu_upload.slots) {
             if (slot.list != nullptr) {
                 slot.list->Release();
@@ -28201,7 +28216,14 @@ namespace {
 void retire_picture_thunk(void* user)
 {
     auto& item = *static_cast<std::pair<GameUiRuntime*, GameUiRuntime::RetiredPicture>*>(user);
-    if (item.second.texture && item.first->game.release_texture) {
+    bool keep_texture = false;
+#ifdef _WIN32
+    // A copy into this texture may still be in flight with no fence value to
+    // wait on (the in-place update failed after submission): keep the texture
+    // alive for the rest of the run instead of releasing it.
+    keep_texture = gpu_texture_copy_untracked(item.second.texture);
+#endif
+    if (item.second.texture && item.first->game.release_texture && !keep_texture) {
 #ifdef _WIN32
         gpu_forget_texture(item.second.texture);
 #endif
