@@ -275,8 +275,33 @@ std::atomic<uint32_t> g_wndproc_inflight{0u};
 thread_local uint32_t g_wndproc_depth = 0u;
 
 std::atomic<uint64_t> g_temp_class_seq{0u};
+std::atomic<uint64_t> g_tls_queue_epoch{1u};
 thread_local bool g_in_overlay_internal = false;
 thread_local ID3D12CommandQueue* g_tls_direct_queue = nullptr;
+thread_local uint64_t g_tls_direct_queue_epoch = 0u;
+
+ID3D12CommandQueue* current_tls_direct_queue() noexcept
+{
+    const uint64_t epoch = g_tls_queue_epoch.load(std::memory_order_acquire);
+    if (g_tls_direct_queue_epoch != epoch) {
+        g_tls_direct_queue = nullptr;
+        g_tls_direct_queue_epoch = epoch;
+    }
+    return g_tls_direct_queue;
+}
+
+void set_tls_direct_queue(ID3D12CommandQueue* queue) noexcept
+{
+    g_tls_direct_queue = queue;
+    g_tls_direct_queue_epoch = g_tls_queue_epoch.load(std::memory_order_acquire);
+}
+
+void invalidate_tls_direct_queues() noexcept
+{
+    g_tls_queue_epoch.fetch_add(1u, std::memory_order_release);
+    g_tls_direct_queue = nullptr;
+    g_tls_direct_queue_epoch = 0u;
+}
 thread_local uint32_t g_present_depth = 0u;
 thread_local uint32_t g_execute_lists_depth = 0u;
 thread_local uint32_t g_resize_depth = 0u;
@@ -924,8 +949,11 @@ void VISE_CALL bridge_draw_text_ex(void*, float x, float y, const char* text,
 
 uint32_t VISE_CALL bridge_create_canvas(void*, uint32_t width, uint32_t height)
 {
-    if (g_active_overlay == nullptr)
-        return 0u;
+    // An installed DX12 overlay keeps its canvases while it is idle: it cannot draw external ones.
+    if (g_active_overlay == nullptr) {
+        return external_hud_buffer().is_external_active(frame_gen_shared_slots_restored())
+                   ? external_hud_create_canvas(width, height) : 0u;
+    }
     try {
         return g_active_overlay->create_canvas(width, height);
     } catch (...) {
@@ -937,6 +965,8 @@ int VISE_CALL bridge_update_canvas(void*, uint32_t canvas_id,
                                    const uint8_t* rgba, std::size_t byte_len,
                                    uint32_t stride_bytes)
 {
+    if ((canvas_id & kExternalCanvasIdBit) != 0u)
+        return external_hud_update_canvas(canvas_id, rgba, byte_len, stride_bytes) ? 1 : 0;
     if (g_active_overlay == nullptr)
         return 0;
     try {
@@ -950,6 +980,9 @@ int VISE_CALL bridge_draw_canvas(void*, uint32_t canvas_id,
                                  float x, float y, float w, float h,
                                  float r, float g, float b, float a)
 {
+    if (auto* ext = current_external_hud_capture())
+        return external_hud_has_canvas(canvas_id) &&
+                       ext->record_image(canvas_id, x, y, w, h, 0, 0, 1, 1, r, g, b, a) ? 1 : 0;
     if (g_active_overlay == nullptr)
         return 0;
     try {
@@ -961,6 +994,10 @@ int VISE_CALL bridge_draw_canvas(void*, uint32_t canvas_id,
 
 void VISE_CALL bridge_destroy_canvas(void*, uint32_t canvas_id)
 {
+    if ((canvas_id & kExternalCanvasIdBit) != 0u) {
+        external_hud_destroy_canvas(canvas_id);
+        return;
+    }
     if (g_active_overlay == nullptr)
         return;
     try {
@@ -1852,10 +1889,12 @@ HRESULT Dx12ImGuiOverlay::install_slots(IDXGISwapChain3* swap_chain,
         std::lock_guard<std::mutex> slock(screenshot_mutex_);
         screenshot_shutting_down_ = false;
         pending_screenshot_ = PendingScreenshot{};
+        screenshot_pre_overlay_.store(false, std::memory_order_release);
         screenshot_pending_.store(false, std::memory_order_release);
     }
 
     ++g_overlay_generation;
+    invalidate_tls_direct_queues();
     vise::offline::pause_icons::bump_overlay_generation();
     g_overlay_resizing.store(false, std::memory_order_release);
     g_active_overlay = this;
@@ -1895,6 +1934,7 @@ void Dx12ImGuiOverlay::uninstall() noexcept
 
         if (g_active_overlay == this)
             g_active_overlay = nullptr;
+        invalidate_tls_direct_queues();
 
         g_overlay_uninstall_waiting.store(true, std::memory_order_seq_cst);
         const DWORD current_tid = GetCurrentThreadId();
@@ -2160,6 +2200,7 @@ void Dx12ImGuiOverlay::abort_pending_screenshot(const char* reason) noexcept
     try {
         std::lock_guard<std::mutex> lock(screenshot_mutex_);
         screenshot_shutting_down_ = true;
+        screenshot_pre_overlay_.store(false, std::memory_order_release);
         screenshot_pending_.store(false, std::memory_order_release);
         if (pending_screenshot_.requested) {
             pending_screenshot_.requested = false;
@@ -2173,19 +2214,171 @@ void Dx12ImGuiOverlay::abort_pending_screenshot(const char* reason) noexcept
     }
 }
 
+void Dx12ImGuiOverlay::cancel_pending_screenshots(const char* reason) noexcept
+{
+    abort_pending_screenshot(reason != nullptr ? reason : "DX12 overlay screenshots cancelled");
+}
+
+namespace {
+
+struct RetiredScreenshotBundle {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12Fence> fence;
+    ComPtr<ID3D12Resource> readback;
+    ComPtr<ID3D12GraphicsCommandList> cmd_list;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    HANDLE fence_event = nullptr;
+    UINT64 target_value = 0u;
+};
+
+std::mutex& retired_screenshot_mutex() noexcept
+{
+    static auto* mtx = new std::mutex();
+    return *mtx;
+}
+
+std::vector<RetiredScreenshotBundle>& retired_screenshot_bundles() noexcept
+{
+    // Intentionally immortal: never destructed under DLL loader lock during ExitProcess.
+    static auto* bundles = new std::vector<RetiredScreenshotBundle>();
+    return *bundles;
+}
+
+void reap_retired_screenshot_bundles() noexcept
+{
+    try {
+        std::vector<RetiredScreenshotBundle> ready;
+        {
+            std::lock_guard<std::mutex> lock(retired_screenshot_mutex());
+            auto& list = retired_screenshot_bundles();
+            for (auto it = list.begin(); it != list.end();) {
+                bool done = (it->fence == nullptr);
+                if (!done && it->device &&
+                    is_dxgi_device_lost(it->device->GetDeviceRemovedReason())) {
+                    done = true;
+                }
+                if (!done && it->fence) {
+                    const UINT64 completed = it->fence->GetCompletedValue();
+                    if (completed == (std::numeric_limits<UINT64>::max)() ||
+                        completed >= it->target_value) {
+                        done = true;
+                    }
+                }
+                if (done) {
+                    ready.push_back(std::move(*it));
+                    it = list.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        for (auto& b : ready) {
+            if (b.fence_event != nullptr) {
+                CloseHandle(b.fence_event);
+                b.fence_event = nullptr;
+            }
+            b.readback.Reset();
+            b.cmd_list.Reset();
+            b.allocator.Reset();
+            b.fence.Reset();
+            b.device.Reset();
+        }
+    } catch (...) {
+    }
+}
+
+} // namespace
+
 void Dx12ImGuiOverlay::release_screenshot_gpu_resources() noexcept
 {
+    reap_retired_screenshot_bundles();
+
+    bool still_in_flight = false;
+    if (screenshot_fence_ && screenshot_fence_value_ > 0u) {
+        auto is_lost = [&]() noexcept {
+            return device_lost_.load(std::memory_order_acquire) ||
+                   (device_ && is_dxgi_device_lost(device_->GetDeviceRemovedReason()));
+        };
+        if (!is_lost()) {
+            UINT64 done = screenshot_fence_->GetCompletedValue();
+            if (done != (std::numeric_limits<UINT64>::max)() && done < screenshot_fence_value_) {
+                if (screenshot_fence_event_ == nullptr) {
+                    screenshot_fence_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                }
+                if (screenshot_fence_event_ != nullptr) {
+                    (void)ResetEvent(screenshot_fence_event_);
+                    if (SUCCEEDED(screenshot_fence_->SetEventOnCompletion(
+                            screenshot_fence_value_, screenshot_fence_event_))) {
+                        (void)WaitForSingleObject(screenshot_fence_event_, 500u);
+                    }
+                }
+                done = screenshot_fence_->GetCompletedValue();
+                still_in_flight = !is_lost() &&
+                                  done != (std::numeric_limits<UINT64>::max)() &&
+                                  done < screenshot_fence_value_;
+            }
+        }
+    }
+
+    if (still_in_flight) {
+        // Keep the full resource bundle (including the armed fence event) alive until the
+        // GPU copy completes or the device is removed; never free live GPU resources early.
+        try {
+            std::lock_guard<std::mutex> lock(retired_screenshot_mutex());
+            auto& bundles = retired_screenshot_bundles();
+            // Reserve before moving COM pointers out so OOM leaves them intact for Detach().
+            bundles.reserve(bundles.size() + 1u);
+            RetiredScreenshotBundle bundle{};
+            bundle.device = device_;
+            bundle.fence = std::move(screenshot_fence_);
+            bundle.readback = std::move(screenshot_readback_);
+            bundle.cmd_list = std::move(screenshot_cmd_list_);
+            bundle.allocator = std::move(screenshot_allocator_);
+            bundle.fence_event = screenshot_fence_event_;
+            bundle.target_value = screenshot_fence_value_;
+            screenshot_fence_event_ = nullptr;
+            screenshot_readback_bytes_ = 0u;
+            screenshot_fence_value_ = 0u;
+            bundles.push_back(std::move(bundle));
+            return;
+        } catch (...) {
+            // Even on OOM, leak references rather than freeing resources still referenced by GPU.
+            (void)screenshot_readback_.Detach();
+            (void)screenshot_cmd_list_.Detach();
+            (void)screenshot_allocator_.Detach();
+            (void)screenshot_fence_.Detach();
+            screenshot_fence_event_ = nullptr;
+            screenshot_readback_bytes_ = 0u;
+            screenshot_fence_value_ = 0u;
+            return;
+        }
+    }
+
     if (screenshot_fence_event_ != nullptr) {
         CloseHandle(screenshot_fence_event_);
         screenshot_fence_event_ = nullptr;
     }
+    screenshot_readback_.Reset();
+    screenshot_readback_bytes_ = 0u;
     screenshot_fence_.Reset();
     screenshot_cmd_list_.Reset();
     screenshot_allocator_.Reset();
     screenshot_fence_value_ = 0u;
 }
 
-Dx12ScreenshotResult Dx12ImGuiOverlay::capture_backbuffer(uint32_t timeout_ms) noexcept
+Dx12ScreenshotResult Dx12ImGuiOverlay::capture_backbuffer(uint32_t timeout_ms, bool pre_overlay) noexcept
+{
+    return capture_backbuffer_scaled(timeout_ms, pre_overlay, 0.0f, 0.0f, 1.0f, 1.0f, 0u, 0u);
+}
+
+Dx12ScreenshotResult Dx12ImGuiOverlay::capture_backbuffer_scaled(uint32_t timeout_ms,
+                                                                 bool pre_overlay,
+                                                                 float u0,
+                                                                 float v0,
+                                                                 float u1,
+                                                                 float v1,
+                                                                 uint32_t dst_w,
+                                                                 uint32_t dst_h) noexcept
 {
     Dx12ScreenshotResult res{};
     try {
@@ -2205,28 +2398,52 @@ Dx12ScreenshotResult Dx12ImGuiOverlay::capture_backbuffer(uint32_t timeout_ms) n
             return res;
         }
 
+        const uint64_t my_seq = ++screenshot_seq_counter_;
         pending_screenshot_ = PendingScreenshot{};
+        pending_screenshot_.seq = my_seq;
         pending_screenshot_.requested = true;
+        pending_screenshot_.pre_overlay = pre_overlay;
+        if (dst_w >= 8u && dst_h >= 8u && dst_w <= 2048u && dst_h <= 2048u) {
+            pending_screenshot_.has_crop_scale = true;
+            pending_screenshot_.crop_u0 = u0;
+            pending_screenshot_.crop_v0 = v0;
+            pending_screenshot_.crop_u1 = u1;
+            pending_screenshot_.crop_v1 = v1;
+            pending_screenshot_.dst_w = dst_w;
+            pending_screenshot_.dst_h = dst_h;
+        }
+        screenshot_pre_overlay_.store(pre_overlay, std::memory_order_release);
         screenshot_pending_.store(true, std::memory_order_release);
 
         const bool done = screenshot_cv_.wait_for(
             lock,
             std::chrono::milliseconds(clamped_ms),
-            [&]() { return pending_screenshot_.completed || screenshot_shutting_down_; });
+            [&]() {
+                return (pending_screenshot_.completed && pending_screenshot_.seq == my_seq) ||
+                       screenshot_shutting_down_;
+            });
 
         if (!done) {
-            pending_screenshot_.requested = false;
-            screenshot_pending_.store(false, std::memory_order_release);
+            if (pending_screenshot_.seq == my_seq) {
+                pending_screenshot_ = PendingScreenshot{};
+                screenshot_pre_overlay_.store(false, std::memory_order_release);
+                screenshot_pending_.store(false, std::memory_order_release);
+            }
             res.error = "timed out waiting for DX12 Present frame";
             return res;
         }
 
-        if (pending_screenshot_.completed) {
+        if (pending_screenshot_.completed && pending_screenshot_.seq == my_seq) {
             res = std::move(pending_screenshot_.result);
             pending_screenshot_ = PendingScreenshot{};
             return res;
         }
 
+        if (pending_screenshot_.seq == my_seq) {
+            pending_screenshot_ = PendingScreenshot{};
+            screenshot_pre_overlay_.store(false, std::memory_order_release);
+            screenshot_pending_.store(false, std::memory_order_release);
+        }
         res.error = "DX12 overlay shutting down";
         return res;
     } catch (...) {
@@ -2237,26 +2454,52 @@ Dx12ScreenshotResult Dx12ImGuiOverlay::capture_backbuffer(uint32_t timeout_ms) n
     }
 }
 
-void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
+void Dx12ImGuiOverlay::process_pending_screenshot(bool for_pre_overlay) noexcept
 {
-    auto finish = [this](Dx12ScreenshotResult out) noexcept {
+    reap_retired_screenshot_bundles();
+    uint64_t job_seq = 0u;
+    auto finish = [this, &job_seq](Dx12ScreenshotResult out) noexcept {
         try {
             std::lock_guard<std::mutex> lock(screenshot_mutex_);
-            pending_screenshot_.result = std::move(out);
-            pending_screenshot_.completed = true;
-            screenshot_cv_.notify_all();
+            if (job_seq != 0u && pending_screenshot_.seq == job_seq) {
+                pending_screenshot_.result = std::move(out);
+                pending_screenshot_.completed = true;
+                screenshot_cv_.notify_all();
+            }
         } catch (...) {
         }
     };
 
     try {
+        bool use_crop_scale = false;
+        float crop_u0 = 0.0f;
+        float crop_v0 = 0.0f;
+        float crop_u1 = 1.0f;
+        float crop_v1 = 1.0f;
+        uint32_t req_dst_w = 0u;
+        uint32_t req_dst_h = 0u;
         {
             std::lock_guard<std::mutex> lock(screenshot_mutex_);
-            if (!pending_screenshot_.requested) {
+            if (!pending_screenshot_.requested || pending_screenshot_.seq == 0u) {
+                screenshot_pre_overlay_.store(false, std::memory_order_release);
                 screenshot_pending_.store(false, std::memory_order_release);
                 return;
             }
+            if (pending_screenshot_.pre_overlay != for_pre_overlay) {
+                return;
+            }
+            job_seq = pending_screenshot_.seq;
+            use_crop_scale = pending_screenshot_.has_crop_scale;
+            crop_u0 = pending_screenshot_.crop_u0;
+            crop_v0 = pending_screenshot_.crop_v0;
+            crop_u1 = pending_screenshot_.crop_u1;
+            crop_v1 = pending_screenshot_.crop_v1;
+            req_dst_w = pending_screenshot_.dst_w;
+            req_dst_h = pending_screenshot_.dst_h;
             pending_screenshot_.requested = false;
+            pending_screenshot_.pre_overlay = false;
+            pending_screenshot_.has_crop_scale = false;
+            screenshot_pre_overlay_.store(false, std::memory_order_release);
             screenshot_pending_.store(false, std::memory_order_release);
         }
 
@@ -2361,43 +2604,115 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
             }
         }
 
+        uint32_t copy_w = static_cast<uint32_t>(bb_desc.Width);
+        uint32_t copy_h = bb_desc.Height;
+        D3D12_BOX src_box{0u, 0u, 0u, copy_w, copy_h, 1u};
+        if (use_crop_scale && req_dst_w >= 8u && req_dst_h >= 8u &&
+            copy_w >= 8u && copy_h >= 8u) {
+            const float fw = static_cast<float>(copy_w);
+            const float fh = static_cast<float>(copy_h);
+            const bool crop_finite =
+                std::isfinite(crop_u0) && std::isfinite(crop_v0) &&
+                std::isfinite(crop_u1) && std::isfinite(crop_v1);
+            float cu0 = crop_finite ? std::clamp(crop_u0, 0.0f, 1.0f) : 0.0f;
+            float cv0 = crop_finite ? std::clamp(crop_v0, 0.0f, 1.0f) : 0.0f;
+            float cu1 = crop_finite ? std::clamp(crop_u1, 0.0f, 1.0f) : 1.0f;
+            float cv1 = crop_finite ? std::clamp(crop_v1, 0.0f, 1.0f) : 1.0f;
+            if (cu1 <= cu0 || cv1 <= cv0) {
+                cu0 = 0.0f; cv0 = 0.0f; cu1 = 1.0f; cv1 = 1.0f;
+            }
+            const float aspect = static_cast<float>(req_dst_w) / static_cast<float>(req_dst_h);
+            const float cx = 0.5f * (cu0 + cu1) * fw;
+            const float cy = 0.5f * (cv0 + cv1) * fh;
+            float cw = (cu1 - cu0) * fw;
+            float ch = (cv1 - cv0) * fh;
+            if (cw < ch * aspect) {
+                cw = ch * aspect;
+            } else {
+                ch = cw / aspect;
+            }
+            if (cw > fw) {
+                cw = fw;
+                ch = cw / aspect;
+            }
+            if (ch > fh) {
+                ch = fh;
+                cw = ch * aspect;
+            }
+            if (cw >= 4.0f && ch >= 4.0f) {
+                const float x0f = std::clamp(cx - cw * 0.5f, 0.0f, std::max(0.0f, fw - cw));
+                const float y0f = std::clamp(cy - ch * 0.5f, 0.0f, std::max(0.0f, fh - ch));
+                const uint32_t x0 = static_cast<uint32_t>(std::floor(x0f));
+                const uint32_t y0 = static_cast<uint32_t>(std::floor(y0f));
+                const uint32_t x1 = std::min(copy_w, std::max(x0 + 4u, static_cast<uint32_t>(std::ceil(x0f + cw))));
+                const uint32_t y1 = std::min(copy_h, std::max(y0 + 4u, static_cast<uint32_t>(std::ceil(y0f + ch))));
+                copy_w = x1 - x0;
+                copy_h = y1 - y0;
+                src_box = D3D12_BOX{x0, y0, 0u, x1, y1, 1u};
+            }
+        }
+
+        D3D12_RESOURCE_DESC copy_desc = bb_desc;
+        copy_desc.Width = copy_w;
+        copy_desc.Height = copy_h;
+
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
         UINT num_rows = 0u;
         UINT64 row_size = 0u;
         UINT64 total_size = 0u;
-        device_->GetCopyableFootprints(&bb_desc, 0u, 1u, 0u, &footprint,
+        device_->GetCopyableFootprints(&copy_desc, 0u, 1u, 0u, &footprint,
                                        &num_rows, &row_size, &total_size);
         if (total_size == 0u || total_size > 256ull * 1024ull * 1024ull ||
-            num_rows < bb_desc.Height || footprint.Offset >= total_size) {
+            num_rows < copy_h || footprint.Offset >= total_size) {
             result.error = "invalid DX12 backbuffer copy footprint";
             finish(std::move(result));
             return;
         }
 
-        D3D12_HEAP_PROPERTIES rb_heap{};
-        rb_heap.Type = D3D12_HEAP_TYPE_READBACK;
-        rb_heap.CreationNodeMask = 1u;
-        rb_heap.VisibleNodeMask = 1u;
-
-        D3D12_RESOURCE_DESC rb_desc{};
-        rb_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rb_desc.Width = total_size;
-        rb_desc.Height = 1u;
-        rb_desc.DepthOrArraySize = 1u;
-        rb_desc.MipLevels = 1u;
-        rb_desc.Format = DXGI_FORMAT_UNKNOWN;
-        rb_desc.SampleDesc.Count = 1u;
-        rb_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-        ComPtr<ID3D12Resource> readback;
-        hr = device_->CreateCommittedResource(
-            &rb_heap, D3D12_HEAP_FLAG_NONE, &rb_desc,
-            D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback));
-        if (FAILED(hr) || !readback) {
-            result.error = "failed to allocate DX12 readback buffer";
-            finish(std::move(result));
-            return;
+        if (screenshot_fence_ && screenshot_fence_value_ > 0u) {
+            const UINT64 prev_done = screenshot_fence_->GetCompletedValue();
+            if (prev_done == (std::numeric_limits<UINT64>::max)()) {
+                result.error = "DX12 device removed before screenshot readback";
+                finish(std::move(result));
+                return;
+            }
+            if (prev_done < screenshot_fence_value_) {
+                result.error = "previous DX12 screenshot GPU readback still in flight";
+                finish(std::move(result));
+                return;
+            }
         }
+
+        if (!screenshot_readback_ || screenshot_readback_bytes_ < total_size) {
+            screenshot_readback_.Reset();
+            screenshot_readback_bytes_ = 0u;
+
+            D3D12_HEAP_PROPERTIES rb_heap{};
+            rb_heap.Type = D3D12_HEAP_TYPE_READBACK;
+            rb_heap.CreationNodeMask = 1u;
+            rb_heap.VisibleNodeMask = 1u;
+
+            D3D12_RESOURCE_DESC rb_desc{};
+            rb_desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rb_desc.Width = total_size;
+            rb_desc.Height = 1u;
+            rb_desc.DepthOrArraySize = 1u;
+            rb_desc.MipLevels = 1u;
+            rb_desc.Format = DXGI_FORMAT_UNKNOWN;
+            rb_desc.SampleDesc.Count = 1u;
+            rb_desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+            hr = device_->CreateCommittedResource(
+                &rb_heap, D3D12_HEAP_FLAG_NONE, &rb_desc,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&screenshot_readback_));
+            if (FAILED(hr) || !screenshot_readback_) {
+                result.error = "failed to allocate DX12 readback buffer";
+                finish(std::move(result));
+                return;
+            }
+            screenshot_readback_bytes_ = total_size;
+        }
+        ID3D12Resource* readback = screenshot_readback_.Get();
 
         hr = screenshot_allocator_->Reset();
         if (FAILED(hr)) {
@@ -2421,7 +2736,7 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
         screenshot_cmd_list_->ResourceBarrier(1u, &to_copy);
 
         D3D12_TEXTURE_COPY_LOCATION dst_loc{};
-        dst_loc.pResource = readback.Get();
+        dst_loc.pResource = readback;
         dst_loc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         dst_loc.PlacedFootprint = footprint;
 
@@ -2430,7 +2745,8 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
         src_loc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         src_loc.SubresourceIndex = 0u;
 
-        screenshot_cmd_list_->CopyTextureRegion(&dst_loc, 0u, 0u, 0u, &src_loc, nullptr);
+        screenshot_cmd_list_->CopyTextureRegion(&dst_loc, 0u, 0u, 0u, &src_loc,
+                                                use_crop_scale ? &src_box : nullptr);
 
         D3D12_RESOURCE_BARRIER to_present{};
         to_present.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -2465,6 +2781,7 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
             return;
         }
         if (completed < target) {
+            (void)ResetEvent(screenshot_fence_event_);
             hr = screenshot_fence_->SetEventOnCompletion(target, screenshot_fence_event_);
             if (FAILED(hr)) {
                 result.error = "failed to arm DX12 screenshot fence event";
@@ -2474,6 +2791,17 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
             const DWORD wait_rc = WaitForSingleObject(screenshot_fence_event_, 2000u);
             if (wait_rc != WAIT_OBJECT_0) {
                 result.error = "DX12 screenshot GPU readback timed out";
+                finish(std::move(result));
+                return;
+            }
+            const UINT64 after_wait = screenshot_fence_->GetCompletedValue();
+            if (after_wait == (std::numeric_limits<UINT64>::max)()) {
+                result.error = "DX12 device removed during screenshot fence wait";
+                finish(std::move(result));
+                return;
+            }
+            if (after_wait < target) {
+                result.error = "DX12 screenshot fence woke before GPU copy completed";
                 finish(std::move(result));
                 return;
             }
@@ -2490,10 +2818,19 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
 
         const auto* base = static_cast<const uint8_t*>(mapped) + footprint.Offset;
         const std::size_t avail = static_cast<std::size_t>(total_size - footprint.Offset);
-        const uint32_t w = static_cast<uint32_t>(bb_desc.Width);
-        const uint32_t h = bb_desc.Height;
-        const bool converted = convert_dxgi_rows_to_rgba8(
-            base, avail, w, h, footprint.Footprint.RowPitch, pixel_fmt, result.rgba);
+        uint32_t out_w = copy_w;
+        uint32_t out_h = copy_h;
+        bool converted = false;
+        if (use_crop_scale && req_dst_w >= 8u && req_dst_h >= 8u) {
+            converted = convert_and_downscale_dxgi_rows_to_rgba8(
+                base, avail, copy_w, copy_h, footprint.Footprint.RowPitch, pixel_fmt,
+                req_dst_w, req_dst_h, result.rgba);
+            out_w = req_dst_w;
+            out_h = req_dst_h;
+        } else {
+            converted = convert_dxgi_rows_to_rgba8(
+                base, avail, copy_w, copy_h, footprint.Footprint.RowPitch, pixel_fmt, result.rgba);
+        }
 
         const D3D12_RANGE write_none{0u, 0u};
         readback->Unmap(0u, &write_none);
@@ -2506,8 +2843,8 @@ void Dx12ImGuiOverlay::process_pending_screenshot() noexcept
         }
 
         result.ok = true;
-        result.width = w;
-        result.height = h;
+        result.width = out_w;
+        result.height = out_h;
         finish(std::move(result));
     } catch (...) {
         Dx12ScreenshotResult err{};
@@ -4382,6 +4719,7 @@ void Dx12ImGuiOverlay::handle_device_lost(HRESULT hr) noexcept
         "VISE: DX12 overlay device removed; tearing down until a new device appears\n");
     lost_device_ = device_;
     device_lost_.store(true, std::memory_order_release);
+    invalidate_tls_direct_queues();
     shutdown_renderer();
 }
 
@@ -5813,7 +6151,7 @@ void Dx12ImGuiOverlay::on_execute_command_lists(ID3D12CommandQueue* queue) noexc
     if (sighting == OverlayQueueSighting::ignore)
         return;
 
-    g_tls_direct_queue = queue;
+    set_tls_direct_queue(queue);
 
     const bool authoritative = present_queue_authoritative_;
     const OverlayQueueUpdate update = classify_overlay_queue_update(
@@ -5841,7 +6179,7 @@ void Dx12ImGuiOverlay::note_resize_present_queue(IUnknown* const* present_queue)
 
     present_queue_authoritative_ = true;
     observed_queue_ = queue;
-    g_tls_direct_queue = queue.Get();
+    set_tls_direct_queue(queue.Get());
     queue_latched_.store(true, std::memory_order_release);
     g_execute_lists_latched.store(true, std::memory_order_release);
     if (renderer_ready_.load(std::memory_order_acquire) && command_queue_.Get() != queue.Get())
@@ -5944,7 +6282,7 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
     }
 
     if (!queue_latched_.load(std::memory_order_acquire) && !present_queue_authoritative_) {
-        ID3D12CommandQueue* prefer = g_tls_direct_queue;
+        ID3D12CommandQueue* prefer = current_tls_direct_queue();
         if (prefer != nullptr && observed_queue_.Get() != prefer)
             observed_queue_ = prefer;
         if (prefer != nullptr && renderer_ready_.load(std::memory_order_acquire) &&
@@ -5963,9 +6301,10 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
     }
 
     if (!renderer_ready_.load(std::memory_order_acquire)) {
+        ID3D12CommandQueue* const tls_queue = current_tls_direct_queue();
         const OverlayInitQueueChoice queue_choice = choose_overlay_init_queue(
             present_queue_authoritative_ && observed_queue_ != nullptr,
-            g_tls_direct_queue != nullptr,
+            tls_queue != nullptr,
             observed_queue_ != nullptr,
             cross_thread_queue_wait_presents_);
         if (queue_choice == OverlayInitQueueChoice::wait) {
@@ -5978,7 +6317,7 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
 
         ID3D12CommandQueue* queue =
             (queue_choice == OverlayInitQueueChoice::use_same_thread)
-                ? g_tls_direct_queue
+                ? tls_queue
                 : observed_queue_.Get();
         if (queue == nullptr)
             return;
@@ -6000,8 +6339,8 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
             if (!present_queue_authoritative_) {
                 if (observed_queue_.Get() == queue)
                     observed_queue_.Reset();
-                if (g_tls_direct_queue == queue)
-                    g_tls_direct_queue = nullptr;
+                if (current_tls_direct_queue() == queue)
+                    set_tls_direct_queue(nullptr);
             }
             return;
         }
@@ -6009,7 +6348,7 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
         last_bound_present_ms_ = now_ms;
         rebind_candidate_ = nullptr;
         rebind_candidate_hits_ = 0u;
-        if (!present_queue_authoritative_ && g_tls_direct_queue == command_queue_.Get()) {
+        if (!present_queue_authoritative_ && current_tls_direct_queue() == command_queue_.Get()) {
             queue_latched_.store(true, std::memory_order_release);
             g_execute_lists_latched.store(true, std::memory_order_release);
         } else if (present_queue_authoritative_) {
@@ -6054,7 +6393,17 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
         note_overlay_log_once(
             queue_adopt_noted_,
             "VISE: skipped overlay draw; command queue is not the swapchain present queue");
-    } else if (should_render_frame()) {
+        return;
+    }
+
+    if (screenshot_pending_.load(std::memory_order_acquire) &&
+        screenshot_pre_overlay_.load(std::memory_order_acquire) &&
+        renderer_ready_.load(std::memory_order_acquire) &&
+        !buffers_need_recreate_) {
+        process_pending_screenshot(true);
+    }
+
+    if (should_render_frame()) {
         const HRESULT render_hr = render_imgui_frame();
         last_hr_.store(render_hr, std::memory_order_relaxed);
         // S_OK means drawn, or no geometry to draw. S_FALSE is a draw that was skipped.
@@ -6068,9 +6417,10 @@ void Dx12ImGuiOverlay::on_present(IDXGISwapChain* swap_chain) noexcept
     }
 
     if (screenshot_pending_.load(std::memory_order_acquire) &&
+        !screenshot_pre_overlay_.load(std::memory_order_acquire) &&
         renderer_ready_.load(std::memory_order_acquire) &&
         !buffers_need_recreate_) {
-        process_pending_screenshot();
+        process_pending_screenshot(false);
     }
 }
 

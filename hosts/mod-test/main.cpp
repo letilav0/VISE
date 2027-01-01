@@ -547,6 +547,7 @@ constexpr std::pair<uint64_t, const char*> vise_builtin_natives[] = {
     {vise::story::flow_active_node_hash, "VISE::_FLOW_ACTIVE_NODE"},
     {vise::story::flow_refresh_hash, "VISE::_FLOW_REFRESH"},
     {vise::story::flow_pass_node_hash, "VISE::_FLOW_PASS_NODE"},
+    {vise::story::flow_post_node_hash, "VISE::_FLOW_POST_NODE"},
     {vise::core::subtitle_show_native_hash, vise::core::subtitle_show_native_name},
     {vise::core::subtitle_clear_native_hash, vise::core::subtitle_clear_native_name},
     {vise::core::wardrobe_item_count_native_hash, vise::core::wardrobe_item_count_native_name},

@@ -639,6 +639,11 @@ VISE_BUILTIN_NATIVES: dict[str, dict[str, str]] = {
         "hash": "0x5649534553544F0C",
         "signature": "u32->u32",
     },
+    "VISE::_FLOW_POST_NODE": {
+        "name": "VISE::_FLOW_POST_NODE",
+        "hash": "0x5649534553544F0D",
+        "signature": "u32,u32,u32->b,i32",
+    },
     "VISE::_SHOW_SUBTITLE": {
         "name": "VISE::_SHOW_SUBTITLE",
         "hash": "0x5649534553554231",

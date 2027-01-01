@@ -4,9 +4,11 @@
 #include "../src/external_hud_images_dx11.hpp"
 #include <vise/external_hud_images.hpp>
 #include <fstream>
+#include "../src/input_nav.hpp"
 #include "../src/menu_ui.hpp"
 #include "../src/overlay_boot_wait.hpp"
 #include "../src/overlay_d3d11.hpp"
+#include "../src/studio_overlay_render.hpp"
 #include "staged_core.hpp"
 
 #include <vise/dx12_hook_discovery.hpp>
@@ -19,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <unordered_set>
 #include <windows.h>
 
 namespace {
@@ -63,6 +66,41 @@ void test_external_image_gpu_cache() {
     cache.reset();
     CHECK(cache.resource_count() == 0 && cache.resource_bytes() == 0);
     CHECK(cache.resolve(device.Get(), id) != 0);
+}
+
+void test_external_image_cache_drops_old_canvases() {
+    using namespace vise::core;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;
+    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr)));
+    if (!device) return;
+    vise_menu::ExternalHudImagesD3D11 cache;
+    cache.set_reader(&read_test_image);
+    const auto kept = external_hud_create_canvas(4u, 4u);
+    for (int frame = 0; frame < 300; ++frame) {
+        external_hud_begin_canvas_frame();
+        const auto id = external_hud_create_canvas(8u, 8u);
+        CHECK(id != 0u && external_hud_destroy_canvas(id));
+        cache.begin_frame();
+        // Drawn first, so a full cache must not take it from this draw list.
+        const auto texture = cache.resolve(device.Get(), kept);
+        CHECK(texture != 0 && cache.resolve(device.Get(), id) != 0);
+        CHECK(cache.resolve(device.Get(), kept) == texture);
+    }
+    CHECK(cache.resource_count() <= 81u);
+
+    // One draw list may use more canvases than can be live at once.
+    std::vector<uint32_t> many;
+    external_hud_begin_canvas_frame();
+    for (int i = 0; i < 200; ++i) {
+        many.push_back(external_hud_create_canvas(8u, 8u));
+        CHECK(external_hud_destroy_canvas(many.back()));
+    }
+    cache.begin_frame();
+    for (const auto id : many)
+        CHECK(cache.resolve(device.Get(), id) != 0);
+    CHECK(external_hud_destroy_canvas(kept));
 }
 
 void test_worker_exit_callback_runs_once_per_worker() {
@@ -203,6 +241,16 @@ void test_external_hud_client_and_imgui_render() {
     external_hud_set_asset_roots({asset_dir});
     const uint8_t atlas_pixel[4] = {255,255,255,255};
     CHECK(store_installed_game_atlas(atlas_pixel, 1, 1));
+
+    // An image that finds the store full of canvases loads once they have gone.
+    for (const uint32_t size : {1024u, 128u, 16u, 1u})
+        while (const uint32_t id = external_hud_create_canvas(size, size))
+            external_hud_destroy_canvas(id);
+    CHECK(external_hud_load_image("test.bmp") == 0u);
+    external_hud_begin_canvas_frame();
+    external_hud_begin_canvas_frame();
+    CHECK(external_hud_load_image("test.bmp") != 0u);
+
     ExternalHudCaptureContext cap;
     cap.reset(1920.0f, 1080.0f);
     cap.record_push_clip_rect(10.0f, 10.0f, 600.0f, 400.0f);
@@ -287,6 +335,14 @@ void test_dx12_bridge_and_public_api_external_hud_routing() {
     float vp_h = 0.0f;
     bridge.get_viewport_size(bridge.ctx, &vp_w, &vp_h);
     CHECK(vp_w == 1920.0f && vp_h == 1080.0f);
+
+    // Scripts also make, fill and free canvases outside a capture: at load, on a tick, on unload.
+    const uint32_t canvas = bridge.create_canvas(bridge.ctx, 2u, 1u);
+    const uint8_t canvas_pixels[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(canvas != 0u && external_hud_has_canvas(canvas));
+    CHECK(bridge.update_canvas(bridge.ctx, canvas, canvas_pixels, sizeof(canvas_pixels), 0u) == 1);
+    bridge.destroy_canvas(bridge.ctx, canvas);
+    CHECK(!external_hud_has_canvas(canvas));
 
     const auto asset_dir = std::filesystem::temp_directory_path() / "vise-external-image-test";
     std::filesystem::create_directories(asset_dir);
@@ -402,6 +458,287 @@ void test_dx12_bridge_and_public_api_external_hud_routing() {
     g_test_ext_hud_buf = nullptr;
 }
 
+struct SpyFallbackState {
+    std::unordered_set<std::uint32_t> codepoints;
+    std::size_t calls = 0u;
+};
+
+bool spy_lookup_glyph(void* ctx, std::uint32_t cp, vise_menu::FallbackGlyphMetrics& out) noexcept {
+    auto* state = static_cast<SpyFallbackState*>(ctx);
+    if (!state) {
+        return false;
+    }
+    ++state->calls;
+    state->codepoints.insert(cp);
+    out.valid = true;
+    out.advance_x = 18.0f;
+    out.x0 = 0.0f;
+    out.y0 = 0.0f;
+    out.x1 = 16.0f;
+    out.y1 = 18.0f;
+    out.u0 = 0.1f;
+    out.v0 = 0.2f;
+    out.u1 = 0.3f;
+    out.v1 = 0.4f;
+    return true;
+}
+
+bool draw_list_has_tex(const ImDrawList* dl, ImTextureID tex_id) {
+    if (!dl) {
+        return false;
+    }
+    for (int i = 0; i < dl->CmdBuffer.Size; ++i) {
+        const ImDrawCmd& cmd = dl->CmdBuffer[i];
+        if (cmd.ElemCount > 0u && cmd.GetTexID() == tex_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void test_studio_curtain_cjk_fallback_and_null_provider() {
+    auto& i18n = vise_menu::global_menu_i18n();
+    const std::filesystem::path prev_locales_dir = i18n.locales_dir();
+    const std::string prev_lang = i18n.language();
+
+    const std::filesystem::path tmp_locales =
+        std::filesystem::temp_directory_path() / "vise-studio-curtain-cjk-test-locales";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_locales, ec);
+    std::filesystem::create_directories(tmp_locales, ec);
+    {
+        std::ofstream out(tmp_locales / "zh-CN.json", std::ios::binary | std::ios::trunc);
+        out << "{\n"
+               "  \"_name\": \"简体中文\",\n"
+               "  \"Studio 2D Preview Capture\": \"摄影棚 2D 预览图采集\",\n"
+               "  \"Preparing studio camera...\": \"正在准备摄影棚镜头...\",\n"
+               "  \"Cancelling and restoring view...\": \"正在中止并恢复视角...\",\n"
+               "  \"Press Esc or Gamepad B to cancel anytime (saved previews are kept).\": "
+               "\"按 Esc 或手柄 B 可随时取消（已保存预览将保留）。\"\n"
+               "}\n";
+    }
+    i18n.set_locales_dir(tmp_locales);
+    i18n.refresh_locales();
+    CHECK(i18n.set_language("zh-CN"));
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    CHECK(ctx != nullptr);
+    ImGui::SetCurrentContext(ctx);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1920.0f, 1080.0f);
+    ImFont* font = io.Fonts->AddFontDefault();
+    unsigned char* pixels = nullptr;
+    int tex_w = 0, tex_h = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &tex_w, &tex_h);
+    CHECK(font != nullptr && font->IsLoaded());
+
+    constexpr std::uint64_t kFakeAtlasTex = 0xC0DEC0DEu;
+    SpyFallbackState spy{};
+    vise_menu::FallbackGlyphProvider fb{};
+    fb.ctx = &spy;
+    fb.reference_size_px = 24.0f;
+    fb.texture_id = kFakeAtlasTex;
+    fb.lookup_glyph = &spy_lookup_glyph;
+
+    // 1. Active capture without thumbnail: all 7 text slots hit the CJK fallback provider.
+    ImGui::NewFrame();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    vise_menu::StudioOverlaySnapshot snap{};
+    snap.curtain_visible = true;
+    snap.completed = 3u;
+    snap.total = 10u;
+    snap.saved = 2u;
+    snap.skipped = 1u;
+    snap.failed = 1u;
+    snap.eta_sec = 75.0;
+    snap.heading_text = "全部载具预设";
+    snap.current_label = "跑车";
+    snap.status_detail = "等待模型流式加载";
+
+    bool thumb_called = false;
+    vise_menu::render_studio_capture_curtain(
+        dl, 1920.0f, 1080.0f, font, font, snap,
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        [&](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+            float, float, float, float) {
+            thumb_called = true;
+            return true;
+        },
+        &fb);
+
+    CHECK(!thumb_called);
+    CHECK(dl->VtxBuffer.Size >= 4 && ((dl->VtxBuffer[0].col >> 24u) == 255u));
+    CHECK(spy.calls > 0u);
+    CHECK(draw_list_has_tex(dl, static_cast<ImTextureID>(kFakeAtlasTex)));
+
+    // Key Hanzi across title, placeholder, item label, stats/ETA, stage, and cancel hint.
+    constexpr std::uint32_t kRequiredActive[] = {
+        U'摄', U'影', U'棚', U'预', U'览', U'图', U'采', U'集',
+        U'镜', U'头', U'全', U'部', U'载', U'具', U'保', U'存',
+        U'跳', U'过', U'失', U'败', U'计', U'剩', U'余', U'阶',
+        U'段', U'按', U'取', U'消',
+    };
+    for (std::uint32_t cp : kRequiredActive) {
+        CHECK(spy.codepoints.count(cp) > 0u);
+    }
+    ImGui::EndFrame();
+
+    // 2. Cancelling state with thumbnail present.
+    spy = SpyFallbackState{};
+    auto thumb = std::make_shared<std::vector<std::uint32_t>>(
+        static_cast<std::size_t>(vise_menu::art::PresetPreviewStore::kWidth *
+                                 vise_menu::art::PresetPreviewStore::kHeight),
+        0xFF203040u);
+    snap.last_thumb_rgba = thumb;
+    snap.thumb_revision = 1u;
+    snap.cancelling = true;
+
+    ImGui::NewFrame();
+    dl = ImGui::GetForegroundDrawList();
+    vise_menu::render_studio_capture_curtain(
+        dl, 1920.0f, 1080.0f, font, font, snap,
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        [&](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+            float, float, float, float) {
+            thumb_called = true;
+            return true;
+        },
+        &fb);
+
+    CHECK(thumb_called);
+    CHECK(spy.calls > 0u);
+    CHECK(draw_list_has_tex(dl, static_cast<ImTextureID>(kFakeAtlasTex)));
+    constexpr std::uint32_t kRequiredCancel[] = {
+        U'中', U'止', U'恢', U'复', U'视', U'角', U'阶', U'段',
+    };
+    for (std::uint32_t cp : kRequiredCancel) {
+        CHECK(spy.codepoints.count(cp) > 0u);
+    }
+    ImGui::EndFrame();
+
+    // 3. Backward compatibility: null FallbackGlyphProvider must not crash and still draws.
+    ImGui::NewFrame();
+    dl = ImGui::GetForegroundDrawList();
+    const int vtx_before = dl->VtxBuffer.Size;
+    vise_menu::render_studio_capture_curtain(
+        dl, 1920.0f, 1080.0f, font, font, snap,
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; });
+    CHECK(dl->VtxBuffer.Size > vtx_before);
+    ImGui::EndFrame();
+
+    // 4. Non-zh-CN external locale pack (zh-TW): stats, ETA, Stage prefix, status_detail,
+    //    and cancelling message must all route through global_menu_i18n().translate().
+    {
+        std::ofstream out(tmp_locales / "zh-TW.json", std::ios::binary | std::ios::trunc);
+        out << "{\n"
+               "  \"_name\": \"繁體中文\",\n"
+               "  \"Studio 2D Preview Capture\": \"攝影棚 2D 預覽圖擷取\",\n"
+               "  \"All Vehicle Presets\": \"全部載具預設\",\n"
+               "  \"Preparing studio backdrop...\": \"準備高空背景中...\",\n"
+               "  \"Cancelling and restoring view...\": \"取消並還原鏡頭...\",\n"
+               "  \"Press Esc or Gamepad B to cancel anytime (saved previews are kept).\": "
+               "\"按 Esc 或手把 B 隨時取消（已儲存預覽會保留）。\",\n"
+               "  \" | \": \" · \",\n"
+               "  \"Saved\": \"已儲存\",\n"
+               "  \"Skipped\": \"已略過\",\n"
+               "  \"Failed\": \"失敗\",\n"
+               "  \"ETA ~\": \"預估剩餘 \",\n"
+               "  \"m\": \" 分\",\n"
+               "  \"s\": \" 秒\",\n"
+               "  \"Stage: \": \"目前階段：\",\n"
+               "  \"Restoring camera and studio state...\": \"正在還原攝影棚鏡頭...\"\n"
+               "}\n";
+    }
+    i18n.refresh_locales();
+    CHECK(i18n.set_language("zh-TW"));
+
+    spy = SpyFallbackState{};
+    snap.cancelling = false;
+    snap.heading_text = "All Vehicle Presets";
+    snap.current_label = "Coquette D10";
+    snap.status_detail = "Preparing studio backdrop...";
+    snap.eta_sec = 75.0;
+
+    ImGui::NewFrame();
+    dl = ImGui::GetForegroundDrawList();
+    vise_menu::render_studio_capture_curtain(
+        dl, 1920.0f, 1080.0f, font, font, snap,
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        &fb);
+    CHECK(spy.calls > 0u);
+    constexpr std::uint32_t kRequiredZhTwActive[] = {
+        U'攝', U'覽', U'擷', U'載', U'儲', U'略', U'敗', U'估', U'餘', U'階', U'準', U'備', U'景',
+    };
+    for (std::uint32_t cp : kRequiredZhTwActive) {
+        CHECK(spy.codepoints.count(cp) > 0u);
+    }
+    ImGui::EndFrame();
+
+    spy = SpyFallbackState{};
+    snap.cancelling = true;
+    ImGui::NewFrame();
+    dl = ImGui::GetForegroundDrawList();
+    vise_menu::render_studio_capture_curtain(
+        dl, 1920.0f, 1080.0f, font, font, snap,
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        [](std::uint32_t, std::uint32_t, std::uint32_t, const std::uint32_t*,
+           float, float, float, float) { return false; },
+        &fb);
+    constexpr std::uint32_t kRequiredZhTwCancel[] = {
+        U'還', U'鏡', U'頭', U'階', U'段',
+    };
+    for (std::uint32_t cp : kRequiredZhTwCancel) {
+        CHECK(spy.codepoints.count(cp) > 0u);
+    }
+    ImGui::EndFrame();
+
+    ImGui::DestroyContext(ctx);
+
+    // 5. Curtain input poller invariants (#5, #6, #13):
+    //    - Gamepad B cancels when menu is closed but curtain is visible (open || curtain_visible).
+    //    - Keyboard Escape cancels when foreground + curtain visible even if menu is closed,
+    //      and produces NO cancel action when the game is NOT in the foreground.
+    {
+        vise_menu::GamepadNavPoller pad_nav;
+        vise_menu::GamepadSnapshot b_down{};
+        b_down.connected = true;
+        b_down.buttons = vise_menu::kPadBtnEast;
+        const auto act_closed_no_curtain = pad_nav.poll_snapshot(
+            b_down, /*menu_open=*/false, true, 0, 80);
+        CHECK(!act_closed_no_curtain.back);
+        const auto act_closed_with_curtain = pad_nav.poll_snapshot(
+            b_down, /*menu_open=*/false || /*curtain_visible=*/true, true, 0, 100);
+        CHECK(act_closed_with_curtain.back);
+
+        vise_menu::KbdNavPoller kbd_nav;
+        auto esc_only = [](int vk) noexcept { return vk == VK_ESCAPE; };
+        auto no_char = [](int, bool, bool) noexcept { return vise_menu::FilterKeyText{}; };
+        const auto kbd_bg = kbd_nav.poll(
+            /*foreground=*/false, /*menu_open=*/true, false, false, false,
+            VK_F4, 0, true, 100, esc_only, no_char);
+        CHECK(!kbd_bg.back);
+        const auto kbd_fg_curtain = kbd_nav.poll(
+            /*foreground=*/true, /*menu_open=*/false || /*curtain_visible=*/true,
+            false, false, false, VK_F4, 0, true, 120, esc_only, no_char);
+        CHECK(kbd_fg_curtain.back);
+    }
+
+    i18n.set_locales_dir(prev_locales_dir);
+    i18n.refresh_locales();
+    (void)i18n.set_language(prev_lang);
+    std::filesystem::remove_all(tmp_locales, ec);
+}
+
 void test_menu_window_ini() {
     using vise_menu::overlay_popup_suppressed;
     using vise_menu::parse_menu_window_ini;
@@ -501,11 +838,13 @@ int main() {
     test_menu_window_ini();
     test_vise_ini_path_order();
     test_external_image_gpu_cache();
+    test_external_image_cache_drops_old_canvases();
     test_worker_exit_callback_runs_once_per_worker();
     test_no_exit_callback_is_fine();
     test_worker_recovers_window_close();
     test_external_hud_client_and_imgui_render();
     test_dx12_bridge_and_public_api_external_hud_routing();
+    test_studio_curtain_cjk_fallback_and_null_provider();
     // Last: a loaded vise_core.dll makes the overlay worker wait for a game.
     test_overlay_reads_the_ini_vise_core_loaded();
     if (g_failures > 0) {

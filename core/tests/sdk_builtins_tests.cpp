@@ -247,7 +247,7 @@ struct BuiltinSpec {
     uint64_t hash;
 };
 
-constexpr std::array<BuiltinSpec, 169> kAllBuiltins{{
+constexpr std::array<BuiltinSpec, 170> kAllBuiltins{{
     // vise::subtitle (2)
     {"VISE::_SHOW_SUBTITLE", vise::subtitle::show_native_hash},
     {"VISE::_CLEAR_SUBTITLE", vise::subtitle::clear_native_hash},
@@ -328,7 +328,7 @@ constexpr std::array<BuiltinSpec, 169> kAllBuiltins{{
     {"VISE::_BANK_CREDIT", vise::economy::bank_credit_hash},
     {"VISE::_BANK_ROOM", vise::economy::bank_room_hash},
     {"VISE::_BANK_DEBIT", vise::economy::bank_debit_hash},
-    // vise::story (12)
+    // vise::story (13)
     {"VISE::_FLOW_RUN", vise::story::flow_run_hash},
     {"VISE::_FLOW_STATUS", vise::story::flow_status_hash},
     {"VISE::_FLOW_IS_RUNNING", vise::story::flow_is_running_hash},
@@ -339,6 +339,7 @@ constexpr std::array<BuiltinSpec, 169> kAllBuiltins{{
     {"VISE::_FLOW_CONTROLLER_INFO", vise::story::flow_controller_info_hash},
     {"VISE::_FLOW_FINISHED_COUNT", vise::story::flow_finished_count_hash},
     {"VISE::_FLOW_FINISHED_NODE", vise::story::flow_finished_node_hash},
+    {"VISE::_FLOW_POST_NODE", vise::story::flow_post_node_hash},
     {"VISE::_IS_MISSION_ACTIVE", vise::story::mission_active_hash},
     {"VISE::_STORY_SAVE_WRITE_COUNT", vise::story::save_write_count_hash},
     // vise::items (15)
@@ -698,6 +699,11 @@ vise_status_t mock_dispatch(void* user, vise::core::NativeCallContext& ctx) noex
     } else if constexpr (Hash == vise::story::flow_finished_node_hash) {
         CHECK(ctx.arg_count == 1u && ctx.arg_u64(0) == 0u);
         ctx.set_return_u64(0x5C26B547u);
+    } else if constexpr (Hash == vise::story::flow_post_node_hash) {
+        CHECK(ctx.arg_count == 3u && ctx.arg_u64(0) == 0x5C26B547u &&
+              ctx.arg_u64(1) == 0x362E5B2Fu && ctx.arg_u64(2) == 0u);
+        ctx.set_return_i32(0);
+        ctx.set_return_i32(static_cast<int32_t>(vise::story::PostNodeResult::runner_paused), 1u);
     } else if constexpr (Hash == vise::story::mission_active_hash) {
         CHECK(ctx.arg_count == 0u);
         ctx.set_return_i32(0);
@@ -1262,7 +1268,7 @@ void run_wrapper_checks(vise::Host host)
     CHECK(vise::economy::bank_room(host) == 500000);
     CHECK(vise::economy::bank_debit(host, 250) == 250);
 
-    // 10. vise::story (12)
+    // 10. vise::story (13)
     CHECK(vise::story::run_flow(host, 0x5C26B547u) == true);
     {
         const auto st = vise::story::flow_status(host);
@@ -1275,6 +1281,8 @@ void run_wrapper_checks(vise::Host host)
     CHECK(vise::story::active_node_at(host, 1u) == 0x92396B93u);
     CHECK(vise::story::refresh_flow(host) == true);
     CHECK(vise::story::pass_node(host, 0x5C26B547u, 2) == true);
+    CHECK(vise::story::post_node(host, 0x5C26B547u, 0x362E5B2Fu) ==
+          vise::story::PostNodeResult::runner_paused);
     {
         const auto ctl = vise::story::controller_info(host);
         CHECK(ctl.has_value() && ctl->controller == 0x1000u && ctl->runner == 0x2000u &&

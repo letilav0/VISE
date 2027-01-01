@@ -16,6 +16,7 @@
 
 #include <vise/dx12_imgui_overlay.hpp>
 #include <vise/external_hud.hpp>
+#include <vise/external_hud_images.hpp>
 #include <vise/overlay_asset_validation.hpp>
 #include <vise/offline_core.hpp>
 #include <vise.hpp>
@@ -31,6 +32,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +40,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -884,6 +887,415 @@ int test_game_backdrop_upload_and_api()
     return 0;
 }
 
+int test_warp_screenshot_capture_and_concurrency()
+{
+#if !(defined(VISE_HAS_IMGUI_OVERLAY) && VISE_HAS_IMGUI_OVERLAY)
+    return 0;
+#else
+    HiddenWindow window;
+    if (const int rc = window.create(); rc != 0)
+        return rc;
+
+    WarpDx12Fixture dx12;
+    if (const int rc = dx12.initialize(window.hwnd); rc != 0)
+        return rc;
+
+    ComPtr<ID3D12DescriptorHeap> rtv_heap;
+    {
+        D3D12_DESCRIPTOR_HEAP_DESC hdesc{};
+        hdesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hdesc.NumDescriptors = 1u;
+        hdesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+        const HRESULT hr = dx12.device->CreateDescriptorHeap(&hdesc, IID_PPV_ARGS(&rtv_heap));
+        if (FAILED(hr))
+            return fail_hr("CreateDescriptorHeap (screenshot test RTV)", hr);
+    }
+
+    auto clear_backbuffer_quadrants = [&](uint32_t width, uint32_t height) -> HRESULT {
+        HRESULT hr = dx12.wait_for_gpu();
+        if (FAILED(hr))
+            return hr;
+        const UINT bb_idx = dx12.swap_chain->GetCurrentBackBufferIndex();
+        ComPtr<ID3D12Resource> bb;
+        hr = dx12.swap_chain->GetBuffer(bb_idx, IID_PPV_ARGS(&bb));
+        if (FAILED(hr) || !bb)
+            return FAILED(hr) ? hr : E_FAIL;
+
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        dx12.device->CreateRenderTargetView(bb.Get(), nullptr, rtv);
+
+        hr = dx12.allocator->Reset();
+        if (FAILED(hr))
+            return hr;
+        hr = dx12.command_list->Reset(dx12.allocator.Get(), nullptr);
+        if (FAILED(hr))
+            return hr;
+
+        D3D12_RESOURCE_BARRIER to_rtv{};
+        to_rtv.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_rtv.Transition.pResource = bb.Get();
+        to_rtv.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        to_rtv.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
+        to_rtv.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        dx12.command_list->ResourceBarrier(1u, &to_rtv);
+
+        const LONG hw = static_cast<LONG>(width / 2u);
+        const LONG hh = static_cast<LONG>(height / 2u);
+        const LONG w = static_cast<LONG>(width);
+        const LONG h = static_cast<LONG>(height);
+        const float red[4]    = {1.0f, 0.0f, 0.0f, 1.0f};
+        const float green[4]  = {0.0f, 1.0f, 0.0f, 1.0f};
+        const float blue[4]   = {0.0f, 0.0f, 1.0f, 1.0f};
+        const float yellow[4] = {1.0f, 1.0f, 0.0f, 1.0f};
+        const D3D12_RECT tl{0, 0, hw, hh};
+        const D3D12_RECT tr{hw, 0, w, hh};
+        const D3D12_RECT bl{0, hh, hw, h};
+        const D3D12_RECT br{hw, hh, w, h};
+        dx12.command_list->ClearRenderTargetView(rtv, red, 1u, &tl);
+        dx12.command_list->ClearRenderTargetView(rtv, green, 1u, &tr);
+        dx12.command_list->ClearRenderTargetView(rtv, blue, 1u, &bl);
+        dx12.command_list->ClearRenderTargetView(rtv, yellow, 1u, &br);
+
+        D3D12_RESOURCE_BARRIER to_present{};
+        to_present.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        to_present.Transition.pResource = bb.Get();
+        to_present.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        to_present.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        to_present.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+        dx12.command_list->ResourceBarrier(1u, &to_present);
+
+        hr = dx12.command_list->Close();
+        if (FAILED(hr))
+            return hr;
+        ID3D12CommandList* lists[] = {dx12.command_list.Get()};
+        dx12.command_queue->ExecuteCommandLists(1u, lists);
+        return S_OK;
+    };
+
+    Dx12ImGuiOverlay overlay;
+    HRESULT hr = overlay.install_for(dx12.swap_chain.Get(), dx12.command_queue.Get());
+    if (FAILED(hr))
+        return fail_hr("screenshot test install_for", hr);
+
+    hr = dx12.submit_noop_list();
+    if (FAILED(hr))
+        return fail_hr("screenshot test submit_noop_list", hr);
+    hr = clear_backbuffer_quadrants(kInitialWidth, kInitialHeight);
+    if (FAILED(hr))
+        return fail_hr("screenshot test initial clear", hr);
+    hr = dx12.swap_chain->Present(0u, 0u);
+    if (FAILED(hr))
+        return fail_hr("screenshot test lazy init Present", hr);
+    if (!overlay.stats().imgui_initialized)
+        return fail("screenshot test overlay did not lazily initialize");
+
+    auto run_capture_with_presents = [&](auto&& fn, uint32_t cur_w, uint32_t cur_h)
+        -> vise::core::Dx12ScreenshotResult {
+        std::atomic<bool> done{false};
+        vise::core::Dx12ScreenshotResult out{};
+        std::thread worker([&]() {
+            out = fn();
+            done.store(true, std::memory_order_release);
+        });
+        for (int i = 0; i < 200 && !done.load(std::memory_order_acquire); ++i) {
+            if (FAILED(clear_backbuffer_quadrants(cur_w, cur_h)))
+                break;
+            if (FAILED(dx12.swap_chain->Present(0u, 0u)))
+                break;
+            if (!done.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        worker.join();
+        return out;
+    };
+
+    auto pixel_matches = [](const vise::core::Dx12ScreenshotResult& shot,
+                            uint32_t x, uint32_t y,
+                            uint8_t r, uint8_t g, uint8_t b) -> bool {
+        if (!shot.ok || x >= shot.width || y >= shot.height)
+            return false;
+        const std::size_t off = (static_cast<std::size_t>(y) * shot.width + x) * 4u;
+        if (off + 3u >= shot.rgba.size())
+            return false;
+        const auto near_u8 = [](uint8_t a, uint8_t c) noexcept {
+            const uint8_t diff = a >= c ? static_cast<uint8_t>(a - c) : static_cast<uint8_t>(c - a);
+            return diff <= 10u;
+        };
+        return near_u8(shot.rgba[off + 0u], r) &&
+               near_u8(shot.rgba[off + 1u], g) &&
+               near_u8(shot.rgba[off + 2u], b) &&
+               shot.rgba[off + 3u] == 255u;
+    };
+
+    // 1. Cropped + scaled capture (top-left Red quadrant -> 64x36, then bottom-right Yellow).
+    {
+        const auto red_crop = run_capture_with_presents([&]() {
+            return overlay.capture_backbuffer_scaled(
+                2000u, true, 0.0f, 0.0f, 0.5f, 0.5f, 64u, 36u);
+        }, kInitialWidth, kInitialHeight);
+        if (!red_crop.ok || red_crop.width != 64u || red_crop.height != 36u ||
+            red_crop.rgba.size() != 64u * 36u * 4u ||
+            !pixel_matches(red_crop, 32u, 18u, 255u, 0u, 0u)) {
+            return fail("WARP capture_backbuffer_scaled top-left red crop failed");
+        }
+
+        const auto yellow_crop = run_capture_with_presents([&]() {
+            return overlay.capture_backbuffer_scaled(
+                2000u, true, 0.5f, 0.5f, 1.0f, 1.0f, 64u, 36u);
+        }, kInitialWidth, kInitialHeight);
+        if (!yellow_crop.ok || yellow_crop.width != 64u || yellow_crop.height != 36u ||
+            !pixel_matches(yellow_crop, 32u, 18u, 255u, 255u, 0u)) {
+            return fail("WARP capture_backbuffer_scaled bottom-right yellow crop failed");
+        }
+    }
+
+    // 2. NaN / non-finite crop coordinates must safely fall back to full [0, 1] frame.
+    {
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float inf = std::numeric_limits<float>::infinity();
+        const auto nan_shot = run_capture_with_presents([&]() {
+            return overlay.capture_backbuffer_scaled(
+                2000u, true, qnan, -inf, inf, qnan, 128u, 72u);
+        }, kInitialWidth, kInitialHeight);
+        if (!nan_shot.ok || nan_shot.width != 128u || nan_shot.height != 72u ||
+            nan_shot.rgba.size() != 128u * 72u * 4u ||
+            !pixel_matches(nan_shot, 16u, 9u, 255u, 0u, 0u) ||
+            !pixel_matches(nan_shot, 112u, 9u, 0u, 255u, 0u) ||
+            !pixel_matches(nan_shot, 16u, 63u, 0u, 0u, 255u) ||
+            !pixel_matches(nan_shot, 112u, 63u, 255u, 255u, 0u)) {
+            return fail("WARP capture_backbuffer_scaled NaN/Inf crop fallback failed");
+        }
+    }
+
+    // 3. Repeated persistent readback buffer reuse + growth reallocation (small crop -> 640x360 -> 800x450).
+    {
+        for (int i = 0; i < 3; ++i) {
+            const auto small_crop = run_capture_with_presents([&]() {
+                return overlay.capture_backbuffer_scaled(
+                    2000u, true, 0.5f, 0.0f, 0.75f, 0.25f, 32u, 18u);
+            }, kInitialWidth, kInitialHeight);
+            if (!small_crop.ok || small_crop.width != 32u || small_crop.height != 18u ||
+                !pixel_matches(small_crop, 16u, 9u, 0u, 255u, 0u)) {
+                return fail("WARP persistent readback reuse (small crop) failed");
+            }
+        }
+
+        const auto full_640 = run_capture_with_presents([&]() {
+            return overlay.capture_backbuffer(2000u, true);
+        }, kInitialWidth, kInitialHeight);
+        if (!full_640.ok || full_640.width != kInitialWidth || full_640.height != kInitialHeight ||
+            !pixel_matches(full_640, 80u, 45u, 255u, 0u, 0u) ||
+            !pixel_matches(full_640, 560u, 315u, 255u, 255u, 0u)) {
+            return fail("WARP persistent readback growth to 640x360 failed");
+        }
+
+        hr = dx12.wait_for_gpu();
+        if (FAILED(hr))
+            return fail_hr("screenshot test wait_for_gpu before resize", hr);
+        hr = dx12.swap_chain->ResizeBuffers(
+            kBufferCount, kResizedWidth, kResizedHeight, DXGI_FORMAT_R8G8B8A8_UNORM, 0u);
+        if (FAILED(hr))
+            return fail_hr("screenshot test ResizeBuffers", hr);
+        hr = clear_backbuffer_quadrants(kResizedWidth, kResizedHeight);
+        if (FAILED(hr))
+            return fail_hr("screenshot test clear after resize", hr);
+        hr = dx12.swap_chain->Present(0u, 0u);
+        if (FAILED(hr))
+            return fail_hr("screenshot test Present after resize", hr);
+
+        const auto full_800 = run_capture_with_presents([&]() {
+            return overlay.capture_backbuffer(2000u, true);
+        }, kResizedWidth, kResizedHeight);
+        if (!full_800.ok || full_800.width != kResizedWidth || full_800.height != kResizedHeight ||
+            !pixel_matches(full_800, 100u, 50u, 255u, 0u, 0u) ||
+            !pixel_matches(full_800, 700u, 400u, 255u, 255u, 0u)) {
+            return fail("WARP persistent readback growth to 800x450 after ResizeBuffers failed");
+        }
+        if (const int rc = verify_device_healthy(dx12.device.Get(), "screenshot readback reuse+grow");
+            rc != 0) {
+            return rc;
+        }
+    }
+
+    // 4. Timeout sequence-mismatch protection: stale timed-out request #1 (64x36)
+    // finishing on the GPU must NOT overwrite or satisfy newer request #2 (128x72).
+    {
+        ComPtr<ID3D12Fence> blocker_fence;
+        hr = dx12.device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&blocker_fence));
+        if (FAILED(hr))
+            return fail_hr("CreateFence (screenshot seq blocker)", hr);
+        struct BlockerGuard {
+            ID3D12Fence* fence = nullptr;
+            ~BlockerGuard() {
+                if (fence != nullptr)
+                    (void)fence->Signal(1u);
+            }
+        } blocker_guard{blocker_fence.Get()};
+
+        hr = clear_backbuffer_quadrants(kResizedWidth, kResizedHeight);
+        if (FAILED(hr))
+            return fail_hr("screenshot seq test clear", hr);
+        hr = dx12.wait_for_gpu();
+        if (FAILED(hr))
+            return fail_hr("screenshot seq test wait_for_gpu", hr);
+        hr = dx12.command_queue->Wait(blocker_fence.Get(), 1u);
+        if (FAILED(hr))
+            return fail_hr("screenshot seq test command_queue->Wait", hr);
+
+        std::atomic<bool> req1_entered{false};
+        std::atomic<bool> req2_entered{false};
+        std::atomic<bool> req2_done{false};
+        vise::core::Dx12ScreenshotResult res1{};
+        vise::core::Dx12ScreenshotResult res2{};
+
+        std::thread cap_thread([&]() {
+            req1_entered.store(true, std::memory_order_release);
+            res1 = overlay.capture_backbuffer_scaled(
+                120u, true, 0.0f, 0.0f, 1.0f, 1.0f, 64u, 36u);
+            req2_entered.store(true, std::memory_order_release);
+            res2 = overlay.capture_backbuffer_scaled(
+                2000u, true, 0.0f, 0.0f, 1.0f, 1.0f, 128u, 72u);
+            req2_done.store(true, std::memory_order_release);
+        });
+
+        std::thread release_thread([&]() {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+            while (!req2_entered.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            // Allow request #2 to enqueue seq=2 before releasing stalled GPU work for seq=1.
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            (void)blocker_fence->Signal(1u);
+        });
+
+        const auto enter_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!req1_entered.load(std::memory_order_acquire) &&
+               std::chrono::steady_clock::now() < enter_deadline) {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+        // Present #1 picks up seq=1, stalls on blocker_fence until seq=2 is queued,
+        // then completes seq=1 and silently discards its stale 64x36 result.
+        hr = dx12.swap_chain->Present(0u, 0u);
+        if (FAILED(hr)) {
+            (void)blocker_fence->Signal(1u);
+            release_thread.join();
+            cap_thread.join();
+            return fail_hr("screenshot seq test Present #1", hr);
+        }
+
+        for (int i = 0; i < 200 && !req2_done.load(std::memory_order_acquire); ++i) {
+            hr = clear_backbuffer_quadrants(kResizedWidth, kResizedHeight);
+            if (FAILED(hr))
+                break;
+            hr = dx12.swap_chain->Present(0u, 0u);
+            if (FAILED(hr))
+                break;
+            if (!req2_done.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        release_thread.join();
+        cap_thread.join();
+        blocker_guard.fence = nullptr;
+        hr = dx12.wait_for_gpu();
+        if (FAILED(hr))
+            return fail_hr("screenshot seq test post wait_for_gpu", hr);
+
+        if (res1.ok)
+            return fail("timed-out screenshot request #1 unexpectedly succeeded while GPU was stalled");
+        if (!res2.ok || res2.width != 128u || res2.height != 72u ||
+            res2.rgba.size() != 128u * 72u * 4u) {
+            return fail("screenshot request #2 did not receive its own 128x72 frame (stale seq mismatch)");
+        }
+        if (const int rc = verify_device_healthy(dx12.device.Get(), "screenshot seq mismatch");
+            rc != 0) {
+            return rc;
+        }
+    }
+
+    // 5. Concurrent ScopedActiveOverlayCapture + Dx12OverlayCaptureBarrier teardown &
+    // cancel_pending_screenshots() wakeup: zero deadlock, prompt wakeup, zero UAF.
+    {
+        std::mutex barrier_mutex;
+        std::condition_variable barrier_cv;
+        Dx12ImGuiOverlay* published_overlay = nullptr;
+        bool stopping = false;
+        uint32_t in_flight = 0u;
+        const vise::core::Dx12OverlayCaptureBarrier barrier{
+            &barrier_mutex, &barrier_cv, &published_overlay, &stopping, &in_flight};
+        barrier.publish(&overlay);
+
+        constexpr uint32_t kWorkers = 4u;
+        std::atomic<uint32_t> entered{0u};
+        std::atomic<uint32_t> exited{0u};
+        std::atomic<uint32_t> unexpected_ok{0u};
+        std::vector<std::thread> workers;
+        workers.reserve(kWorkers);
+        for (uint32_t i = 0u; i < kWorkers; ++i) {
+            workers.emplace_back([&]() {
+                vise::core::ScopedActiveOverlayCapture guard(barrier);
+                if (!guard)
+                    return;
+                entered.fetch_add(1u, std::memory_order_release);
+                const auto shot = guard.get()->capture_backbuffer_scaled(
+                    5000u, true, 0.0f, 0.0f, 1.0f, 1.0f, 64u, 36u);
+                if (shot.ok)
+                    unexpected_ok.fetch_add(1u, std::memory_order_relaxed);
+                exited.fetch_add(1u, std::memory_order_release);
+            });
+        }
+
+        const auto enter_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (entered.load(std::memory_order_acquire) < kWorkers &&
+               std::chrono::steady_clock::now() < enter_deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        const auto teardown_start = std::chrono::steady_clock::now();
+        barrier.begin_teardown_and_drain(overlay, "test teardown");
+        const auto teardown_elapsed = std::chrono::steady_clock::now() - teardown_start;
+
+        // Every in-flight capture must have returned BEFORE begin_teardown_and_drain() returned
+        // (and before uninstall() / ~Dx12ImGuiOverlay() can execute).
+        const uint32_t entered_now = entered.load(std::memory_order_acquire);
+        const uint32_t exited_now = exited.load(std::memory_order_acquire);
+        const bool barrier_clean = (published_overlay == nullptr) && stopping && (in_flight == 0u);
+
+        // Late callers must be rejected immediately once stopping is set.
+        vise::core::ScopedActiveOverlayCapture late_guard(barrier);
+        const bool late_rejected = !late_guard;
+
+        // Uninstall while threads are still unjoined proves zero UAF on overlay.
+        overlay.uninstall();
+        // Idempotent second drain after uninstall must not block.
+        barrier.begin_teardown_and_drain(overlay, "idempotent second teardown");
+
+        for (auto& t : workers)
+            t.join();
+
+        if (entered_now != kWorkers || exited_now != kWorkers)
+            return fail("in-flight capture barrier returned while capture threads were still active");
+        if (!barrier_clean || !late_rejected || unexpected_ok.load() != 0u)
+            return fail("capture barrier teardown state or late-caller rejection mismatch");
+        if (teardown_elapsed >= std::chrono::milliseconds(1500))
+            return fail("cancel_pending_screenshots() did not promptly wake blocked capture threads");
+        if (const int rc = verify_device_healthy(dx12.device.Get(), "screenshot teardown barrier");
+            rc != 0) {
+            return rc;
+        }
+    }
+
+    std::printf("VISE DX12 WARP screenshot capture: crop/scale, NaN fallback, "
+                "persistent readback reuse/growth, stale-seq rejection, and "
+                "concurrent teardown barrier passed\n");
+    return 0;
+#endif
+}
+
 // A canvas keeps one upload buffer while the GPU keeps up. It gets another one only when a new
 // picture arrives while every buffer it has is still read by a frame in flight.
 int test_canvas_upload_buffers(Dx12ImGuiOverlay& overlay, WarpDx12Fixture& dx12, PluginTestState& state)
@@ -1066,6 +1478,8 @@ int run()
     if (const int rc = test_present_reentrancy(); rc != 0)
         return rc;
     if (const int rc = test_swapchain_edge_policy(); rc != 0)
+        return rc;
+    if (const int rc = test_warp_screenshot_capture_and_concurrency(); rc != 0)
         return rc;
 
     const std::filesystem::path plugin_path(ui_fixture_path);
@@ -1345,6 +1759,21 @@ int run()
         return fail_hr("Dx12ImGuiOverlay::install(true)", hr);
     if (!overlay.installed())
         return fail("overlay reported not installed after install()");
+    {
+        // While the external HUD stands in for an idle overlay, new canvases stay the overlay's,
+        // so they still draw when it presents again.
+        using namespace vise::core;
+        ExternalHudBuffer& hud = external_hud_buffer();
+        const ExternalHudMode mode = hud.mode();
+        hud.set_mode(ExternalHudMode::external_active);
+        const ViseUiDrawBridge bridge = make_imgui_ui_draw_bridge();
+        const uint32_t id = bridge.create_canvas(bridge.ctx, 8u, 8u);
+        const bool external = external_hud_has_canvas(id);
+        bridge.destroy_canvas(bridge.ctx, id);
+        hud.set_mode(mode);
+        if (id == 0u || external)
+            return fail("an installed overlay must own the canvases made while it is idle");
+    }
     if (overlay.stats().imgui_initialized)
         return fail("ImGui should not initialize before Present + ExecuteCommandLists");
 

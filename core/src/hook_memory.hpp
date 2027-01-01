@@ -106,6 +106,7 @@ public:
     DWORD first_skipped_tid() const noexcept { return skipped_count_ ? skipped_ids_[0] : 0u; }
 
 private:
+    bool suspend_once() noexcept;
     bool suspend_one(DWORD pid, DWORD id) noexcept;
 
     struct SuspendedThread {

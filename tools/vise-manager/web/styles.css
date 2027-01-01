@@ -2297,6 +2297,12 @@ select.ctrl-input.ctrl-xs {
   color: var(--warn);
   overflow-wrap: anywhere;
 }
+.pref-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 :lang(zh) .nav-tab,
 :lang(zh) .ob-kicker,
 :lang(zh) .hero-kicker,
@@ -2332,6 +2338,10 @@ select.ctrl-input.ctrl-xs {
 [dir="rtl"] .mod-group-row.expanded .mod-chev-ic { transform: rotate(90deg); }
 [dir="rtl"] .page.active { animation-name: pageInLeft; }
 [dir="rtl"] .page.active.from-left { animation-name: pageInRight; }
+.path-ltr {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
 [dir="rtl"] .log-line,
 [dir="rtl"] .mono-path,
 [dir="rtl"] .code-editor,

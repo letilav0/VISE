@@ -505,6 +505,20 @@ void draw_utf8_text(ImDrawList* dl, ImFont* font, float font_size, ImVec2 pos, I
 
 } // namespace
 
+void measure_utf8_text_size(ImFont* font, float font_size, const char* text,
+                            float& out_w, float& out_h,
+                            float wrap_w, const FallbackGlyphProvider* fb) {
+    const ImVec2 sz = measure_utf8_text(font, font_size, text, wrap_w, fb);
+    out_w = sz.x;
+    out_h = sz.y;
+}
+
+void draw_utf8_text_at(ImDrawList* dl, ImFont* font, float font_size,
+                       float x, float y, std::uint32_t col, const char* text,
+                       float wrap_w, const FallbackGlyphProvider* fb) {
+    draw_utf8_text(dl, font, font_size, ImVec2(x, y), static_cast<ImU32>(col), text, wrap_w, fb);
+}
+
 void localize_menu_page(MenuPage& page, const MenuI18n& i18n) {
     if (!page.subtitle.empty()) {
         page.subtitle = i18n.translate(page.subtitle);
@@ -4403,15 +4417,25 @@ void MenuUi::render(ImDrawList* dl, float screen_w, float screen_h,
         // The filtered selection is authoritative. Never display the previous
         // row's image while the current picture is still loading.
         const MenuRow* selected = selected_row();
-        const bool suppress_stock_fallback_on_3d_preset =
+        art::Picture resolved_pic = selected ? selected->picture : art::Picture{};
+        if (selected &&
+            selected->hover_preview.kind == HoverPreviewKind::Vehicle &&
+            selected->hover_preview.variant != 0u) {
+            // Re-resolve live so freshly auto-snapped or studio-captured preset
+            // thumbnails show up on the very next frame without a page rebuild.
+            resolved_pic = art::vehicle_preset(
+                selected->hover_preview.hash, selected->hover_preview.variant);
+        }
+        const bool suppress_mismatched_base_on_3d_preset =
             settings_.live_hover_previews && selected &&
             selected->hover_preview.kind == HoverPreviewKind::Vehicle &&
             selected->hover_preview.variant != 0u &&
-            selected->picture.badge != nullptr;
+            resolved_pic.badge != nullptr &&
+            std::strcmp(resolved_pic.badge, "BASE MODEL") == 0;
         if (settings_.picture_previews && !text_input_active_ && selected &&
-            !suppress_stock_fallback_on_3d_preset &&
-            (selected->picture.key || selected->picture.style == art::Style::Paint)) {
-            const auto& pic = selected->picture;
+            !suppress_mismatched_base_on_3d_preset &&
+            (resolved_pic.key || resolved_pic.style == art::Style::Paint)) {
+            const auto& pic = resolved_pic;
             const float gap = snap_px(12.0f * ui_scale);
             const float left_space = menu_x - 2.0f * gap;
             const float right_space = screen_w - menu_x - menu_w - 2.0f * gap;

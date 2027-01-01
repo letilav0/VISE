@@ -1016,6 +1016,106 @@ bool convert_dxgi_rows_to_rgba8(const uint8_t* src,
     return true;
 }
 
+bool convert_and_downscale_dxgi_rows_to_rgba8(const uint8_t* src,
+                                              std::size_t src_bytes,
+                                              uint32_t src_width,
+                                              uint32_t src_height,
+                                              uint32_t row_pitch,
+                                              DevBridgePixelFormat format,
+                                              uint32_t dst_width,
+                                              uint32_t dst_height,
+                                              std::vector<uint8_t>& out_rgba)
+{
+    out_rgba.clear();
+    if (src == nullptr || src_width == 0u || src_height == 0u ||
+        dst_width == 0u || dst_height == 0u ||
+        src_width > kMaxImageExtent || src_height > kMaxImageExtent ||
+        dst_width > kMaxImageExtent || dst_height > kMaxImageExtent ||
+        static_cast<uint64_t>(dst_width) * static_cast<uint64_t>(dst_height) > kMaxImagePixels) {
+        return false;
+    }
+
+    const uint32_t bpp = (format == DevBridgePixelFormat::r16g16b16a16_float) ? 8u : 4u;
+    const uint64_t min_row_bytes = static_cast<uint64_t>(src_width) * static_cast<uint64_t>(bpp);
+    if (static_cast<uint64_t>(row_pitch) < min_row_bytes)
+        return false;
+    const uint64_t needed_bytes =
+        static_cast<uint64_t>(src_height - 1u) * static_cast<uint64_t>(row_pitch) + min_row_bytes;
+    if (needed_bytes > static_cast<uint64_t>(src_bytes))
+        return false;
+
+    auto decode_px = [&](uint32_t sx, uint32_t sy, uint32_t& r, uint32_t& g, uint32_t& b) noexcept {
+        r = 0u;
+        g = 0u;
+        b = 0u;
+        const uint8_t* row = src + static_cast<std::size_t>(sy) * static_cast<std::size_t>(row_pitch);
+        switch (format) {
+        case DevBridgePixelFormat::rgba8_unorm: {
+            const uint8_t* p = row + static_cast<std::size_t>(sx) * 4u;
+            r = p[0]; g = p[1]; b = p[2];
+            break;
+        }
+        case DevBridgePixelFormat::bgra8_unorm: {
+            const uint8_t* p = row + static_cast<std::size_t>(sx) * 4u;
+            r = p[2]; g = p[1]; b = p[0];
+            break;
+        }
+        case DevBridgePixelFormat::r10g10b10a2_unorm: {
+            uint32_t packed = 0u;
+            std::memcpy(&packed, row + static_cast<std::size_t>(sx) * 4u, sizeof(packed));
+            r = ((packed & 0x3FFu) * 255u + 511u) / 1023u;
+            g = (((packed >> 10u) & 0x3FFu) * 255u + 511u) / 1023u;
+            b = (((packed >> 20u) & 0x3FFu) * 255u + 511u) / 1023u;
+            break;
+        }
+        case DevBridgePixelFormat::r16g16b16a16_float: {
+            uint16_t h[4]{};
+            std::memcpy(h, row + static_cast<std::size_t>(sx) * 8u, sizeof(h));
+            r = hdr_linear_to_srgb8(half_to_float(h[0]));
+            g = hdr_linear_to_srgb8(half_to_float(h[1]));
+            b = hdr_linear_to_srgb8(half_to_float(h[2]));
+            break;
+        }
+        }
+    };
+
+    out_rgba.resize(static_cast<std::size_t>(dst_width) * static_cast<std::size_t>(dst_height) * 4u);
+    const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_width);
+    const float scale_y = static_cast<float>(src_height) / static_cast<float>(dst_height);
+    const uint32_t max_sx = src_width - 1u;
+    const uint32_t max_sy = src_height - 1u;
+
+    // 2x2 stratified box taps per output pixel: crisp anti-aliased downscaling straight
+    // from mapped GPU readback memory with ~64x less memory traffic than full-4K readback.
+    for (uint32_t dy = 0u; dy < dst_height; ++dy) {
+        const float fy0 = (static_cast<float>(dy) + 0.25f) * scale_y;
+        const float fy1 = (static_cast<float>(dy) + 0.75f) * scale_y;
+        const uint32_t sy0 = std::min(max_sy, static_cast<uint32_t>(fy0));
+        const uint32_t sy1 = std::min(max_sy, static_cast<uint32_t>(fy1));
+        uint8_t* dst_row = out_rgba.data() + static_cast<std::size_t>(dy) * static_cast<std::size_t>(dst_width) * 4u;
+        for (uint32_t dx = 0u; dx < dst_width; ++dx) {
+            const float fx0 = (static_cast<float>(dx) + 0.25f) * scale_x;
+            const float fx1 = (static_cast<float>(dx) + 0.75f) * scale_x;
+            const uint32_t sx0 = std::min(max_sx, static_cast<uint32_t>(fx0));
+            const uint32_t sx1 = std::min(max_sx, static_cast<uint32_t>(fx1));
+            uint32_t r0 = 0u, g0 = 0u, b0 = 0u;
+            uint32_t r1 = 0u, g1 = 0u, b1 = 0u;
+            uint32_t r2 = 0u, g2 = 0u, b2 = 0u;
+            uint32_t r3 = 0u, g3 = 0u, b3 = 0u;
+            decode_px(sx0, sy0, r0, g0, b0);
+            decode_px(sx1, sy0, r1, g1, b1);
+            decode_px(sx0, sy1, r2, g2, b2);
+            decode_px(sx1, sy1, r3, g3, b3);
+            const std::size_t off = static_cast<std::size_t>(dx) * 4u;
+            dst_row[off + 0u] = static_cast<uint8_t>((r0 + r1 + r2 + r3 + 2u) >> 2u);
+            dst_row[off + 1u] = static_cast<uint8_t>((g0 + g1 + g2 + g3 + 2u) >> 2u);
+            dst_row[off + 2u] = static_cast<uint8_t>((b0 + b1 + b2 + b3 + 2u) >> 2u);
+            dst_row[off + 3u] = 255u;
+        }
+    }
+    return true;
+}
+
 bool downscale_rgba8(const uint8_t* src_rgba,
                      uint32_t src_w,
                      uint32_t src_h,

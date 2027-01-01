@@ -31,6 +31,7 @@ private:
     Picture pending_{};
     bool stopping_ = false;
     bool unavailable_ = false;
+    bool ttpf_ready_ = false;
     std::thread worker_;
 };
 } // namespace vise_menu::art

@@ -11,8 +11,8 @@
  * code did not verify for this build) answers VISE_ERR_NOT_SUPPORTED.
  *
  * Rules that hold for every call:
- *  - Call only on the game's script thread (the thread VISE ticks on, inside
- *    a script). Calls from the render/UI thread are refused with
+ *  - Unless explicitly allowed below, call only on the game's script thread
+ *    (inside a script). Calls from the render/UI thread are refused with
  *    VISE_ERR_UNAVAILABLE, never queued or run late.
  *  - Text is NUL-terminated UTF-8, at most 255 bytes, no control characters.
  *  - A fault in the game's code turns the affected surface off until the game
@@ -303,6 +303,8 @@ typedef struct vise_gameui_prompt_stack_v1 {
     uint32_t reserved;
     uint32_t hashes[16];
 } vise_gameui_prompt_stack_v1;
+
+typedef void (VISE_CALL* vise_gameui_settings_page_closed_fn)(void* user, uint32_t page_id);
 
 /* Row kinds for native Settings Pages (settings_page_row_add). */
 enum {
@@ -1021,6 +1023,9 @@ typedef struct vise_gameui_api_v1 {
         int32_t* out_int_value,
         float* out_float_value,
         int32_t* out_changed);
+    /* VISE_OK means the open request was accepted. The game may build the
+     * screen later. A request that never activates has no close event.
+     * A later selection can retry with the same page_id. */
     vise_status_t (VISE_CALL* settings_page_open)(
         void* ctx,
         uint32_t page_id);
@@ -1121,6 +1126,17 @@ typedef struct vise_gameui_api_v1 {
      * reports it. */
     vise_status_t (VISE_CALL* settings_row_needs)(
         void* ctx, uint32_t id, uint32_t other_id, uint32_t choice_mask);
+
+    /* Check size before use. Register or replace one callback per page. NULL
+     * unregisters it. Called synchronously on the UI path once per exit, even
+     * while paused. settings_page_is_open reports false. settings_page_row_poll
+     * and settings_page_destroy are safe here. Destruction silently unregisters.
+     * Before unloading or freeing user, unregister every affected page outside
+     * the callback. Each call clears only that page's registration and waits
+     * for all in-flight close callbacks. If all pages were already destroyed,
+     * unregister the last registered ID to wait even on VISE_ERR_NOT_FOUND. */
+    vise_status_t (VISE_CALL* on_settings_page_closed)(
+        void* ctx, uint32_t page_id, vise_gameui_settings_page_closed_fn callback, void* user);
 } vise_gameui_api_v1;
 
 #ifdef __cplusplus

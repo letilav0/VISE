@@ -1,5 +1,7 @@
 #include <vise/log_writer.hpp>
 
+#include <array>
+#include <cstdint>
 #include <utility>
 
 #if defined(_WIN32)
@@ -36,6 +38,12 @@ bool LogWriter::open(const std::filesystem::path& path)
     close();
     try {
         stream_.open(path, std::ios::out | std::ios::trunc | std::ios::binary);
+        if (!stream_.is_open())
+            return false;
+        // The crash handler appends through a handle of its own, so this stream
+        // has to write at the end as well or it overwrites the crash line.
+        stream_.close();
+        stream_.open(path, std::ios::out | std::ios::app | std::ios::binary);
         if (!stream_.is_open())
             return false;
         {
@@ -235,12 +243,12 @@ void LogWriter::run() noexcept
     landed_.notify_all();
 }
 
-void LogWriter::flush_queued_now(std::string_view crash_line) noexcept
+bool LogWriter::flush_queued_now(std::string_view crash_line) noexcept
 {
 #if defined(_WIN32)
     HANDLE handle = static_cast<HANDLE>(crash_handle_);
     if (handle == nullptr)
-        return;
+        return false;
     try {
         // The writer thread may be in the middle of its own write; give it a
         // moment so the crash lines keep their order behind the earlier batch.
@@ -249,7 +257,7 @@ void LogWriter::flush_queued_now(std::string_view crash_line) noexcept
         // try_lock: a crash inside write_line itself would otherwise deadlock
         // on the queue's own lock.
         if (!mutex_.try_lock())
-            return;
+            return false;
         std::string out;
         const uint64_t upto = queued_;
         out.swap(pending_);
@@ -260,19 +268,24 @@ void LogWriter::flush_queued_now(std::string_view crash_line) noexcept
             out.push_back('\n');
         }
         if (out.empty())
-            return;
+            return true;
         DWORD written = 0;
-        (void)WriteFile(handle, out.data(), static_cast<DWORD>(out.size()), &written, nullptr);
+        const bool landed =
+            WriteFile(handle, out.data(), static_cast<DWORD>(out.size()), &written, nullptr) != 0 &&
+            static_cast<std::size_t>(written) == out.size();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (written_ < upto)
                 written_ = upto;
         }
         landed_.notify_all();
+        return landed;
     } catch (...) {
     }
+    return false;
 #else
     (void)crash_line;
+    return false;
 #endif
 }
 
@@ -364,15 +377,65 @@ std::size_t describe_crash(EXCEPTION_POINTERS* info, char* out, std::size_t size
     return used;
 }
 
+// The handler runs before all others and also sees the faults that they handle:
+// some runners execute console instructions by catching the illegal instruction,
+// more than a thousand times a second, and guarded reads fault on purpose. A
+// synchronous write for each of them stalls the game, so a fault that keeps
+// happening at an address is reported once, and again after a quiet time.
+constexpr std::uint64_t fault_quiet_ms = 10'000;
+
+struct SeenFault {
+    std::atomic<std::uint64_t> fault{0};
+    std::atomic<std::uint64_t> seen_at{0};
+};
+constinit std::array<SeenFault, 256> g_seen_faults{};
+
+// The entry of a fault that has to be reported, or null if it was a moment ago.
+SeenFault* claim_report(const EXCEPTION_RECORD& record, std::uint64_t& claimed_at) noexcept
+{
+    const std::uint64_t now = GetTickCount64();
+    const std::uint64_t fault = (static_cast<std::uint64_t>(record.ExceptionCode) << 48u) ^
+                                reinterpret_cast<uintptr_t>(record.ExceptionAddress);
+    const auto was_quiet = [now](std::uint64_t seen_at) { return seen_at == 0u || seen_at + fault_quiet_ms <= now; };
+    for (SeenFault& entry : g_seen_faults) {
+        std::uint64_t known = entry.fault.load(std::memory_order_relaxed);
+        if (known == 0u && entry.fault.compare_exchange_strong(known, fault, std::memory_order_relaxed))
+            known = fault;
+        // Of several threads with the same fault, only one gets the old time.
+        if (known == fault) {
+            if (!was_quiet(entry.seen_at.exchange(now, std::memory_order_relaxed)))
+                return nullptr;
+            claimed_at = now;
+            return &entry;
+        }
+    }
+    // The table is full, so one that has been quiet makes room.
+    for (SeenFault& entry : g_seen_faults) {
+        std::uint64_t seen_at = entry.seen_at.load(std::memory_order_relaxed);
+        if (was_quiet(seen_at) && entry.seen_at.compare_exchange_strong(seen_at, now, std::memory_order_relaxed)) {
+            entry.fault.store(fault, std::memory_order_relaxed);
+            claimed_at = now;
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
 LONG CALLBACK crash_vectored_handler(EXCEPTION_POINTERS* info) noexcept
 {
     try {
         if (info != nullptr && info->ExceptionRecord != nullptr &&
             crash_code_wants_flush(info->ExceptionRecord->ExceptionCode)) {
-            char line[512]{};
-            const std::size_t length = describe_crash(info, line, sizeof line);
-            if (LogWriter* writer = g_crash_writer.load(std::memory_order_acquire))
-                writer->flush_queued_now(std::string_view(line, length));
+            std::uint64_t claimed_at = 0u;
+            if (SeenFault* const entry = claim_report(*info->ExceptionRecord, claimed_at)) {
+                char line[512]{};
+                const std::size_t length = describe_crash(info, line, sizeof line);
+                LogWriter* const writer = g_crash_writer.load(std::memory_order_acquire);
+                if (writer == nullptr || !writer->flush_queued_now(std::string_view(line, length))) {
+                    std::uint64_t expected = claimed_at;
+                    (void)entry->seen_at.compare_exchange_strong(expected, 0u, std::memory_order_relaxed);
+                }
+            }
         }
     } catch (...) {
     }

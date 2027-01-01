@@ -130,15 +130,15 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_BINARY_DIR}/runner-files-fixture"
             "${CMAKE_CURRENT_BINARY_DIR}/fake-tequila/tequila_native.dll")
         set_tests_properties(vise.offline.textures_runner_files_tequila PROPERTIES TIMEOUT 15)
-        foreach(native_name IN ITEMS darner suspect)
+        foreach(runner_dll IN ITEMS darner_native suspect_native vesper_engine)
             add_custom_command(TARGET vise_textures_fake_runner POST_BUILD
-                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/fake-${native_name}"
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/fake-${runner_dll}"
                 COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:vise_textures_fake_runner>
-                    "${CMAKE_CURRENT_BINARY_DIR}/fake-${native_name}/${native_name}_native.dll")
-            add_test(NAME vise.offline.textures_runner_files_${native_name} COMMAND vise_textures_runner_files_tests
+                    "${CMAKE_CURRENT_BINARY_DIR}/fake-${runner_dll}/${runner_dll}.dll")
+            add_test(NAME vise.offline.textures_runner_files_${runner_dll} COMMAND vise_textures_runner_files_tests
                 "${CMAKE_CURRENT_BINARY_DIR}/runner-files-fixture"
-                "${CMAKE_CURRENT_BINARY_DIR}/fake-${native_name}/${native_name}_native.dll")
-            set_tests_properties(vise.offline.textures_runner_files_${native_name} PROPERTIES TIMEOUT 15)
+                "${CMAKE_CURRENT_BINARY_DIR}/fake-${runner_dll}/${runner_dll}.dll")
+            set_tests_properties(vise.offline.textures_runner_files_${runner_dll} PROPERTIES TIMEOUT 15)
         endforeach()
 
         add_executable(vise_textures_native_bridge_tests tests/native_bridge_tests.cpp

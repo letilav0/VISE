@@ -337,6 +337,9 @@ struct DeferredDonor {
     uint16_t raw_entry_idx = 0u;
     uint32_t str_index = 0u;
     uint32_t tries = 0u;
+    // StreamIndex::texture_donor_cancels(stream_path) when the request was made: a
+    // request made before a cancel is neither queued again nor committed.
+    uint64_t cancels = 0u;
 };
 inline constexpr uint32_t kDonorTries = 300u;
 
@@ -1244,27 +1247,55 @@ public:
         return it->second;
     }
 
+    // How many times the stream file's donor was cancelled: a new DeferredDonor takes it.
+    [[nodiscard]] uint64_t texture_donor_cancels(const std::string& stream_path) const {
+        std::lock_guard lock(donor_mutex_);
+        const auto it = donor_cancels_.find(stream_path);
+        return it == donor_cancels_.end() ? 0u : it->second;
+    }
+
+    // Queues a retry, unless the request was cancelled since it was made (a retry taken
+    // off the queue before a cancel is not queued again).
     void defer_texture_donor(DeferredDonor d) {
-        std::unique_lock lock(mutex_);
+        std::lock_guard lock(donor_mutex_);
+        if (cancelled_locked(d)) {
+            return;
+        }
         deferred_donors_.push_back(std::move(d));
     }
 
     [[nodiscard]] std::vector<DeferredDonor> take_deferred_donors() {
-        std::unique_lock lock(mutex_);
+        std::lock_guard lock(donor_mutex_);
         std::vector<DeferredDonor> out;
         out.swap(deferred_donors_);
         return out;
     }
 
-    // The stream file now replaces a stock asset (mount intercept): it keeps that
-    // asset's list, and a donor still waiting for it is dropped.
+    // Runs `commit` (the donor's list for the slot; no game call) unless the request was
+    // cancelled since it was made. cancel_texture_donor takes the same lock, so a
+    // replacement that cancels before it saves its stock list always has the last word.
+    template <typename Commit>
+    bool commit_texture_donor(const DeferredDonor& d, Commit&& commit) {
+        std::lock_guard lock(donor_mutex_);
+        if (cancelled_locked(d)) {
+            return false;
+        }
+        std::forward<Commit>(commit)();
+        return true;
+    }
+
+    // The stream file now replaces a stock asset (mount intercept, late replacement): it
+    // keeps that asset's list. A donor still waiting for it is dropped, and one a retry
+    // has already taken off the queue is neither queued again nor committed. Call it
+    // before saving the stock list.
     void cancel_texture_donor(const std::string& stream_path) {
-        std::unique_lock lock(mutex_);
+        std::lock_guard lock(donor_mutex_);
         std::erase_if(deferred_donors_, [&](const DeferredDonor& d) { return d.stream_path == stream_path; });
+        ++donor_cancels_[stream_path];
     }
 
     [[nodiscard]] bool has_deferred_donors() const {
-        std::shared_lock lock(mutex_);
+        std::lock_guard lock(donor_mutex_);
         return !deferred_donors_.empty();
     }
 
@@ -1430,7 +1461,16 @@ private:
     std::unordered_map<StreamHash32Key, std::size_t, StreamHash32KeyHash> hash32_map_{};
     std::unordered_map<StreamHash64Key, std::size_t, StreamHash64KeyHash> hash64_map_{};
     std::unordered_map<std::string, TextureDonor> donors_{};
+    // Donor retries and cancels, apart from mutex_: never held across a game call, never
+    // with mutex_.
+    mutable std::mutex donor_mutex_{};
     std::vector<DeferredDonor> deferred_donors_{};
+    std::unordered_map<std::string, uint64_t> donor_cancels_{};
+
+    [[nodiscard]] bool cancelled_locked(const DeferredDonor& d) const {
+        const auto it = donor_cancels_.find(d.stream_path);
+        return (it == donor_cancels_.end() ? 0u : it->second) != d.cancels;
+    }
     StreamScanStats last_stats_{};
     std::filesystem::path stream_root_{};
 
@@ -1986,10 +2026,11 @@ public:
         const bool ok = backend_->call_register_streaming_file(effective_handle, out_str_index);
         if (intercepted && index_ != nullptr) {
             if (ok && valid_stream_index(out_str_index)) {
+                // Before the stock list is saved: a donor retry in flight cannot commit after it.
+                index_->cancel_texture_donor(matched_path);
                 if (has_stock_texture_list(matched_type_id) && stock_collection != nullptr) {
                     backend_->preserve_stock_texture_list(out_str_index, handle, stock_collection);
                 }
-                index_->cancel_texture_donor(matched_path);
                 index_->mark_entry_state_if_generation(
                     matched_gen, matched_entry_idx, StreamEntryState::InterceptedAtMount, out_str_index);
                 index_->record_mount_intercept();
@@ -2069,6 +2110,8 @@ public:
                              kNoStockNumberReason);
                     return true;
                 }
+                // Before registering: a cancel from a mount intercept meanwhile reaches the request.
+                const uint64_t donor_cancels = index_->texture_donor_cancels(entry.local_utf8_path);
                 uint32_t new_str_index = kInvalidStrIndex;
                 const char* reason = nullptr;
                 const auto result = register_numbered_addon(
@@ -2096,11 +2139,13 @@ public:
                 ++summary.addons_registered;
                 emit_log(StreamEventKind::RegisteredAddon, entry.local_utf8_path.c_str(),
                          "registered brand-new add-on streaming asset under its number");
-                give_donor_texture_list(entry, new_str_index);
+                give_donor_texture_list(entry, new_str_index, donor_cancels);
                 return false;
             }
 
             if (plan.action == StreamSyncAction::RegisterAddon) {
+                // Before registering: a cancel from a mount intercept meanwhile reaches the request.
+                const uint64_t donor_cancels = index_->texture_donor_cancels(entry.local_utf8_path);
                 uint32_t new_str_index = kInvalidStrIndex;
                 if (backend_->call_register_streaming_file(
                         static_cast<uint32_t>(entry.raw_entry_idx), new_str_index) &&
@@ -2112,7 +2157,7 @@ public:
                     emit_log(StreamEventKind::RegisteredAddon,
                              entry.local_utf8_path.c_str(),
                              "registered brand-new add-on streaming asset");
-                    give_donor_texture_list(entry, new_str_index);
+                    give_donor_texture_list(entry, new_str_index, donor_cancels);
                 } else {
                     index_->mark_entry_state_if_generation(gen, i, StreamEntryState::Failed);
                     ++summary.failures;
@@ -2216,15 +2261,20 @@ private:
             emit_log(StreamEventKind::SyncError, d.stream_path.c_str(), detail.c_str());
             return DonorOutcome::Failed;
         }
-        backend_->preserve_stock_texture_list(d.str_index, handle, collection);
+        // A replacement that cancelled the request since keeps its stock list.
+        if (!index_->commit_texture_donor(
+                d, [&] { backend_->preserve_stock_texture_list(d.str_index, handle, collection); })) {
+            return DonorOutcome::None;
+        }
         const std::string detail = "took the texture list of '" + donor->label + "'";
         emit_log(StreamEventKind::TextureList, d.stream_path.c_str(), detail.c_str());
         return DonorOutcome::Taken;
     }
 
-    void give_donor_texture_list(const StreamEntry& entry, uint32_t new_str_index) {
-        (void)give_donor_texture_list(
-            DeferredDonor{entry.local_utf8_path, entry.file_type_id, entry.raw_entry_idx, new_str_index, 0u});
+    // `cancels`: texture_donor_cancels() read before the model was registered.
+    void give_donor_texture_list(const StreamEntry& entry, uint32_t new_str_index, uint64_t cancels) {
+        (void)give_donor_texture_list(DeferredDonor{entry.local_utf8_path, entry.file_type_id, entry.raw_entry_idx,
+                                                    new_str_index, 0u, cancels});
     }
 
     void emit_log(StreamEventKind kind, const char* path, const char* detail) const noexcept {

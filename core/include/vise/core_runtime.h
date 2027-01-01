@@ -120,6 +120,35 @@ VISE_CORE_API vise_status_t VISE_CALL vise_world_map_variant_v1(
 /* Reports whether a VISE overlay/menu is currently open and capturing input. */
 VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open);
 
+/* Captures one RGBA8 frame from the active DX12 backbuffer (pre_overlay != 0
+ * captures before the DX12 ImGui overlay renders). Allocates *out_rgba inside
+ * vise_core.dll; caller must release it via vise_core_free_capture_v1.
+ * Returns 1 on success, 0 when unavailable or timed out. Never call on the
+ * DX12 Present thread. */
+VISE_CORE_API int VISE_CALL vise_core_capture_game_frame_v1(
+    uint32_t timeout_ms,
+    int32_t pre_overlay,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint8_t** out_rgba,
+    uint32_t* out_rgba_bytes);
+/* Fast cropped + downscaled variant: copies only the normalized crop box into a
+ * persistent readback buffer and downscales straight to dst_width x dst_height RGBA8. */
+VISE_CORE_API int VISE_CALL vise_core_capture_game_frame_scaled_v1(
+    uint32_t timeout_ms,
+    int32_t pre_overlay,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint8_t** out_rgba,
+    uint32_t* out_rgba_bytes);
+VISE_CORE_API void VISE_CALL vise_core_free_capture_v1(uint8_t* ptr);
+
 /* External HUD command stream used by vise-menu's D3D11 overlay when VISE's
  * in-process DX12 Present hook is skipped or inactive (e.g. frame_gen_compat =
  * safe or auto under DLSS-G / Streamline / FSR3 Frame Generation).

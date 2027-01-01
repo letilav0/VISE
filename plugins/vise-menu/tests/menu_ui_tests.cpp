@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <thread>
@@ -7078,6 +7079,47 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
     {
         const MenuPage spawner = trainer.build_page("veh_spawner");
         CHECK(spawner.subtitle == "VEHICLE SPAWNER (409)");
+        const auto* capture_all_spawner = find_row(spawner, "Studio Capture All Vehicle Presets (2D)");
+        if (!capture_all_spawner) {
+            capture_all_spawner = find_row(spawner, "Re-capture All Vehicle Presets (2D)");
+        }
+        CHECK(capture_all_spawner != nullptr &&
+              capture_all_spawner->id == "veh_spawner/studio_capture_all" &&
+              capture_all_spawner->on_activate &&
+              capture_all_spawner->right_text.find('/') != std::string::npos);
+        {
+            const std::string prev_lang = global_menu_i18n().language();
+            (void)global_menu_i18n().set_language("zh-CN");
+            CHECK(global_menu_i18n().translate("Studio Capture All Vehicle Presets (2D)") ==
+                  "一键棚拍全部载具预设 2D 预览图");
+            const std::string desc_zh = global_menu_i18n().translate(capture_all_spawner->description);
+            CHECK(desc_zh.find("摄影棚") != std::string::npos && desc_zh.find("Esc") != std::string::npos);
+            CHECK(global_menu_i18n().translate("Studio capture started: 100 to shoot (16 skipped). Press Esc/B to cancel.")
+                      .find("待拍 100 项（已跳过 16 项）") != std::string::npos);
+            CHECK(global_menu_i18n().translate("Studio capture done: 16 saved, 2 skipped")
+                      .find("棚拍完成：已保存 16 项，跳过 2 项") != std::string::npos);
+            CHECK(global_menu_i18n().translate("Studio capture cancelled: 5 saved, 1 skipped")
+                      .find("棚拍已中止：已保存 5 项，跳过 1 项") != std::string::npos);
+            CHECK(global_menu_i18n().translate("Cleared 12 cached preset 2D previews") ==
+                  "已清除 12 张本地预设 2D 预览图");
+            CHECK(global_menu_i18n().translate("Saved") == "已保存");
+            CHECK(global_menu_i18n().translate("Skipped") == "已跳过");
+            CHECK(global_menu_i18n().translate("Failed") == "失败");
+            CHECK(global_menu_i18n().translate("ETA ~") == "预计剩余约 ");
+            CHECK(global_menu_i18n().translate("m") == " 分");
+            CHECK(global_menu_i18n().translate("s") == " 秒");
+            CHECK(global_menu_i18n().translate(" | ") == " · ");
+            CHECK(global_menu_i18n().translate("Stage: ") == "当前阶段：");
+            CHECK(global_menu_i18n().translate("Restoring camera and studio state...") ==
+                  "正在恢复高空场景与原始视角...");
+            CHECK(global_menu_i18n().translate(
+                      "Captures clean 3/4 2D thumbnails for all named standout presets behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).")
+                      .find("按 Esc/B 中止") != std::string::npos);
+            CHECK(global_menu_i18n().translate(
+                      "Batch captures clean 3/4 2D thumbnails for every vehicle preset behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).")
+                      .find("按 Esc/B 中止") != std::string::npos);
+            (void)global_menu_i18n().set_language(prev_lang);
+        }
         const auto versions = trainer.build_page("veh_versions");
         CHECK(versions.searchable && versions.show_preview_status &&
               versions.rows.size() == std::size(vise_menu::factory::models) + 1u);
@@ -7088,10 +7130,12 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
             CHECK(model.hover_preview.kind == HoverPreviewKind::Vehicle &&
                   model.hover_preview.hash != 0u && model.hover_preview.variant == 0u);
             const auto list = trainer.build_page(model.target_menu);
-            CHECK(list.searchable && list.show_preview_status && list.rows.size() >= 2u);
+            CHECK(list.searchable && list.show_preview_status && list.rows.size() >= 3u);
             CHECK(list.rows[0].kind == RowKind::Action && list.rows[0].right_text == "STOCK" &&
                   list.rows[0].hover_preview.variant == 0u && list.rows[0].on_activate);
-            for (size_t i = 1; i < list.rows.size(); ++i) {
+            CHECK(list.rows[1].id == model.target_menu + "/studio_capture" &&
+                  list.rows[1].on_activate);
+            for (size_t i = 2; i < list.rows.size(); ++i) {
                 const auto& row = list.rows[i];
                 CHECK(row.on_activate && !row.id.empty() && row.hover_preview.variant != 0u);
                 ++presets_seen;
@@ -7144,7 +7188,8 @@ void test_wave4_freecam_favorites_reset_and_timescale() {
         CHECK(find_row(spawner, "Standout & Named Variants (80)") != nullptr);
         CHECK(find_row(spawner, "Live Preset Catalog (Runtime)") != nullptr);
         const MenuPage standout = trainer.build_page("veh_standout_variants");
-        CHECK(standout.searchable && standout.show_preview_status && standout.rows.size() == 81u);
+        CHECK(standout.searchable && standout.show_preview_status && standout.rows.size() == 82u &&
+              standout.rows[1].id == "veh_standout_variants/studio_capture_standouts");
         const auto* wrapped_row = find_row(standout, "Invetero Coquette D10 (Wrapped 1)");
         CHECK(wrapped_row != nullptr && wrapped_row->description.find("coquette4:0x5D4BA9DE") != std::string::npos);
         const auto* stockade_row = find_row(standout, "Gruppe Sechs Stockade");
@@ -13534,7 +13579,9 @@ void test_fast_run_scripted_multiplier() {
     for (const int group : {0, 2}) {
         for (const char* action : {"INPUT_ATTACK", "INPUT_PHONE", "INPUT_GAME_MENU_UP", "INPUT_MOVE_LR",
                                    "INPUT_LOOK_UD", "INPUT_VEH_MOVE_LR", "INPUT_VEH_ACCELERATE", "INPUT_VEH_HORN",
-                                   "INPUT_SELECT_NEXT_WEAPON", "INPUT_MELEE_ATTACK"}) {
+                                   "INPUT_SELECT_NEXT_WEAPON", "INPUT_MELEE_ATTACK", "INPUT_SELECT_RADAR_MODE",
+                                   "INPUT_SHOW_SWITCH_CHARACTER", "INPUT_PHONE_CAMERA", "INPUT_TOGGLE_HOLSTER",
+                                   "INPUT_REVEAL_HUD", "INPUT_INTERACT_LOCKON"}) {
             CHECK(std::any_of(mock.calls.begin(), mock.calls.end(), [&](const CallRec& c) {
                 return c.hash == natives::hash::DISABLE_CONTROL_ACTION && c.argc == 3u &&
                        c.args[0] == static_cast<uint64_t>(group) && c.args[1] == natives::joaat32(action) &&
@@ -15629,6 +15676,8 @@ void test_menu_audit_fixes() {
         float ground_z = -12.0f; // sea bed
         float water_z = 0.0f;    // sea surface
         bool has_water = true;
+        bool waypoint_active = true;
+        vise::Vec3 waypoint_pos{450.0f, -320.0f, 0.0f};
         std::vector<AuditCall> calls;
 
         static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
@@ -15708,9 +15757,11 @@ void test_menu_audit_fixes() {
                        hash == natives::hash::IS_PROTAGONIST_PED_READY_FOR_SWITCH ||
                        hash == natives::hash::HAS_COLLISION_LOADED_AT_POS ||
                        hash == natives::hash::IS_LOAD_SCENE_LOADED ||
-                       hash == natives::hash::LOAD_SCENE_START_SPHERE ||
-                       hash == natives::hash::IS_WAYPOINT_ACTIVE) {
+                       hash == natives::hash::LOAD_SCENE_START_SPHERE) {
                 nc->returns[0] = 1u;
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::IS_WAYPOINT_ACTIVE) {
+                nc->returns[0] = st->waypoint_active ? 1u : 0u;
                 nc->return_count = 1u;
             } else if (hash == natives::hash::GET_PERSCHAR_PED_INDEX) {
                 const auto p = (nc->args[0] == 0xAA02ULL) ? st->lucia : st->jason;
@@ -15718,7 +15769,7 @@ void test_menu_audit_fixes() {
                 nc->returns[1] = p.hi;
                 nc->return_count = 2u;
             } else if (hash == natives::hash::GET_WAYPOINT_COORDS) {
-                ret_vec3(nc, {450.0f, -320.0f, 0.0f});
+                ret_vec3(nc, st->waypoint_pos);
             } else if (hash == natives::hash::GET_GROUND_Z_AND_NORMAL) {
                 if (nc->arg_count >= 3u && nc->args[2] != 0u) {
                     *reinterpret_cast<float*>(static_cast<uintptr_t>(nc->args[2])) = st->ground_z;
@@ -15913,6 +15964,89 @@ void test_menu_audit_fixes() {
         CHECK(checked_water);
         CHECK(landed_above_water);
         CHECK(zeroed_vel);
+    }
+
+    // 5a. "Always Teleport to Waypoint" toggle lives on the Teleport page and
+    //     teleports as soon as a new map waypoint is marked, without any menu action.
+    {
+        auto unpack_vec3 = [](uint64_t lo, uint64_t hi) noexcept -> vise::Vec3 {
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            const uint32_t bx = static_cast<uint32_t>(lo & 0xFFFFFFFFu);
+            const uint32_t by = static_cast<uint32_t>(lo >> 32u);
+            const uint32_t bz = static_cast<uint32_t>(hi & 0xFFFFFFFFu);
+            std::memcpy(&x, &bx, sizeof(x));
+            std::memcpy(&y, &by, sizeof(y));
+            std::memcpy(&z, &bz, sizeof(z));
+            return {x, y, z};
+        };
+
+        auto has_call = [&](uint64_t hash) {
+            return std::any_of(mock.calls.begin(), mock.calls.end(),
+                               [&](const AuditCall& c) { return c.hash == hash; });
+        };
+        auto last_call = [&](uint64_t hash) -> const AuditCall* {
+            for (auto it = mock.calls.rbegin(); it != mock.calls.rend(); ++it) {
+                if (it->hash == hash) return &*it;
+            }
+            return nullptr;
+        };
+
+        const MenuPage tp_pg = trainer.build_page("teleport");
+        const MenuRow* always = find_row(tp_pg, "Always Teleport to Waypoint");
+        CHECK(always != nullptr && always->kind == RowKind::Toggle && always->on_toggle);
+        CHECK(always != nullptr && !always->bool_val);
+        if (always && always->on_toggle) {
+            mock.calls.clear();
+            mock.waypoint_active = true;
+            mock.waypoint_pos = {450.0f, -320.0f, 0.0f};
+
+            // Switched on with a pin already on the map: record it, do not teleport.
+            always->on_toggle(true);
+            trainer.on_script_tick(0.1);
+            CHECK(has_call(natives::hash::IS_WAYPOINT_ACTIVE));
+            CHECK(!has_call(natives::hash::LOAD_SCENE_START_SPHERE));
+            // Holding the same pin keeps waiting.
+            trainer.on_script_tick(0.1);
+            CHECK(!has_call(natives::hash::LOAD_SCENE_START_SPHERE));
+
+            // Clear the pin, then mark a new one: the teleport fires immediately.
+            mock.waypoint_active = false;
+            trainer.on_script_tick(0.1);
+            mock.waypoint_active = true;
+            mock.waypoint_pos = {900.0f, -800.0f, 0.0f};
+            mock.calls.clear();
+            trainer.on_script_tick(0.1);
+            CHECK(has_call(natives::hash::LOAD_SCENE_START_SPHERE));
+            const AuditCall* focus = last_call(natives::hash::SET_FOCUS_POS_AND_VEL);
+            CHECK(focus != nullptr);
+            if (focus) {
+                const vise::Vec3 fp = unpack_vec3(focus->args[0], focus->args[1]);
+                CHECK(std::fabs(fp.x - 900.0f) < 0.01f && std::fabs(fp.y + 800.0f) < 0.01f);
+            }
+
+            // Finish the ground-sweep teleport; holding the same pin does not retrigger.
+            for (int i = 0; i < 10; ++i) {
+                trainer.on_script_tick(0.08);
+            }
+            mock.calls.clear();
+            for (int i = 0; i < 3; ++i) {
+                trainer.on_script_tick(0.08);
+            }
+            CHECK(!has_call(natives::hash::LOAD_SCENE_START_SPHERE));
+
+            // Turning the toggle off stops automatic waypoint teleports.
+            always->on_toggle(false);
+            mock.waypoint_active = false;
+            trainer.on_script_tick(0.1);
+            mock.waypoint_active = true;
+            mock.waypoint_pos = {1200.0f, 100.0f, 0.0f};
+            mock.calls.clear();
+            trainer.on_script_tick(0.1);
+            CHECK(!has_call(natives::hash::LOAD_SCENE_START_SPHERE));
+
+            mock.waypoint_active = true;
+            mock.waypoint_pos = {450.0f, -320.0f, 0.0f};
+        }
     }
 
     // 6. Restore Character (Failsafe) row exists in Model Changer and resets visibility/props/control.
@@ -18533,14 +18667,24 @@ void test_vehicle_standout_and_live_presets_454() {
         CHECK(ui.selected_row() != nullptr && ui.selected_row()->right_text == "STOCK" &&
               ui.selected_row()->hover_preview.variant == 0u);
         ui.nav_down();
+        CHECK(ui.selected_row() != nullptr && ui.selected_row()->id == "veh_versions_emerus/studio_capture");
+        ui.nav_down();
         CHECK(ui.selected_row() != nullptr && ui.selected_row()->hover_preview.variant != 0u &&
               ui.selected_row()->picture.badge != nullptr);
 
-        // Headless zh-CN picture preview badge render:
-        // - When 3D live_hover_previews is ON, generic "BASE MODEL" fallback 2D photo is suppressed on preset rows.
-        // - When 3D live_hover_previews is OFF, "BASE MODEL" -> "基础车型预览" renders via FallbackGlyphProvider.
-        // - Dedicated role photos (e.g. Police Lowline) use exact TTPF texture with badge == nullptr.
+        // Headless zh-CN 2D picture preview render coverage (combo auto-snap + studio store):
+        // - Uncaptured preset rows suppress mismatched red BASE MODEL fallback when 3D hover
+        //   preview is ON, and show BASE MODEL ("基础车型预览") when 3D hover preview is OFF.
+        // - As soon as a preset is saved as AutoSnap or Studio in PresetPreviewStore, it renders
+        //   immediately on the next frame (even with 3D hover ON) with "实时抓拍" or no badge.
+        // - Stock rows and official role photos (Police Lowline) always render when picture_previews=ON.
         {
+            std::error_code tmp_ec;
+            const auto preview_tmp_dir =
+                std::filesystem::temp_directory_path(tmp_ec) / L"vise_menu_ui_preset_preview_test";
+            std::filesystem::remove_all(preview_tmp_dir, tmp_ec);
+            art::global_preset_preview_store().set_directory_override(preview_tmp_dir);
+
             const auto lowline_page = trainer.build_page("veh_versions_lowline");
             const auto* pol_lowline = find_row(lowline_page, "Police Lowline 1");
             CHECK(pol_lowline != nullptr && pol_lowline->picture.key == 0x78C31B5EE1F4DBC4ULL &&
@@ -18556,9 +18700,9 @@ void test_vehicle_standout_and_live_presets_454() {
             ImGui::SetCurrentContext(ctx);
             ImGuiIO& io = ImGui::GetIO();
             io.DisplaySize = ImVec2(1920.0f, 1080.0f);
-            unsigned char* px = nullptr;
+            unsigned char* tex_px = nullptr;
             int w = 0, h = 0;
-            io.Fonts->GetTexDataAsRGBA32(&px, &w, &h);
+            io.Fonts->GetTexDataAsRGBA32(&tex_px, &w, &h);
             io.Fonts->SetTexID(static_cast<ImTextureID>(1u));
             int badge_cjk = 0;
             FallbackGlyphProvider fb{};
@@ -18575,51 +18719,188 @@ void test_vehicle_standout_and_live_presets_454() {
                 out.v1 = 1.0f;
                 return true;
             };
-            ui.set_fallback_glyph_provider(fb);
-            ImGui::NewFrame();
-            ImDrawList* dl = ImGui::GetBackgroundDrawList();
             ImFont* font = io.Fonts->Fonts[0];
             HudState hud{};
-            int draw_calls_3d_on = 0;
-            ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f,
-                      [&](const art::Picture&, float, float, float, float) { ++draw_calls_3d_on; return true; });
-            CHECK(draw_calls_3d_on == 0);
-            ImGui::EndFrame();
 
-            badge_cjk = 0;
-            s.live_hover_previews = false;
-            ui.set_settings(s);
-            ImGui::NewFrame();
-            dl = ImGui::GetBackgroundDrawList();
-            int draw_calls_3d_off = 0;
-            float pic_x = 0.0f, pic_iy = 0.0f, pic_w = 0.0f, pic_h = 0.0f;
-            ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f,
-                      [&](const art::Picture&, float px, float iy, float pw, float ph) {
-                          ++draw_calls_3d_off;
-                          pic_x = px;
-                          pic_iy = iy;
-                          pic_w = pw;
-                          pic_h = ph;
-                          return true;
-                      });
-            int badge_fallback_verts = 0;
-            const ImTextureID fb_tex = static_cast<ImTextureID>(fb.texture_id);
-            for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
-                const ImDrawCmd& cmd = dl->CmdBuffer[ci];
-                if (cmd.GetTexID() != fb_tex) continue;
-                for (unsigned int ei = 0u; ei < cmd.ElemCount; ++ei) {
-                    const ImDrawIdx idx = dl->IdxBuffer[static_cast<int>(cmd.IdxOffset + ei)];
-                    const ImDrawVert& v = dl->VtxBuffer[static_cast<int>(cmd.VtxOffset) + static_cast<int>(idx)];
-                    if (v.pos.x >= pic_x + pic_w * 0.5f && v.pos.x <= pic_x + pic_w &&
-                        v.pos.y < pic_iy) {
-                        ++badge_fallback_verts;
+            struct PictureRenderResult {
+                int draw_calls = 0;
+                art::Picture last_pic{};
+                float pic_x = 0.0f;
+                float pic_iy = 0.0f;
+                float pic_w = 0.0f;
+                float pic_h = 0.0f;
+                int badge_fallback_verts = 0;
+            };
+            const auto render_once = [&](MenuUi& target_ui, bool picture_on, bool hover_3d_on) {
+                MenuSettings cur = target_ui.settings();
+                cur.language = "zh-CN";
+                cur.picture_previews = picture_on;
+                cur.live_hover_previews = hover_3d_on;
+                target_ui.set_settings(cur);
+                target_ui.set_fallback_glyph_provider(fb);
+                badge_cjk = 0;
+                ImGui::NewFrame();
+                ImDrawList* dl = ImGui::GetBackgroundDrawList();
+                PictureRenderResult res{};
+                target_ui.render(dl, 1920.0f, 1080.0f, font, font, font, hud, 0.016f,
+                                 [&](const art::Picture& drawn_pic, float rx, float ry, float rw, float rh) {
+                                     ++res.draw_calls;
+                                     res.last_pic = drawn_pic;
+                                     res.pic_x = rx;
+                                     res.pic_iy = ry;
+                                     res.pic_w = rw;
+                                     res.pic_h = rh;
+                                     return true;
+                                 });
+                if (res.draw_calls > 0) {
+                    const ImTextureID fb_tex = static_cast<ImTextureID>(fb.texture_id);
+                    for (int ci = 0; ci < dl->CmdBuffer.Size; ++ci) {
+                        const ImDrawCmd& cmd = dl->CmdBuffer[ci];
+                        if (cmd.GetTexID() != fb_tex) continue;
+                        for (unsigned int ei = 0u; ei < cmd.ElemCount; ++ei) {
+                            const ImDrawIdx idx = dl->IdxBuffer[static_cast<int>(cmd.IdxOffset + ei)];
+                            const ImDrawVert& v = dl->VtxBuffer[static_cast<int>(cmd.VtxOffset) + static_cast<int>(idx)];
+                            if (v.pos.x >= res.pic_x + res.pic_w * 0.5f && v.pos.x <= res.pic_x + res.pic_w &&
+                                v.pos.y < res.pic_iy) {
+                                ++res.badge_fallback_verts;
+                            }
+                        }
                     }
                 }
+                ImGui::EndFrame();
+                return res;
+            };
+
+            // 1) veh_versions_emerus: uncaptured own-kit preset hides mismatched base art when 3D=ON,
+            //    shows BASE MODEL fallback when 3D=OFF; stock row always draws.
+            const uint64_t emerus_key = art::vehicle(natives::model_hash64("emerus")).key;
+            CHECK(emerus_key != 0u);
+            CHECK(render_once(ui, true, true).draw_calls == 0);
+            const auto emerus_preset_3d_off = render_once(ui, true, false);
+            CHECK(emerus_preset_3d_off.draw_calls == 1 && emerus_preset_3d_off.last_pic.key == emerus_key &&
+                  emerus_preset_3d_off.last_pic.badge != nullptr && emerus_preset_3d_off.pic_w > 0.0f &&
+                  emerus_preset_3d_off.pic_h > 0.0f && emerus_preset_3d_off.badge_fallback_verts > 0);
+            CHECK(render_once(ui, false, true).draw_calls == 0);
+
+            ui.nav_up();
+            ui.nav_up();
+            CHECK(ui.selected_row() != nullptr && ui.selected_row()->hover_preview.variant == 0u &&
+                  ui.selected_row()->picture.badge == nullptr);
+            const auto emerus_stock_3d_on = render_once(ui, true, true);
+            CHECK(emerus_stock_3d_on.draw_calls == 1 && emerus_stock_3d_on.last_pic.key == emerus_key &&
+                  emerus_stock_3d_on.last_pic.badge == nullptr);
+            CHECK(render_once(ui, false, true).draw_calls == 0);
+
+            // 2) veh_versions_coquette4: uncaptured preset hidden under 3D=ON; after AutoSnap or
+            //    Studio capture in PresetPreviewStore, renders immediately without page rebuild;
+            //    also verify the bottom Studio Capture action row is present.
+            MenuUi preset_ui;
+            preset_ui.set_page_builder([&trainer](const std::string& id) {
+                if (id == "main") {
+                    MenuPage root{};
+                    root.id = "main";
+                    root.subtitle = "PRESET TEST";
+                    root.rows.push_back(make_submenu("Coquette4", "veh_versions_coquette4"));
+                    root.rows.push_back(make_submenu("Lowline", "veh_versions_lowline"));
+                    return root;
+                }
+                return trainer.build_page(id);
+            });
+            preset_ui.set_open(true);
+            preset_ui.nav_select();
+            CHECK(preset_ui.current_menu_id() == "veh_versions_coquette4");
+
+            const auto coq_page = trainer.build_page("veh_versions_coquette4");
+            CHECK(coq_page.rows.size() >= 3u && coq_page.rows[1].id == "veh_versions_coquette4/studio_capture");
+
+            const uint64_t coquette4_key = art::vehicle(natives::model_hash64("coquette4")).key;
+            CHECK(coquette4_key != 0u);
+            CHECK(preset_ui.selected_row() != nullptr && preset_ui.selected_row()->hover_preview.variant == 0u &&
+                  preset_ui.selected_row()->picture.badge == nullptr);
+            const auto coq_stock_3d_on = render_once(preset_ui, true, true);
+            CHECK(coq_stock_3d_on.draw_calls == 1 && coq_stock_3d_on.last_pic.key == coquette4_key &&
+                  coq_stock_3d_on.last_pic.badge == nullptr);
+            CHECK(render_once(preset_ui, false, true).draw_calls == 0);
+
+            bool found_enforcer = false;
+            for (int step = 0; step < 30; ++step) {
+                preset_ui.nav_down();
+                if (const MenuRow* sel = preset_ui.selected_row();
+                    sel && sel->hover_preview.variant == 0xA5088879u) {
+                    found_enforcer = true;
+                    break;
+                }
             }
-            CHECK(draw_calls_3d_off == 1 && pic_w > 0.0f && pic_h > 0.0f && badge_fallback_verts > 0);
-            ImGui::EndFrame();
+            CHECK(found_enforcer && factory::is_other_kit_preset(0xA5088879u));
+            // Before capture: suppressed under 3D=ON, base fallback shown under 3D=OFF,
+            // and row description reports base model fallback (with matching zh-CN dynamic rule).
+            auto find_coq_preset_desc = [&](uint32_t preset_hash) -> std::string {
+                const auto rebuilt = trainer.build_page("veh_versions_coquette4");
+                for (const auto& r : rebuilt.rows) {
+                    if (r.hover_preview.variant == preset_hash) {
+                        return r.description;
+                    }
+                }
+                return {};
+            };
+            const std::string desc_none = find_coq_preset_desc(0xA5088879u);
+            CHECK(desc_none.ends_with(" | Spawn this factory preset. The picture shows the base model."));
+            CHECK(global_menu_i18n().translate(desc_none).find("预览图显示基础车型") != std::string::npos);
+            CHECK(render_once(preset_ui, true, true).draw_calls == 0);
+            const auto coq_other_kit_3d_off = render_once(preset_ui, true, false);
+            CHECK(coq_other_kit_3d_off.draw_calls == 1 && coq_other_kit_3d_off.last_pic.key == coquette4_key &&
+                  coq_other_kit_3d_off.last_pic.badge != nullptr);
+
+            // Simulate silent AutoSnap landing in PresetPreviewStore -> renders immediately under 3D=ON with CJK badge!
+            std::vector<std::uint32_t> fake_thumb(512u * 256u, 0xFF336699u);
+            CHECK(art::global_preset_preview_store().save(
+                0xA5088879u, art::PresetCaptureTier::AutoSnap, fake_thumb.data()));
+            const std::string desc_auto = find_coq_preset_desc(0xA5088879u);
+            CHECK(desc_auto.ends_with(" | Spawn this factory preset (auto-snap 2D preview)."));
+            CHECK(global_menu_i18n().translate(desc_auto).find("已显示本预设抓拍 2D 预览图") != std::string::npos);
+            const auto coq_autosnap_3d_on = render_once(preset_ui, true, true);
+            CHECK(coq_autosnap_3d_on.draw_calls == 1 && coq_autosnap_3d_on.last_pic.preset == 0xA5088879u &&
+                  coq_autosnap_3d_on.last_pic.badge != nullptr &&
+                  std::string_view(coq_autosnap_3d_on.last_pic.badge) == "AUTO SNAP" &&
+                  coq_autosnap_3d_on.badge_fallback_verts > 0);
+            CHECK(render_once(preset_ui, false, true).draw_calls == 0);
+
+            // Upgrade to Studio capture -> badge clears and revision bumps immediately!
+            CHECK(art::global_preset_preview_store().save(
+                0xA5088879u, art::PresetCaptureTier::Studio, fake_thumb.data()));
+            const std::string desc_studio = find_coq_preset_desc(0xA5088879u);
+            CHECK(desc_studio.ends_with(" | Spawn this factory preset (studio 2D preview)."));
+            CHECK(global_menu_i18n().translate(desc_studio).find("已显示本预设棚拍 2D 预览图") != std::string::npos);
+            const auto coq_studio_3d_on = render_once(preset_ui, true, true);
+            CHECK(coq_studio_3d_on.draw_calls == 1 && coq_studio_3d_on.last_pic.preset == 0xA5088879u &&
+                  coq_studio_3d_on.last_pic.badge == nullptr &&
+                  coq_studio_3d_on.last_pic.revision > coq_autosnap_3d_on.last_pic.revision);
+
+            // 3) veh_versions_lowline: kFlagOtherKit preset with dedicated role photo (Police Lowline 1).
+            preset_ui.nav_back();
+            preset_ui.nav_down();
+            preset_ui.nav_select();
+            CHECK(preset_ui.current_menu_id() == "veh_versions_lowline");
+            bool found_pol_lowline = false;
+            for (int step = 0; step < 20; ++step) {
+                preset_ui.nav_down();
+                if (const MenuRow* sel = preset_ui.selected_row();
+                    sel && sel->hover_preview.variant == 0x25A217E7u) {
+                    found_pol_lowline = true;
+                    break;
+                }
+            }
+            CHECK(found_pol_lowline && factory::is_other_kit_preset(0x25A217E7u));
+            const auto lowline_role_3d_on = render_once(preset_ui, true, true);
+            CHECK(lowline_role_3d_on.draw_calls == 1 && lowline_role_3d_on.last_pic.key == 0x78C31B5EE1F4DBC4ULL &&
+                  lowline_role_3d_on.last_pic.badge == nullptr);
+            CHECK(render_once(preset_ui, false, true).draw_calls == 0);
+
             ImGui::DestroyContext(ctx);
+            art::global_preset_preview_store().clear_directory_override();
+            std::filesystem::remove_all(preview_tmp_dir, tmp_ec);
             s.language = prev_lang;
+            s.picture_previews = true;
             s.live_hover_previews = true;
             ui.set_settings(s);
             (void)global_menu_i18n().set_language(prev_lang);
@@ -19122,6 +19403,267 @@ void test_dynamic_ext_binds_and_control_pipe_e2e() {
     std::filesystem::remove_all(temp_dir, ec);
 }
 
+void test_studio_i18n_all_11_locales() {
+    using namespace vise_menu;
+
+    std::filesystem::path locales_dir =
+        std::filesystem::path(__FILE__).parent_path().parent_path() / "locales";
+    if (!std::filesystem::is_directory(locales_dir)) {
+        locales_dir = std::filesystem::path("plugins/vise-menu/locales");
+    }
+    CHECK(std::filesystem::is_directory(locales_dir));
+
+    static constexpr std::array<const char*, 11> kLocales = {
+        "ar", "de", "es", "fr", "ko-KR", "pt-BR", "ru", "tr", "vi", "zh-CN", "zh-TW",
+    };
+
+    static constexpr std::array<const char*, 33> kStaticKeys = {
+        "AUTO SNAP",
+        "Studio 2D Preview Capture",
+        "Studio Capture 2D Previews",
+        "Re-capture Studio 2D Previews",
+        "Studio Capture All Standouts (2D)",
+        "Studio Capture All Vehicle Presets (2D)",
+        "Re-capture All Vehicle Presets (2D)",
+        "Clear Cached Preset 2D Previews",
+        "All Vehicle Presets",
+        "Standout Variants",
+        "Preparing studio camera...",
+        "Preparing studio backdrop...",
+        "Loading vehicle model...",
+        "Waiting for model & livery to finish loading...",
+        "Compositing & saving studio photo...",
+        "Flushing remaining studio photos...",
+        "Cancelling and restoring view...",
+        "Press Esc or Gamepad B to cancel anytime (saved previews are kept).",
+        "Shoots clean high-altitude studio 2D thumbnails for this vehicle with loading convergence checks (Esc/B to cancel).",
+        "Captures clean 3/4 2D thumbnails for all named standout presets behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).",
+        "Batch captures clean 3/4 2D thumbnails for every vehicle preset behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).",
+        "Deletes locally captured auto-snap and studio 2D preset thumbnails from plugins/vise-menu-previews.",
+        "Studio capture is already running",
+        "Stop studio capture before clearing cached previews",
+        " | ",
+        "Saved",
+        "Skipped",
+        "Failed",
+        "ETA ~",
+        "m",
+        "s",
+        "Stage: ",
+        "Restoring camera and studio state...",
+    };
+
+    static constexpr std::array<const char*, 12> kTemplateKeys = {
+        "studio.desc.remaining",
+        "studio.desc.all_captured",
+        "studio.toast.started",
+        "studio.toast.done",
+        "studio.toast.cancelled",
+        "studio.toast.part_saved",
+        "studio.toast.part_skipped",
+        "studio.toast.part_failed",
+        "studio.toast.cleared",
+        "studio.preset_row.studio",
+        "studio.preset_row.auto_snap",
+        "studio.preset_row.base_model",
+    };
+
+    struct DynamicCase {
+        const char* source;
+        std::array<const char*, 3> required_tokens;
+        std::array<const char*, 3> forbidden_english_parts;
+    };
+    static constexpr std::array<DynamicCase, 9> kDynamicCases = {{
+        {
+            "Remaining: 120 presets (~37 min; 59 already saved will be skipped). Captures in high-altitude studio with loading verification; blocks input behind a freeze-frame curtain; press Esc/B anytime to stop and resume later.",
+            {"120", "37", "59"},
+            {nullptr, nullptr, nullptr},
+        },
+        {
+            "All 3879 vehicle presets are already studio-captured. Press Enter to re-capture all from scratch (blocks input behind a freeze-frame curtain; Esc/B to cancel).",
+            {"3879", nullptr, nullptr},
+            {nullptr, nullptr, nullptr},
+        },
+        {
+            "Studio capture started: 47 to shoot (19 skipped). Press Esc/B to cancel.",
+            {"47", "19", nullptr},
+            {nullptr, nullptr, nullptr},
+        },
+        {
+            "Studio capture done: 83 saved, 29 skipped, 14 failed",
+            {"83", "29", "14"},
+            {" saved", " skipped", " failed"},
+        },
+        {
+            "Studio capture cancelled: 41 saved, 17 skipped",
+            {"41", "17", nullptr},
+            {" saved", " skipped", nullptr},
+        },
+        {
+            "Cleared 68 cached preset 2D previews",
+            {"68", nullptr, nullptr},
+            {nullptr, nullptr, nullptr},
+        },
+        {
+            "coquette4:0xB5B18426 | Spawn this factory preset (studio 2D preview).",
+            {"coquette4:0xB5B18426", nullptr, nullptr},
+            {nullptr, nullptr, nullptr},
+        },
+        {
+            "coquette4:0xB5B18426 | Spawn this factory preset (auto-snap 2D preview).",
+            {"coquette4:0xB5B18426", nullptr, nullptr},
+            {nullptr, nullptr, nullptr},
+        },
+        {
+            "coquette4:0xB5B18426 | Spawn this factory preset. The picture shows the base model.",
+            {"coquette4:0xB5B18426", nullptr, nullptr},
+            {nullptr, nullptr, nullptr},
+        },
+    }};
+
+    const auto is_short_symbol_key = [](std::string_view key) noexcept {
+        return key == " | " || key == "m" || key == "s" || key == "ETA ~";
+    };
+
+    MenuI18n i18n(locales_dir);
+    CHECK(i18n.take_load_warnings().empty());
+
+    for (const char* code : kLocales) {
+        const auto json_path = locales_dir / (std::string(code) + ".json");
+        std::ifstream ifs(json_path, std::ios::binary);
+        CHECK(ifs.is_open());
+        const std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        std::unordered_map<std::string, std::string> parsed;
+        std::string display_name;
+        const bool parsed_ok = parse_locale_json(raw, parsed, display_name);
+        if (!parsed_ok) {
+            std::fprintf(stderr, "studio i18n: failed to parse %s\n", json_path.string().c_str());
+        }
+        CHECK(parsed_ok);
+        CHECK(i18n.set_language(code));
+
+        // 1. All 33 static studio keys present, valid UTF-8, and translated for non-symbol prose keys.
+        for (const char* key : kStaticKeys) {
+            const auto it = parsed.find(key);
+            const bool has_key = (it != parsed.end() && !it->second.empty());
+            if (!has_key) {
+                std::fprintf(stderr, "studio i18n [%s]: missing static key \"%s\"\n", code, key);
+            }
+            CHECK(has_key);
+
+            const std::string tr = i18n.translate(key);
+            const bool valid = !tr.empty() && is_valid_utf8(tr);
+            if (!valid) {
+                std::fprintf(stderr, "studio i18n [%s]: empty/invalid UTF-8 for \"%s\"\n", code, key);
+            }
+            CHECK(valid);
+
+            if (!is_short_symbol_key(key)) {
+                const bool translated = (tr != key);
+                if (!translated) {
+                    std::fprintf(stderr, "studio i18n [%s]: untranslated static key \"%s\"\n", code, key);
+                }
+                CHECK(translated);
+            }
+        }
+
+        // Verify all 12 dynamic template keys exist in the locale file as non-empty UTF-8
+        // and carry every required placeholder token before substitution.
+        for (const char* tmpl_key : kTemplateKeys) {
+            const auto it = parsed.find(tmpl_key);
+            const bool has_tmpl = (it != parsed.end() && !it->second.empty() && is_valid_utf8(it->second));
+            if (!has_tmpl) {
+                std::fprintf(stderr, "studio i18n [%s]: missing/invalid template key \"%s\"\n", code, tmpl_key);
+            }
+            CHECK(has_tmpl);
+            if (has_tmpl) {
+                const std::string_view key_sv(tmpl_key);
+                const std::string& val = it->second;
+                CHECK(val.find("{0}") != std::string::npos);
+                if (key_sv == "studio.desc.remaining") {
+                    CHECK(val.find("{1}") != std::string::npos);
+                    CHECK(val.find("{2}") != std::string::npos);
+                } else if (key_sv == "studio.toast.started") {
+                    CHECK(val.find("{1}") != std::string::npos);
+                }
+            }
+        }
+
+        // 2. All 6 dynamic groups (9 strings) localize with embedded values and no leftover placeholders.
+        for (const auto& dc : kDynamicCases) {
+            const std::string tr = i18n.translate(dc.source);
+            const bool ok_diff = !tr.empty() && tr != dc.source && is_valid_utf8(tr);
+            const bool ok_placeholders =
+                tr.find("{0}") == std::string::npos &&
+                tr.find("{1}") == std::string::npos &&
+                tr.find("{2}") == std::string::npos;
+            if (!ok_diff || !ok_placeholders) {
+                std::fprintf(stderr, "studio i18n [%s]: dynamic failed for \"%s\" -> \"%s\"\n",
+                             code, dc.source, tr.c_str());
+            }
+            CHECK(ok_diff);
+            CHECK(ok_placeholders);
+
+            for (const char* tok : dc.required_tokens) {
+                if (!tok) continue;
+                const bool has_tok = (tr.find(tok) != std::string::npos);
+                if (!has_tok) {
+                    std::fprintf(stderr, "studio i18n [%s]: missing token \"%s\" in \"%s\"\n",
+                                 code, tok, tr.c_str());
+                }
+                CHECK(has_tok);
+            }
+            for (const char* bad : dc.forbidden_english_parts) {
+                if (!bad) continue;
+                const bool clean_part = (tr.find(bad) == std::string::npos);
+                if (!clean_part) {
+                    std::fprintf(stderr, "studio i18n [%s]: untranslated part \"%s\" in \"%s\"\n",
+                                 code, bad, tr.c_str());
+                }
+                CHECK(clean_part);
+            }
+        }
+
+        // 3. Active UTF-8 corpus includes studio translations for every locale.
+        const std::string corpus = i18n.collect_active_utf8_corpus();
+        const std::string sample_static = i18n.translate("Studio 2D Preview Capture");
+        CHECK(corpus.find(sample_static) != std::string::npos);
+        if (std::string_view(code) == "zh-CN" || std::string_view(code) == "zh-TW") {
+            CHECK(corpus.find("，") != std::string::npos);
+        }
+    }
+
+    // 4. Verify zh-CN built-in dynamic rules and zh-CN.json studio.* templates produce byte-for-byte identical output,
+    //    and that custom zh-CN.json studio.* overrides take priority when customized.
+    std::error_code ec;
+    const auto empty_dir = std::filesystem::temp_directory_path(ec) / "vise_menu_studio_i18n_builtin_zh";
+    std::filesystem::remove_all(empty_dir, ec);
+    std::filesystem::create_directories(empty_dir, ec);
+    {
+        MenuI18n builtin_zh(empty_dir);
+        CHECK(builtin_zh.set_language("zh-CN"));
+        CHECK(i18n.set_language("zh-CN"));
+        for (const auto& dc : kDynamicCases) {
+            CHECK(i18n.translate(dc.source) == builtin_zh.translate(dc.source));
+        }
+
+        // Custom zh-CN.json override of a studio.* template key takes precedence.
+        {
+            std::ofstream custom_zh(empty_dir / "zh-CN.json", std::ios::binary);
+            custom_zh << R"json({
+  "studio.toast.cleared": "自定义清理：{0} 张"
+})json";
+        }
+        builtin_zh.refresh_locales();
+        CHECK(builtin_zh.set_language("zh-CN"));
+        CHECK(builtin_zh.translate("Cleared 16 cached preset 2D previews") == "自定义清理：16 张");
+        // Unoverridden studio dynamic strings still fall back to built-in zh-CN dynamic logic.
+        CHECK(builtin_zh.translate("Studio capture done: 8 saved, 2 skipped, 1 failed") ==
+              "棚拍完成：已保存 8 项，跳过 2 项，失败 1 项");
+    }
+    std::filesystem::remove_all(empty_dir, ec);
+}
+
 void test_trainer_uses_the_ini_vise_core_loaded() {
     const vise_menu_tests::StagedCore core;
     CHECK(core.loaded());
@@ -19224,7 +19766,6 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
     constexpr uint32_t kRifleGrip = 0x20020003u;
     constexpr uint32_t kRifleMag = 0x20020004u;
     constexpr uint32_t kRifleLaser = 0x20020005u;
-    constexpr uint32_t kRejectedComp = 0x20020099u; // Rejected by CAN_WEAPON_GUID_ACCEPT_COMPONENT
 
     constexpr uint32_t kSlotMuzzle = 0xB1000001u;
     constexpr uint32_t kSlotMag = 0xB1000002u;
@@ -19267,6 +19808,15 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
         std::vector<std::pair<int32_t, uint32_t>> equipped_children;
         std::vector<uint64_t> reselected_guid_lo;
         uint64_t next_child_guid_lo = 0x90000001u;
+        int refuse_equip_calls = 0;
+        int32_t refuse_equip_code = 0;
+        std::vector<uint32_t> always_refuse_equip_items;
+        bool update_active_on_reselect = true;
+        vise::NativeHandle active_weapon_obj{};
+        std::vector<uint32_t> mounted_on_obj;
+        std::vector<uint32_t> obj_components_added;
+        bool enable_obj_inspect = false;
+        bool enable_obj_add = false;
 
         PedMockInv* find_ped(vise::NativeHandle h) {
             if (h == jason.ped) return &jason;
@@ -19285,6 +19835,9 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
                 if (w.guid[0] == g[0] && w.guid[1] == g[1]) return &w;
                 for (auto& c : w.children) {
                     if (c.guid[0] == g[0] && c.guid[1] == g[1]) return &c;
+                    for (auto& gc : c.children) {
+                        if (gc.guid[0] == g[0] && gc.guid[1] == g[1]) return &gc;
+                    }
                 }
             }
             return nullptr;
@@ -19362,8 +19915,10 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
                 const auto* g = nc->arg_count >= 3u ? reinterpret_cast<const uint64_t*>(nc->args[2]) : nullptr;
                 if (p != nullptr && g != nullptr) {
                     st->reselected_guid_lo.push_back(g[0]);
-                    if (auto* rec = find_rec(*p, g)) {
-                        p->active_weapon = rec->item_hash;
+                    if (st->update_active_on_reselect) {
+                        if (auto* rec = find_rec(*p, g)) {
+                            p->active_weapon = rec->item_hash;
+                        }
                     }
                 }
             } else if (hash == natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED) {
@@ -19445,16 +20000,60 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
                 const bool on = nc->arg_count >= 3u && nc->args[2] != 0u;
                 auto* p = st->find_inv(inv_id);
                 auto* rec = (p != nullptr && g != nullptr) ? find_rec(*p, g) : nullptr;
-                if (rec != nullptr) {
+                if (st->refuse_equip_calls > 0) {
+                    --st->refuse_equip_calls;
+                    ret_u64(static_cast<uint64_t>(static_cast<int64_t>(st->refuse_equip_code)));
+                } else if (rec != nullptr &&
+                           std::find(st->always_refuse_equip_items.begin(),
+                                     st->always_refuse_equip_items.end(),
+                                     rec->item_hash) != st->always_refuse_equip_items.end()) {
+                    ret_u64(static_cast<uint64_t>(static_cast<int64_t>(-1)));
+                } else if (rec != nullptr) {
                     rec->worn = on;
                     st->equipped_children.push_back({inv_id, rec->item_hash});
                     ret_u64(1u);
                 } else {
                     ret_u64(0u);
                 }
-            } else if (hash == natives::hash::CAN_WEAPON_GUID_ACCEPT_COMPONENT) {
-                const uint32_t comp = nc->arg_count >= 3u ? static_cast<uint32_t>(nc->args[2]) : 0u;
-                ret_u64(comp != kRejectedComp ? 1u : 0u);
+            } else if (hash == natives::hash::GET_WEAPON_OBJECT_FROM_PED) {
+                ret_handle((st->enable_obj_inspect || st->enable_obj_add)
+                               ? st->active_weapon_obj
+                               : vise::NativeHandle{});
+            } else if (hash == natives::hash::IS_WEAPON_MOD_ON_WEAPON_OBJECT) {
+                if (!st->enable_obj_inspect) {
+                    return VISE_ERR_NOT_FOUND;
+                }
+                const uint32_t mod = nc->arg_count >= 3u ? static_cast<uint32_t>(nc->args[2]) : 0u;
+                const bool mounted = std::find(st->mounted_on_obj.begin(), st->mounted_on_obj.end(), mod) !=
+                                     st->mounted_on_obj.end();
+                ret_u64(mounted ? 1u : 0u);
+            } else if (hash == natives::hash::ADD_WEAPON_OBJECT_COMPONENTS) {
+                if (!st->enable_obj_add) {
+                    return VISE_ERR_NOT_FOUND;
+                }
+                const auto* raw = nc->arg_count >= 3u ? reinterpret_cast<const uint8_t*>(nc->args[2]) : nullptr;
+                if (raw == nullptr) {
+                    ret_u64(0u);
+                } else {
+                    uint32_t count = 0u;
+                    uint32_t stride = 0u;
+                    std::memcpy(&count, raw + 0x08u, sizeof(count));
+                    std::memcpy(&stride, raw + 0x10u, sizeof(stride));
+                    if (count == 0u || stride != sizeof(uint32_t)) {
+                        ret_u64(0u);
+                    } else {
+                        for (uint32_t i = 0u; i < count; ++i) {
+                            uint32_t h = 0u;
+                            std::memcpy(&h, raw + 0x28u + static_cast<std::size_t>(i) * stride, sizeof(h));
+                            st->obj_components_added.push_back(h);
+                            if (std::find(st->mounted_on_obj.begin(), st->mounted_on_obj.end(), h) ==
+                                st->mounted_on_obj.end()) {
+                                st->mounted_on_obj.push_back(h);
+                            }
+                        }
+                        ret_u64(1u);
+                    }
+                }
             }
             return VISE_OK;
         }
@@ -19489,7 +20088,7 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
     s_active_mock = &mock;
 
     // Seed Jason with customized Klose K17 (2 worn attachments + 1 unworn shop item + 1 ammo child)
-    // and Duke 556 (5 worn attachments + 1 rejected component to verify rate limiting & compatibility).
+    // and Duke 556 (5 worn attachments to verify per-tick transaction rate limiting).
     {
         InvItemRec klose{{0x1101u, 0xA1u}, kKlose, {0u, 0u}, 0u, true, {}};
         klose.children.push_back({{0x1110u, 0xA1u}, kAmmo9mm, {0x1101u, 0xA1u}, 0u, true, {}});
@@ -19504,7 +20103,6 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
         duke.children.push_back({{0x1213u, 0xA1u}, kRifleGrip, {0x1201u, 0xA1u}, kSlotGrip, true, {}});
         duke.children.push_back({{0x1214u, 0xA1u}, kRifleMag, {0x1201u, 0xA1u}, kSlotMag, true, {}});
         duke.children.push_back({{0x1215u, 0xA1u}, kRifleLaser, {0x1201u, 0xA1u}, kSlotTac, true, {}});
-        duke.children.push_back({{0x1216u, 0xA1u}, kRejectedComp, {0x1201u, 0xA1u}, 0u, true, {}});
         mock.jason.weapons.push_back(std::move(duke));
     }
     // Seed Lucia and morphed NPC with bare stock weapons (zero attachments, distinct GUIDs).
@@ -19538,38 +20136,73 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
     CHECK(saved_entries[0].attachments[0] == (WeaponAttachment{kPistolSupp, kSlotMuzzle}));
     CHECK(saved_entries[0].attachments[1] == (WeaponAttachment{kPistolMag, kSlotMag}));
     CHECK(saved_entries[1].weapon_key == kDuke556);
-    CHECK(saved_entries[1].attachments.size() == 6u);
-    CHECK(!toasts.empty() && toasts.back().find("8 attachments") != std::string::npos);
+    CHECK(saved_entries[1].attachments.size() == 5u);
+    CHECK(!toasts.empty() && toasts.back().find("7 attachments") != std::string::npos);
 
     // 2. Switch protagonist to Lucia and apply saved weapon loadout (with stock weapons owned).
     mock.current_player_ped = mock.lucia.ped;
     TrainerTestAccess::set_loadout_clear_existing(trainer, false);
     TrainerTestAccess::apply_saved_weapon_loadout(trainer, mock.lucia.ped);
 
-    // Tick 1: rate cap enforces <= 4 attachment child submissions per tick; kRejectedComp skipped.
+    // Tick 1: shared budget caps child grants+equips at <= 4/tick.
     TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped);
     CHECK(mock.submitted.size() == kMaxWeaponAttachmentGrantsPerTick);
     for (const auto& sub : mock.submitted) {
         CHECK(sub.ped == mock.lucia.ped);
-        CHECK(sub.item_hash != kRejectedComp);
         CHECK(sub.item_hash != kPistolUnusedComp);
         CHECK(sub.item_hash != kAmmo9mm);
         // Must target Lucia's weapon GUIDs (0x2101 / 0x2201), never Jason's (0x1101 / 0x1201).
         CHECK(sub.parent_guid[0] == 0x2101u || sub.parent_guid[0] == 0x2201u);
     }
 
-    // Tick 2 + Tick 3: remaining compatible attachments submitted and equipped on Lucia.
+    // Tick 2: shared budget counts equips and new grants together (<= 4 ops/tick total).
+    mock.equipped_children.clear();
+    const std::size_t subs_before_tick2 = mock.submitted.size();
     TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped);
+    const std::size_t new_subs_tick2 = mock.submitted.size() - subs_before_tick2;
+    CHECK(mock.equipped_children.size() + new_subs_tick2 == kMaxWeaponAttachmentGrantsPerTick);
+    CHECK(mock.equipped_children.size() > 0u);
+
+    // Tick 3: remaining compatible rifle attachments are submitted (<= 4 ops/tick).
+    // Tick 4: refuse first equip call with -1 (no_transaction_id sentinel) to verify refused equips
+    // stay pending and retry cleanly on Tick 5!
     TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped);
-    CHECK(mock.submitted.size() == 7u); // 2 pistol + 5 compatible rifle (kRejectedComp skipped)
-    CHECK(mock.lucia.weapons[0].children.size() == 2u);
-    CHECK(mock.lucia.weapons[1].children.size() == 5u);
-    for (const auto& c : mock.lucia.weapons[0].children) {
-        CHECK(c.worn);
-    }
-    for (const auto& c : mock.lucia.weapons[1].children) {
-        CHECK(c.worn);
-    }
+    CHECK(mock.submitted.size() == 7u); // 2 pistol + 5 compatible rifle
+    mock.refuse_equip_calls = 1;
+    mock.refuse_equip_code = -1;
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped);
+    // One child's equip was refused, so Duke 556 must NOT have completed/reselected yet.
+    CHECK(std::find(mock.reselected_guid_lo.begin(), mock.reselected_guid_lo.end(), 0x2201u) ==
+          mock.reselected_guid_lo.end());
+    // Tick 5: refused equip retries and succeeds, completing restoration and reselecting Duke 556.
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped);
+
+    auto check_weapon_children = [](const InvItemRec& weap,
+                                    const std::vector<WeaponAttachment>& expected) {
+        CHECK(weap.children.size() == expected.size());
+        for (const WeaponAttachment& exp : expected) {
+            const auto it = std::find_if(weap.children.begin(), weap.children.end(),
+                                         [&](const InvItemRec& c) {
+                                             return c.item_hash == exp.item_hash &&
+                                                    c.slot_hash == effective_attachment_slot(exp.slot_hash) &&
+                                                    c.worn &&
+                                                    c.parent_guid[0] == weap.guid[0] &&
+                                                    c.parent_guid[1] == weap.guid[1];
+                                         });
+            CHECK(it != weap.children.end());
+        }
+    };
+    check_weapon_children(mock.lucia.weapons[0], {
+        {kPistolSupp, kSlotMuzzle},
+        {kPistolMag, kSlotMag},
+    });
+    check_weapon_children(mock.lucia.weapons[1], {
+        {kRifleOptic, kSlotOptic},
+        {kRifleSupp, kSlotMuzzle},
+        {kRifleGrip, kSlotGrip},
+        {kRifleMag, kSlotMag},
+        {kRifleLaser, kSlotTac},
+    });
     // Active weapon (Duke 556, Lucia GUID 0x2201) re-selected after attachments finished.
     CHECK(std::find(mock.reselected_guid_lo.begin(), mock.reselected_guid_lo.end(), 0x2201u) !=
           mock.reselected_guid_lo.end());
@@ -19585,16 +20218,410 @@ void test_weapon_loadout_attachment_preserve_and_restore() {
         {kPistolMag, kSlotMag},
     };
     TrainerTestAccess::apply_loadout_preset(trainer, preset);
-    trainer.on_script_tick(0.016); // executes enqueued apply_loadout_preset + first weapon tick
+    trainer.on_script_tick(0.016); // executes enqueued apply_loadout_preset + submits children
     trainer.on_script_tick(0.016); // confirms & equips submitted children on NPC ped
     CHECK(mock.submitted.size() == 2u);
-    CHECK(mock.npc.weapons[0].children.size() == 2u);
-    for (const auto& c : mock.npc.weapons[0].children) {
-        CHECK(c.worn);
-        CHECK(c.parent_guid[0] == 0x3101u);
+    if (mock.submitted.size() >= 2u) {
+        CHECK(mock.submitted[0].item_hash == kPistolSupp && mock.submitted[0].slot_hash == kSlotMuzzle);
+        CHECK(mock.submitted[1].item_hash == kPistolMag && mock.submitted[1].slot_hash == kSlotMag);
+    }
+    check_weapon_children(mock.npc.weapons[0], {
+        {kPistolSupp, kSlotMuzzle},
+        {kPistolMag, kSlotMag},
+    });
+
+    // 4. Superseded preset cancellation: preset A starts restoring Duke 556, then bare preset B
+    //    selects Klose K17 before A finishes -> A is cancelled and never reselects Duke 556.
+    mock.current_player_ped = mock.lucia.ped;
+    mock.lucia.weapons[0].children.clear();
+    mock.lucia.weapons[1].children.clear();
+    mock.submitted.clear();
+    mock.reselected_guid_lo.clear();
+    LoadoutPreset preset_a{};
+    preset_a.name = "Preset A Rifle";
+    preset_a.primary_weapon_hash = kDuke556;
+    preset_a.primary_weapon_attachments = {{kRifleOptic, kSlotOptic}};
+    TrainerTestAccess::apply_loadout_preset(trainer, preset_a);
+    trainer.on_script_tick(0.016); // submits optic for Duke 556 (not equipped yet)
+    LoadoutPreset preset_b{};
+    preset_b.name = "Preset B Bare Pistol";
+    preset_b.primary_weapon_hash = kKlose; // empty attachments
+    TrainerTestAccess::apply_loadout_preset(trainer, preset_b);
+    trainer.on_script_tick(0.016);
+    trainer.on_script_tick(0.016);
+    CHECK(mock.lucia.active_weapon == kKlose);
+    CHECK(std::find(mock.reselected_guid_lo.begin(), mock.reselected_guid_lo.end(), 0x2201u) ==
+          mock.reselected_guid_lo.end());
+
+    // 5. Confirmed-empty CWeaponObject inspection excludes unworn shop purchases on capture.
+    mock.npc.weapons[0].children.clear();
+    mock.npc.weapons[0].children.push_back({{0x3111u, 0xC3u}, kPistolUnusedComp, {0x3101u, 0xC3u}, kSlotMuzzle, false, {}});
+    mock.npc.active_weapon = kKlose;
+    mock.enable_obj_inspect = true;
+    mock.active_weapon_obj = {0x9901u, 0x09u};
+    mock.mounted_on_obj.clear(); // confirmed empty on CWeaponObject
+    TrainerTestAccess::save_current_weapon_loadout(trainer, mock.npc.ped);
+    const auto bare_saved = trainer.saved_weapon_loadout_entries_snapshot();
+    CHECK(bare_saved.size() == 1u);
+    if (!bare_saved.empty()) {
+        CHECK(bare_saved[0].weapon_key == kKlose);
+        CHECK(bare_saved[0].attachments.empty());
+    }
+    mock.enable_obj_inspect = false;
+
+    // 6. Expired restoration job reports a user-visible failure toast naming the weapon.
+    auto always_fail_submit = [](vise::NativeHandle, const uint64_t[2], uint32_t, uint32_t, uint32_t) noexcept -> bool {
+        return false;
+    };
+    TrainerTestAccess::set_inventory_child_submit_fn(trainer, always_fail_submit);
+    mock.current_player_ped = mock.npc.ped;
+    mock.npc.weapons[0].children.clear();
+    toasts.clear();
+    TrainerTestAccess::apply_loadout_preset(trainer, preset);
+    for (int t = 0; t < 95; ++t) {
+        trainer.on_script_tick(0.016);
+    }
+    const bool reported_failure = std::any_of(toasts.begin(), toasts.end(), [](const std::string& msg) {
+        return msg.find("Could not restore attachments for Klose K17") != std::string::npos;
+    });
+    CHECK(reported_failure);
+
+    // 7. When CInventory child add is unavailable, CWeaponObject fallback mounts the components
+    //    using the verified WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS (+0x08 count, +0x10 stride, +0x28 hashes) layout.
+    mock.enable_obj_inspect = true;
+    mock.enable_obj_add = true;
+    mock.active_weapon_obj = {0x9902u, 0x09u};
+    mock.mounted_on_obj.clear();
+    mock.obj_components_added.clear();
+    toasts.clear();
+    TrainerTestAccess::apply_loadout_preset(trainer, preset);
+    for (int t = 0; t < 95; ++t) {
+        trainer.on_script_tick(0.016);
+    }
+    CHECK(mock.obj_components_added.size() == 2u);
+    if (mock.obj_components_added.size() >= 2u) {
+        CHECK(mock.obj_components_added[0] == kPistolSupp);
+        CHECK(mock.obj_components_added[1] == kPistolMag);
+    }
+    const bool reported_failure_after_fallback = std::any_of(toasts.begin(), toasts.end(), [](const std::string& msg) {
+        return msg.find("Could not restore attachments") != std::string::npos;
+    });
+    CHECK(!reported_failure_after_fallback);
+    mock.enable_obj_inspect = false;
+    mock.enable_obj_add = false;
+
+    // 8. Round-robin scheduling prevents persistently refused equips from starving later attachments.
+    TrainerTestAccess::set_inventory_child_submit_fn(trainer, submit_child_mock);
+    mock.current_player_ped = mock.lucia.ped;
+    mock.lucia.active_weapon = kDuke556;
+    mock.lucia.weapons[1].children = {
+        {{0x9201u, 0xB2u}, kRifleOptic, {0x2201u, 0xB2u}, kSlotOptic, false, {}},
+        {{0x9202u, 0xB2u}, kRifleSupp, {0x2201u, 0xB2u}, kSlotMuzzle, false, {}},
+        {{0x9203u, 0xB2u}, kRifleGrip, {0x2201u, 0xB2u}, kSlotGrip, false, {}},
+        {{0x9204u, 0xB2u}, kRifleMag, {0x2201u, 0xB2u}, kSlotMag, false, {}},
+        {{0x9205u, 0xB2u}, kRifleLaser, {0x2201u, 0xB2u}, kSlotTac, false, {}},
+    };
+    mock.always_refuse_equip_items = {kRifleOptic, kRifleSupp, kRifleGrip, kRifleMag};
+    mock.equipped_children.clear();
+    LoadoutPreset five_att_preset{};
+    five_att_preset.name = "Five Attachments";
+    five_att_preset.primary_weapon_hash = kDuke556;
+    five_att_preset.primary_weapon_attachments = {
+        {kRifleOptic, kSlotOptic},
+        {kRifleSupp, kSlotMuzzle},
+        {kRifleGrip, kSlotGrip},
+        {kRifleMag, kSlotMag},
+        {kRifleLaser, kSlotTac},
+    };
+    TrainerTestAccess::apply_loadout_preset(trainer, five_att_preset);
+    trainer.on_script_tick(0.016); // Tick 1: first 4 equips refused (consume budget of 4)
+    CHECK(mock.equipped_children.empty());
+    trainer.on_script_tick(0.016); // Tick 2: round-robin advances to 5th item (kRifleLaser) and equips it!
+    CHECK(mock.equipped_children.size() == 1u);
+    if (!mock.equipped_children.empty()) {
+        CHECK(mock.equipped_children[0].second == kRifleLaser);
+    }
+    CHECK(mock.lucia.weapons[1].children[4].worn);
+    mock.always_refuse_equip_items.clear();
+
+    // 9. Reselect intent alone must not fall back to GET_WEAPON_OBJECT_FROM_PED when another weapon is held.
+    mock.lucia.weapons[0].children.clear();
+    mock.lucia.weapons[1].children = {
+        {{0x9301u, 0xB2u}, kRifleOptic, {0x2201u, 0xB2u}, kSlotOptic, true, {}},
+    };
+    mock.current_player_ped = mock.lucia.ped;
+    mock.lucia.active_weapon = kDuke556;
+    TrainerTestAccess::save_current_weapon_loadout(trainer, mock.lucia.ped);
+    mock.enable_obj_inspect = true;
+    mock.enable_obj_add = true;
+    mock.active_weapon_obj = {0x9903u, 0x09u}; // represents the currently held Klose object
+    mock.mounted_on_obj.clear();
+    mock.obj_components_added.clear();
+    mock.update_active_on_reselect = false; // simulate async/refused weapon switch
+    TrainerTestAccess::apply_saved_weapon_loadout(trainer, mock.lucia.ped);
+    mock.lucia.active_weapon = kKlose; // holding Klose (current != job.weapon_key) when Duke finishes
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped);
+    // Duke 556's optic must NOT have been pushed onto the held Klose weapon object.
+    CHECK(std::find(mock.obj_components_added.begin(), mock.obj_components_added.end(), kRifleOptic) ==
+          mock.obj_components_added.end());
+    mock.update_active_on_reselect = true;
+    mock.enable_obj_inspect = false;
+    mock.enable_obj_add = false;
+
+    // 10. Deferred reselect wins when job rotation completes B (reselect_when_done=true) before A (current).
+    mock.current_player_ped = mock.lucia.ped;
+    mock.lucia.weapons[0].children = {
+        {{0x9401u, 0xB2u}, kPistolSupp, {0x2101u, 0xB2u}, kSlotMuzzle, true, {}},
+    };
+    mock.lucia.weapons[1].children = {
+        {{0x9411u, 0xB2u}, kRifleOptic, {0x2201u, 0xB2u}, kSlotOptic, true, {}},
+        {{0x9412u, 0xB2u}, kRifleSupp, {0x2201u, 0xB2u}, kSlotMuzzle, true, {}},
+        {{0x9413u, 0xB2u}, kRifleGrip, {0x2201u, 0xB2u}, kSlotGrip, true, {}},
+        {{0x9414u, 0xB2u}, kRifleMag, {0x2201u, 0xB2u}, kSlotMag, true, {}},
+        {{0x9415u, 0xB2u}, kRifleLaser, {0x2201u, 0xB2u}, kSlotTac, true, {}},
+    };
+    mock.lucia.active_weapon = kKlose; // B = Klose will have reselect_when_done=true
+    TrainerTestAccess::save_current_weapon_loadout(trainer, mock.lucia.ped);
+    // Reset all children to unworn; hold A (Duke 556) while B (Klose) is requested for reselect.
+    for (auto& c : mock.lucia.weapons[0].children) c.worn = false;
+    for (auto& c : mock.lucia.weapons[1].children) c.worn = false;
+    mock.reselected_guid_lo.clear();
+    TrainerTestAccess::apply_saved_weapon_loadout(trainer, mock.lucia.ped);
+    mock.lucia.active_weapon = kDuke556; // A is currently held; A queued before B
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped); // Tick 1: 4 equips on A; rotates to B
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped); // Tick 2: B completes first, then A completes
+    CHECK(mock.lucia.active_weapon == kKlose);
+    CHECK(!mock.reselected_guid_lo.empty());
+    if (!mock.reselected_guid_lo.empty()) {
+        CHECK(mock.reselected_guid_lo.back() == 0x2101u); // B (Klose) must be the final selection
+    }
+
+    // 11. Refused child submissions still count against the shared 4-op/tick budget.
+    static int s_failed_submit_calls = 0;
+    s_failed_submit_calls = 0;
+    auto counting_fail_submit = [](vise::NativeHandle, const uint64_t[2], uint32_t, uint32_t, uint32_t) noexcept -> bool {
+        ++s_failed_submit_calls;
+        return false;
+    };
+    TrainerTestAccess::set_inventory_child_submit_fn(trainer, counting_fail_submit);
+    mock.lucia.weapons[1].children.clear();
+    mock.lucia.active_weapon = kDuke556;
+    TrainerTestAccess::apply_loadout_preset(trainer, five_att_preset);
+    trainer.on_script_tick(0.016); // single tick with 5 missing attachments whose submit fails
+    CHECK(s_failed_submit_calls == static_cast<int>(kMaxWeaponAttachmentGrantsPerTick));
+
+    // 12. Depth-2 weapon -> receiver (0x8FC3C407) -> suppressor capture & restore:
+    //     Save Loadout must capture nested suppressor + slot, exclude the receiver container,
+    //     and restore the suppressor under the destination weapon's receiver child GUID.
+    TrainerTestAccess::set_inventory_child_submit_fn(trainer, submit_child_mock);
+    constexpr uint32_t kKloseReceiver = 0x8926A49Bu;
+    mock.jason.weapons.clear();
+    {
+        InvItemRec klose{{0x1101u, 0xA1u}, kKlose, {0u, 0u}, 0u, true, {}};
+        InvItemRec recv{{0x1190u, 0xA1u}, kKloseReceiver, {0x1101u, 0xA1u}, kWeaponReceiverSlotHash, true, {}};
+        recv.children.push_back({{0x1191u, 0xA1u}, kPistolSupp, {0x1190u, 0xA1u}, kSlotMuzzle, true, {}});
+        klose.children.push_back(std::move(recv));
+        mock.jason.weapons.push_back(std::move(klose));
+        mock.jason.active_weapon = kKlose;
+    }
+    mock.lucia.weapons.clear();
+    {
+        InvItemRec dst_klose{{0x2101u, 0xB2u}, kKlose, {0u, 0u}, 0u, true, {}};
+        dst_klose.children.push_back(
+            {{0x2190u, 0xB2u}, kKloseReceiver, {0x2101u, 0xB2u}, kWeaponReceiverSlotHash, true, {}});
+        mock.lucia.weapons.push_back(std::move(dst_klose));
+        mock.lucia.active_weapon = kKlose;
+    }
+    mock.current_player_ped = mock.jason.ped;
+    TrainerTestAccess::save_current_weapon_loadout(trainer, mock.jason.ped);
+    const auto nested_saved = trainer.saved_weapon_loadout_entries_snapshot();
+    CHECK(nested_saved.size() == 1u);
+    if (nested_saved.size() == 1u) {
+        CHECK(nested_saved[0].weapon_key == kKlose);
+        CHECK(nested_saved[0].attachments.size() == 1u);
+        if (nested_saved[0].attachments.size() == 1u) {
+            CHECK(nested_saved[0].attachments[0] == (WeaponAttachment{kPistolSupp, kSlotMuzzle}));
+        }
+    }
+    mock.submitted.clear();
+    mock.current_player_ped = mock.lucia.ped;
+    TrainerTestAccess::apply_saved_weapon_loadout(trainer, mock.lucia.ped);
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped); // submits under receiver GUID 0x2190
+    TrainerTestAccess::apply_weapon_tick(trainer, mock.lucia.ped); // equips nested child
+    CHECK(mock.submitted.size() == 1u);
+    if (mock.submitted.size() == 1u) {
+        CHECK(mock.submitted[0].item_hash == kPistolSupp);
+        CHECK(mock.submitted[0].slot_hash == kSlotMuzzle);
+        CHECK(mock.submitted[0].parent_guid[0] == 0x2190u);
+    }
+    CHECK(mock.lucia.weapons[0].children.size() == 1u);
+    CHECK(mock.lucia.weapons[0].children[0].children.size() == 1u);
+    if (!mock.lucia.weapons[0].children.empty() &&
+        !mock.lucia.weapons[0].children[0].children.empty()) {
+        const auto& restored = mock.lucia.weapons[0].children[0].children[0];
+        CHECK(restored.item_hash == kPistolSupp && restored.slot_hash == kSlotMuzzle && restored.worn);
     }
 
     s_active_mock = nullptr;
+    trainer.shutdown_restore();
+}
+
+void test_weapon_customizer_page_ui() {
+    using namespace vise_menu;
+
+    auto find_row = [](const MenuPage& page, std::string_view label) -> const MenuRow* {
+        for (const auto& r : page.rows) {
+            if (r.label == label) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+
+    Trainer trainer;
+    {
+        const MenuPage weap_page = trainer.build_page("weapon");
+        const auto* cust_row = find_row(weap_page, "Customize Weapon");
+        CHECK(cust_row != nullptr);
+        if (cust_row) {
+            CHECK(cust_row->kind == RowKind::Submenu);
+            CHECK(cust_row->target_menu == "weap_customize");
+            CHECK(cust_row->right_text == "None");
+        }
+
+        const MenuPage empty_cust = trainer.build_page("weap_customize");
+        CHECK(empty_cust.id == "weap_customize");
+        CHECK(empty_cust.searchable);
+        CHECK(empty_cust.subtitle == "CUSTOMIZE WEAPON");
+        CHECK(find_row(empty_cust, "Rescan Weapon") != nullptr);
+        CHECK(find_row(empty_cust, "Acquire / Equip Weapon") != nullptr);
+    }
+
+    WeaponCustomizerSnapshot snap{};
+    snap.has_weapon = true;
+    snap.has_guid = true;
+    snap.has_object = true;
+    snap.weapon_key = 0x9FCAD864u;
+    snap.receiver_key = 0xB20F551Eu;
+    snap.weapon_name = "Schlamm DRX";
+    snap.options = {
+        {0x732A8F72u, 0xCD6D48B3u, 0xBF26DD9Fu, "Suppressor", "Muzzles & Suppressors", true, true, true},
+        {0xBCE722EEu, 0xCD6D48B3u, 0xBF26DD9Fu, "Compensator", "Muzzles & Suppressors", false, false, false},
+        {0x44441234u, 0xCD6D48B3u, 0xBF26DD9Fu, "Toggle view with ~INPUT_ACQUIRE_WEAPON_MOD~", "Muzzles & Suppressors", false, false, false},
+        {0x2A496CE7u, 0xFFA045CDu, 0xE86BF909u, "Micro Reflex", "Close Range", false, false, false},
+    };
+    trainer.set_weapon_customizer_snapshot_for_test(std::move(snap));
+
+    const MenuPage weap_page = trainer.build_page("weapon");
+    const auto* cust_row = find_row(weap_page, "Customize Weapon");
+    CHECK(cust_row != nullptr && cust_row->right_text == "Schlamm DRX");
+
+    const MenuPage cust = trainer.build_page("weap_customize");
+    CHECK(cust.subtitle == "Schlamm DRX (1 ON)");
+    const auto* strip_row = find_row(cust, "Strip All");
+    CHECK(strip_row != nullptr && strip_row->right_text == "1 ON");
+    CHECK(find_row(cust, "Refresh List") != nullptr);
+    CHECK(find_row(cust, "Muzzles & Suppressors (3)") != nullptr);
+    CHECK(find_row(cust, "Close Range (1)") != nullptr);
+
+    const auto* supp_row = find_row(cust, "Suppressor");
+    const auto* comp_row = find_row(cust, "Compensator");
+    const auto* fallback_row = find_row(cust, "Muzzle #1234");
+    const auto* optic_row = find_row(cust, "Micro Reflex");
+    CHECK(supp_row != nullptr && supp_row->kind == RowKind::Toggle && supp_row->bool_val);
+    CHECK(comp_row != nullptr && comp_row->kind == RowKind::Toggle && !comp_row->bool_val);
+    CHECK(fallback_row != nullptr && fallback_row->kind == RowKind::Toggle && !fallback_row->bool_val);
+    CHECK(optic_row != nullptr && optic_row->kind == RowKind::Toggle && !optic_row->bool_val);
+
+    // Exercise stale-weapon guard via retained UI callbacks: swap the live held weapon
+    // after the page was built, then invoke both a toggle and Strip All. Neither may
+    // submit or remove attachments, and both must report "Weapon changed — refreshed".
+    struct StaleGuardMock {
+        vise::NativeHandle ped{0xCAFEu, 0x1u};
+        uint32_t live_weapon = 0x5875B5DCu; // Klose K17 (differs from displayed Schlamm DRX)
+        int equip_calls = 0;
+        int remove_calls = 0;
+        int submit_calls = 0;
+
+        static void log_fn(void*, vise_log_level_t, vise_str_view_t) {}
+        static vise_status_t query_cap_fn(void*, vise_str_view_t, int32_t* out) {
+            if (out) *out = 1;
+            return VISE_OK;
+        }
+        static vise_status_t invoke_fn(void* ctx, uint64_t hash, vise_native_ctx_v1* nc) {
+            auto* st = static_cast<StaleGuardMock*>(ctx);
+            nc->return_count = 0u;
+            if (hash == natives::hash::PLAYER_PED_ID || hash == natives::hash::GET_PLAYER_PED) {
+                nc->returns[0] = st->ped.lo;
+                nc->returns[1] = st->ped.hi;
+                nc->return_count = 2u;
+            } else if (hash == natives::hash::DOES_ENTITY_EXIST) {
+                nc->returns[0] = 1u;
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::GET_CURRENT_PED_WEAPON) {
+                if (nc->arg_count >= 3u && nc->args[2] != 0u) {
+                    *reinterpret_cast<uint32_t*>(nc->args[2]) = st->live_weapon;
+                }
+                nc->returns[0] = 1u;
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED) {
+                nc->returns[0] = static_cast<uint64_t>(static_cast<uint32_t>(0xC0000001u));
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::INVENTORY_EQUIP_ITEM_WITH_GUID) {
+                ++st->equip_calls;
+                nc->returns[0] = 0x00010000u;
+                nc->return_count = 1u;
+            } else if (hash == natives::hash::REMOVE_WEAPON_OBJECT_COMPONENTS ||
+                       hash == natives::hash::REMOVE_WEAPON_OBJECT_COMPONENT) {
+                ++st->remove_calls;
+                nc->returns[0] = 1u;
+                nc->return_count = 1u;
+            } else {
+                nc->returns[0] = 0u;
+                nc->return_count = 1u;
+            }
+            return VISE_OK;
+        }
+    };
+
+    static StaleGuardMock* s_stale_mock = nullptr;
+    StaleGuardMock stale_mock{};
+    s_stale_mock = &stale_mock;
+    auto stale_submit = [](vise::NativeHandle, const uint64_t[2], uint32_t, uint32_t, uint32_t) noexcept -> bool {
+        if (s_stale_mock) ++s_stale_mock->submit_calls;
+        return true;
+    };
+
+    vise_host_api_v1 host{};
+    host.size = sizeof(host);
+    host.abi_major = VISE_ABI_MAJOR;
+    host.abi_minor = VISE_ABI_MINOR;
+    host.ctx = &stale_mock;
+    host.log = &StaleGuardMock::log_fn;
+    host.query_capability = &StaleGuardMock::query_cap_fn;
+    host.invoke_native = &StaleGuardMock::invoke_fn;
+
+    std::vector<std::string> stale_toasts;
+    trainer.set_toast_sink([&](std::string msg) { stale_toasts.push_back(std::move(msg)); });
+    trainer.attach_host(&host);
+    TrainerTestAccess::set_inventory_child_submit_fn(trainer, stale_submit);
+
+    if (comp_row && comp_row->on_toggle) {
+        comp_row->on_toggle(true);
+    }
+    if (strip_row && strip_row->on_activate) {
+        strip_row->on_activate();
+    }
+    trainer.on_script_tick(0.016);
+    CHECK(stale_mock.submit_calls == 0);
+    CHECK(stale_mock.equip_calls == 0);
+    CHECK(stale_mock.remove_calls == 0);
+    CHECK(stale_toasts.size() >= 2u);
+    if (stale_toasts.size() >= 2u) {
+        CHECK(stale_toasts[0] == "Weapon changed — refreshed");
+        CHECK(stale_toasts[1] == "Weapon changed — refreshed");
+    }
+    s_stale_mock = nullptr;
     trainer.shutdown_restore();
 }
 
@@ -19675,9 +20702,11 @@ int main() {
     test_npc_spawner_lifecycle_and_safety();
     test_vehicle_standout_and_live_presets_454();
     test_dynamic_ext_binds_and_control_pipe_e2e();
+    test_studio_i18n_all_11_locales();
     test_trainer_uses_the_ini_vise_core_loaded();
     test_external_language_sync();
     test_weapon_loadout_attachment_preserve_and_restore();
+    test_weapon_customizer_page_ui();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "vise_menu_ui_tests FAILED (%d assertion failure(s))\n", g_failures);

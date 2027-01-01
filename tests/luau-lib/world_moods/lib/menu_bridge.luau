@@ -5,7 +5,7 @@ function Wrapped.new()
     local bridge = Real.new()
     local seq, clicks = 0, {}
     vise.events.on("test:click", function(c) table.insert(clicks, c) end)
-    vise.events.on("test:dump", function() for _, item in ipairs(bridge._menus[1]._items) do vise.log("ROW " .. item.id .. "=" .. tostring(item.value)) end end)
+    vise.events.on("test:dump", function() for _, item in ipairs(bridge._menus[1]._items) do vise.log("ROW " .. item.id .. "=" .. item.kind) end end)
     function bridge.poll(self)
         local c = table.remove(clicks, 1)
         if c then

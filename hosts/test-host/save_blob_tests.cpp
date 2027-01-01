@@ -1065,12 +1065,14 @@ int main()
         bool suspect = false;
         bool cointosser = false;
         bool clancy = false;
+        bool vesper = false;
         for (const auto* name : save_blob_native_modules) {
             suspect |= std::wstring_view(name) == L"suspect_native.dll";
             cointosser |= std::wstring_view(name) == L"cointosser_native.dll";
             clancy |= std::wstring_view(name) == L"clancy_native.dll";
+            vesper |= std::wstring_view(name) == L"vesper_engine.dll";
         }
-        return suspect && cointosser && clancy;
+        return suspect && cointosser && clancy && vesper;
     }());
     struct Test {
         const char* name;

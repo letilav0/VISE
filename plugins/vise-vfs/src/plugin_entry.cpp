@@ -276,10 +276,16 @@ struct VfsRuntime {
     // Merged tables the title opens by path, in mods/.vise_cache/table-paths/ and served as
     // the first package overrides root. Title thread only.
     bool table_paths_served = false;
+    // Stock entries under new keys (packages/<id>/entries/), written by the helper to
+    // mods/.vise_cache/entries/addon/ and served as the next package stream root.
+    bool entries_served = false;
 #ifdef _WIN32
     HMODULE table_merge_dll = nullptr;
     vise_table_merge_run_v1_fn table_merge_run_fn = nullptr;
+    // Null with a helper from before vise_table_merge_run_v2: no stock entries then.
+    vise_table_merge_run_v2_fn table_merge_run_v2_fn = nullptr;
     bool table_merge_dll_missing_logged = false;
+    bool table_merge_v2_missing_logged = false;
 #endif
     vise_vfs::VfsConfig config{};
     vise_vfs::VfsIndex index{};
@@ -845,6 +851,8 @@ struct PackageVfsRoots {
     std::vector<vise_vfs::xml_presets::PresetRoot> patches;
     std::vector<vise_vfs::byte_ranges::PackageRanges> ranges;
     std::vector<PackageTablesRoot> tables;
+    // packages/<id>/entries/; tables_dir is the entries/ folder.
+    std::vector<PackageTablesRoot> entries;
 };
 
 PackageVfsRoots collect_package_vfs_roots(VfsRuntime& rt) {
@@ -876,6 +884,9 @@ PackageVfsRoots collect_package_vfs_roots(VfsRuntime& rt) {
         }
         if (auto dir = vise::mod_package::package_subdir_if_valid(entry, "tables"); !dir.empty()) {
             roots.tables.push_back(PackageTablesRoot{entry.id, std::move(dir)});
+        }
+        if (auto dir = vise::mod_package::package_subdir_if_valid(entry, "entries"); !dir.empty()) {
+            roots.entries.push_back(PackageTablesRoot{entry.id, std::move(dir)});
         }
     }
     return roots;
@@ -1029,6 +1040,8 @@ vise_table_merge_run_v1_fn resolve_table_merge_helper(VfsRuntime& rt) {
     }
     rt.table_merge_dll = mod;
     rt.table_merge_run_fn = fn;
+    rt.table_merge_run_v2_fn = reinterpret_cast<vise_table_merge_run_v2_fn>(
+        GetProcAddress(mod, "vise_table_merge_run_v2"));
     return fn;
 }
 #endif
@@ -1041,6 +1054,27 @@ vise_table_merge_run_v1_fn resolve_table_merge_helper(VfsRuntime& rt) {
 // Where the merged tables the title opens by path go (a Layer 1 root: <mount>/<path>).
 std::filesystem::path table_paths_dir(const VfsRuntime& rt) {
     return rt.mods_dir / ".vise_cache" / "table-paths";
+}
+
+// The stream root of the stock entries under new keys; the helper writes addon/ in it.
+std::filesystem::path entries_dir(const VfsRuntime& rt) {
+    return rt.mods_dir / ".vise_cache" / "entries";
+}
+
+// The package views of a request; `storage` keeps the UTF-8 paths they point to.
+std::vector<vise_table_merge_pkg_v1> package_views(const std::vector<PackageTablesRoot>& roots,
+                                                   std::vector<std::string>& storage) {
+    storage.clear();
+    storage.reserve(roots.size());
+    for (const auto& p : roots) {
+        storage.push_back(path_to_utf8(p.tables_dir));
+    }
+    std::vector<vise_table_merge_pkg_v1> views;
+    views.reserve(roots.size());
+    for (size_t i = 0; i < roots.size(); ++i) {
+        views.push_back(vise_table_merge_pkg_v1{roots[i].package_id.c_str(), storage[i].c_str()});
+    }
+    return views;
 }
 
 // The package overrides roots, the merged tables' Layer 1 root first when it serves any.
@@ -1058,27 +1092,31 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
     std::vector<std::filesystem::path> stream = roots.stream;
     const std::filesystem::path out_dir = rt.mods_dir / ".vise_cache" / "tables";
     const std::filesystem::path paths_dir = table_paths_dir(rt);
+    const std::filesystem::path entries_out_dir = entries_dir(rt) / "addon";
     const bool had_any = rt.tables_served || rt.table_paths_served;
-    const bool need_helper = (rt.config.enable_table_merge && !roots.tables.empty()) || had_any;
+    const bool want_tables = rt.config.enable_table_merge && !roots.tables.empty();
+    const bool want_entries = rt.config.enable_stock_entries && !roots.entries.empty();
+    const bool need_helper = want_tables || want_entries || had_any || rt.entries_served;
     if (!need_helper) {
         std::error_code ec;
-        if (std::filesystem::exists(out_dir, ec) && !vise::mod_package::is_link_or_reparse_point(out_dir)) {
-            std::filesystem::remove_all(out_dir, ec);
-        }
-        if (std::filesystem::exists(paths_dir, ec) && !vise::mod_package::is_link_or_reparse_point(paths_dir)) {
-            std::filesystem::remove_all(paths_dir, ec);
+        for (const auto& dir : {out_dir, paths_dir, entries_out_dir}) {
+            if (std::filesystem::exists(dir, ec) && !vise::mod_package::is_link_or_reparse_point(dir)) {
+                std::filesystem::remove_all(dir, ec);
+            }
         }
         rt.tables_served = false;
         rt.table_paths_served = false;
+        rt.entries_served = false;
         return stream;
     }
 
-    if (rt.config.enable_table_merge && !roots.tables.empty() && rt.title_root.empty()) {
+    if ((want_tables || want_entries) && rt.title_root.empty()) {
         std::string tried;
         rt.title_root = find_title_root(rt, tried);
         if (rt.title_root.empty()) {
             log_msg(rt.host, VISE_LOG_WARN,
-                    "[vise-vfs] table merge: game folder not found; set VISE_GAME_DIR to it; tried:" + tried);
+                    std::string("[vise-vfs] ") + (want_tables ? "table merge" : "stock entries") +
+                        ": game folder not found; set VISE_GAME_DIR to it; tried:" + tried);
         }
     }
 
@@ -1087,6 +1125,7 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
     if (run_fn == nullptr) {
         rt.tables_served = false;
         rt.table_paths_served = false;
+        rt.entries_served = false;
         return stream;
     }
 
@@ -1094,43 +1133,77 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
     const std::string out_dir_u8 = path_to_utf8(out_dir);
     const std::string paths_dir_u8 = path_to_utf8(paths_dir);
     std::vector<std::string> dir_storage;
-    dir_storage.reserve(roots.tables.size());
-    std::vector<vise_table_merge_pkg_v1> pkg_views;
-    pkg_views.reserve(roots.tables.size());
-    for (const auto& p : roots.tables) {
-        dir_storage.push_back(path_to_utf8(p.tables_dir));
-    }
-    for (size_t i = 0; i < roots.tables.size(); ++i) {
-        pkg_views.push_back(vise_table_merge_pkg_v1{
-            roots.tables[i].package_id.c_str(),
-            dir_storage[i].c_str(),
-        });
-    }
+    const std::vector<vise_table_merge_pkg_v1> pkg_views = package_views(roots.tables, dir_storage);
 
-    vise_table_merge_request_v1 req{};
-    req.struct_size = sizeof(req);
-    req.abi_version = VISE_TABLE_MERGE_ABI_VERSION;
-    req.title_root_utf8 = title_root_u8.c_str();
-    req.out_dir_utf8 = out_dir_u8.c_str();
-    req.table_paths_dir_utf8 = paths_dir_u8.c_str();
-    req.label_utf8 = label;
-    req.packages = pkg_views.empty() ? nullptr : pkg_views.data();
-    req.package_count = pkg_views.size();
-    req.enable_table_merge = rt.config.enable_table_merge ? 1 : 0;
-    req.had_tables_served = had_any ? 1 : 0;
-    req.log_fn = &on_table_merge_log;
-    req.log_user = &rt;
+    if (rt.table_merge_run_v2_fn != nullptr) {
+        const std::string entries_out_u8 = path_to_utf8(entries_out_dir);
+        std::vector<std::string> entry_storage;
+        const std::vector<vise_table_merge_pkg_v1> entry_views = package_views(roots.entries, entry_storage);
 
-    vise_table_merge_result_v1 res{};
-    res.struct_size = sizeof(res);
-    const int32_t ok = run_fn(&req, &res);
-    rt.tables_served = (ok != 0 && res.tables_served != 0);
-    rt.table_paths_served = (ok != 0 && res.table_paths_served != 0);
+        vise_table_merge_request_v2 req{};
+        req.struct_size = sizeof(req);
+        req.abi_version = VISE_TABLE_MERGE_ABI_VERSION_2;
+        req.title_root_utf8 = title_root_u8.c_str();
+        req.out_dir_utf8 = out_dir_u8.c_str();
+        req.table_paths_dir_utf8 = paths_dir_u8.c_str();
+        req.label_utf8 = label;
+        req.packages = pkg_views.empty() ? nullptr : pkg_views.data();
+        req.package_count = pkg_views.size();
+        req.enable_table_merge = rt.config.enable_table_merge ? 1 : 0;
+        req.had_tables_served = had_any ? 1 : 0;
+        req.log_fn = &on_table_merge_log;
+        req.log_user = &rt;
+        req.entry_packages = entry_views.empty() ? nullptr : entry_views.data();
+        req.entry_package_count = entry_views.size();
+        req.entries_out_dir_utf8 = entries_out_u8.c_str();
+        req.enable_stock_entries = rt.config.enable_stock_entries ? 1 : 0;
+        req.had_entries_served = rt.entries_served ? 1 : 0;
+
+        vise_table_merge_result_v2 res{};
+        res.struct_size = sizeof(res);
+        const int32_t ok = rt.table_merge_run_v2_fn(&req, &res);
+        rt.tables_served = (ok != 0 && res.tables_served != 0);
+        rt.table_paths_served = (ok != 0 && res.table_paths_served != 0);
+        rt.entries_served = (ok != 0 && res.entries_served != 0);
+    } else {
+        if (want_entries && !rt.table_merge_v2_missing_logged) {
+            rt.table_merge_v2_missing_logged = true;
+            log_msg(rt.host, VISE_LOG_WARN,
+                    "[vise-vfs] stock entries: vise_table_merge.dll has no vise_table_merge_run_v2 export (an older "
+                    "helper); none served");
+        }
+        vise_table_merge_request_v1 req{};
+        req.struct_size = sizeof(req);
+        req.abi_version = VISE_TABLE_MERGE_ABI_VERSION;
+        req.title_root_utf8 = title_root_u8.c_str();
+        req.out_dir_utf8 = out_dir_u8.c_str();
+        req.table_paths_dir_utf8 = paths_dir_u8.c_str();
+        req.label_utf8 = label;
+        req.packages = pkg_views.empty() ? nullptr : pkg_views.data();
+        req.package_count = pkg_views.size();
+        req.enable_table_merge = rt.config.enable_table_merge ? 1 : 0;
+        req.had_tables_served = had_any ? 1 : 0;
+        req.log_fn = &on_table_merge_log;
+        req.log_user = &rt;
+
+        vise_table_merge_result_v1 res{};
+        res.struct_size = sizeof(res);
+        const int32_t ok = run_fn(&req, &res);
+        rt.tables_served = (ok != 0 && res.tables_served != 0);
+        rt.table_paths_served = (ok != 0 && res.table_paths_served != 0);
+        rt.entries_served = false;
+    }
 #else
     rt.tables_served = false;
     rt.table_paths_served = false;
+    rt.entries_served = false;
 #endif
 
+    // The stock entries under new keys come next: before the packages' own stream folders,
+    // after the merged tables (they never share a number with a table).
+    if (rt.entries_served) {
+        stream.insert(stream.begin(), entries_dir(rt));
+    }
     if (rt.tables_served) {
         stream.insert(stream.begin(), out_dir);
     }

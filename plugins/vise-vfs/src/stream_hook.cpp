@@ -956,8 +956,13 @@ void give_donor_texture_list(StreamIndex& index, const DeferredDonor& d, StreamL
             emit_stream_log(log_fn, log_user, StreamEventKind::SyncError, d.stream_path.c_str(), detail.c_str());
             return;
         }
+        // Only the store is under the donor lock; the game call comes after. A replacement
+        // that cancelled the request since keeps its stock list.
         const uint64_t saved = (uint64_t{d.str_index} << 32u) | uint64_t{handle};
-        g_stock_handles[d.raw_entry_idx].store(saved, std::memory_order_release);
+        if (!index.commit_texture_donor(
+                d, [&] { g_stock_handles[d.raw_entry_idx].store(saved, std::memory_order_release); })) {
+            return;
+        }
         seh_register_stock_dependencies(g_stream_hook.game_base, d.str_index, handle, collection);
         char detail[320];
         std::snprintf(detail, sizeof(detail), "took the texture list of '%s' (strIdx=%u, donor handle=0x%08X)",
@@ -967,12 +972,14 @@ void give_donor_texture_list(StreamIndex& index, const DeferredDonor& d, StreamL
     }
 }
 
-void give_donor_texture_list(StreamIndex& index, const StreamEntry& entry, uint32_t new_str_index,
+// `cancels`: StreamIndex::texture_donor_cancels() read before the model was registered.
+void give_donor_texture_list(StreamIndex& index, const StreamEntry& entry, uint32_t new_str_index, uint64_t cancels,
                              StreamLogFn log_fn, void* log_user) noexcept {
     try {
-        give_donor_texture_list(
-            index, DeferredDonor{entry.local_utf8_path, entry.file_type_id, entry.raw_entry_idx, new_str_index, 0u},
-            log_fn, log_user);
+        give_donor_texture_list(index,
+                                DeferredDonor{entry.local_utf8_path, entry.file_type_id, entry.raw_entry_idx,
+                                              new_str_index, 0u, cancels},
+                                log_fn, log_user);
     } catch (...) {
     }
 }
@@ -1213,13 +1220,15 @@ uint32_t* register_streaming_file_detour(uint32_t* out_str_index, uint32_t handl
                                 matched_path.c_str(), "mount override returned an invalid streaming index");
                 return result;
             }
+            // Before the stock list is saved: a donor retry in flight on the title thread
+            // cannot commit after it (StreamIndex::commit_texture_donor).
+            index->cancel_texture_donor(matched_path);
             if (has_stock_texture_list(matched_type_id) && stock_collection != nullptr &&
                 matched_raw_idx < g_stock_handles.size()) {
                 const uint64_t saved = (uint64_t{assigned_str_idx} << 32u) | uint64_t{handle};
                 g_stock_handles[matched_raw_idx].store(saved, std::memory_order_release);
                 seh_register_stock_dependencies(game_base, assigned_str_idx, handle, stock_collection);
             }
-            index->cancel_texture_donor(matched_path);
             index->mark_entry_state_if_generation(
                 matched_gen, matched_entry_idx, StreamEntryState::InterceptedAtMount, assigned_str_idx);
             index->record_mount_intercept();
@@ -1564,6 +1573,8 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
                     return true;
                 }
                 const uintptr_t game_base = g_stream_hook.game_base;
+                // Before registering: a cancel from a mount intercept meanwhile reaches the request.
+                const uint64_t donor_cancels = index->texture_donor_cancels(entry.local_utf8_path);
                 uint32_t new_str_index = kInvalidStrIndex;
                 const char* reason = nullptr;
                 const auto result = register_numbered_addon(
@@ -1607,11 +1618,13 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
                               entry.is_resource ? 1u : 0u);
                 emit_stream_log(active_log_fn, active_log_user, StreamEventKind::RegisteredAddon,
                                 entry.local_utf8_path.c_str(), detail);
-                give_donor_texture_list(*index, entry, new_str_index, active_log_fn, active_log_user);
+                give_donor_texture_list(*index, entry, new_str_index, donor_cancels, active_log_fn, active_log_user);
                 return false;
             }
 
             if (plan.action == StreamSyncAction::RegisterAddon) {
+                // Before registering: a cancel from a mount intercept meanwhile reaches the request.
+                const uint64_t donor_cancels = index->texture_donor_cancels(entry.local_utf8_path);
                 uint32_t new_str_index = kInvalidStrIndex;
                 if (seh_register_addon(original,
                                        static_cast<uint32_t>(entry.raw_entry_idx),
@@ -1631,7 +1644,7 @@ StreamSyncSummary sync_stream_entries(StreamIndex& stream_index, RegisterStreami
                     emit_stream_log(active_log_fn, active_log_user,
                                     StreamEventKind::RegisteredAddon,
                                     entry.local_utf8_path.c_str(), detail);
-                    give_donor_texture_list(*index, entry, new_str_index, active_log_fn, active_log_user);
+                    give_donor_texture_list(*index, entry, new_str_index, donor_cancels, active_log_fn, active_log_user);
                 } else {
                     index->mark_entry_state_if_generation(gen, i, StreamEntryState::Failed);
                     ++summary.failures;

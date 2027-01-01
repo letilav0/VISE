@@ -1204,8 +1204,8 @@ inline constexpr uint32_t pathset_stash = 0xA1768710u;
 
 } // namespace vise::economy
 
-// Note: vise::story (9 natives: _FLOW_RUN, _FLOW_STATUS, _FLOW_IS_RUNNING,
-// _FLOW_ACTIVE_COUNT, _FLOW_ACTIVE_NODE, _FLOW_REFRESH, _FLOW_PASS_NODE,
+// Note: vise::story (10 natives: _FLOW_RUN, _FLOW_STATUS, _FLOW_IS_RUNNING,
+// _FLOW_ACTIVE_COUNT, _FLOW_ACTIVE_NODE, _FLOW_REFRESH, _FLOW_PASS_NODE, _FLOW_POST_NODE,
 // _IS_MISSION_ACTIVE, _STORY_SAVE_WRITE_COUNT) is provided via "vise_story.hpp".
 
 namespace vise::items {

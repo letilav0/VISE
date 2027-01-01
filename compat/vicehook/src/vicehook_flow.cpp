@@ -45,6 +45,12 @@ bool parse_number(std::string_view text, uint32_t& result, int base)
     return parsed.ec == std::errc{} && parsed.ptr == end;
 }
 
+// ViceHook reads ports and kinds as decimal, or as hex with a 0x prefix.
+bool parse_auto(std::string_view text, uint32_t& result)
+{
+    return parse_number(text, result, text.starts_with("0x") || text.starts_with("0X") ? 16 : 10);
+}
+
 std::string hex_id(uint32_t value)
 {
     char buffer[11]{};
@@ -259,8 +265,52 @@ int ViceHookFlow::run(const vise_host_api_v1& host, const vise_vh_compat_service
         output = "Queued story flow jump " + hex_id(node);
         return 1;
     }
-    if (command == "start" || command == "stop" || command == "post" ||
-        command == "pass" || command == "arm" || command == "node") {
+    if (command == "post") {
+        // Syntax and answers follow the "post" branch of ViceHook src/flow.cpp (MIT, see
+        // docs/licenses/vicehook.txt). VISE queues the event for the story thread instead of
+        // calling the runner from here.
+        uint32_t node = 0;
+        uint32_t port = 0;
+        uint32_t kind = 0;
+        const auto node_text = word(line);
+        const auto port_text = word(line);
+        const auto kind_text = word(line);
+        if (!parse_number(node_text, node, 16) || !node || !parse_auto(port_text, port) ||
+            (!kind_text.empty() && !parse_auto(kind_text, kind)) || !word(line).empty())
+            return error("usage: post NODE PORT [KIND]   "
+                         "(port: a joaat output name, e.g. completed 0x362E5B2F)");
+        if (script_)
+            return error("a mission replay is streaming; try again");
+        vise_native_ctx_v1 post{};
+        post.size = sizeof(post);
+        post.arg_count = 3;
+        post.args[0] = node;
+        post.args[1] = port;
+        post.args[2] = kind;
+        if (invoke(host, vise::story::flow_post_node_hash, post) != VISE_OK || post.return_count < 2)
+            return error("story graph runner unavailable in VISE");
+        using vise::story::PostNodeResult;
+        switch (static_cast<PostNodeResult>(static_cast<int32_t>(post.returns[1]))) {
+        case PostNodeResult::queued:
+            output = "posted {node " + hex_ptr(node) + ", kind " + std::to_string(kind) +
+                     ", port " + hex_ptr(port) + "}: applies on the runner's next tick";
+            return 1;
+        case PostNodeResult::node_inactive:
+            return error("node " + hex_ptr(node) + " is not active: the runner would ignore it");
+        case PostNodeResult::runner_paused:
+            return error("the runner is paused (a mission is probably in progress): "
+                         "refused, nothing done");
+        case PostNodeResult::busy:
+            return error("the story flow is busy with another request; try again");
+        case PostNodeResult::saving:
+            return error("a save is in progress; try again");
+        case PostNodeResult::not_ready:
+            return error("the story runner has not been read yet; try again");
+        }
+        return error("story graph runner unavailable in VISE");
+    }
+    if (command == "start" || command == "stop" || command == "pass" ||
+        command == "arm" || command == "node") {
         return error("story graph runner unavailable in VISE");
     }
     if (command == "guid") {

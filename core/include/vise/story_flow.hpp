@@ -30,7 +30,7 @@ public:
     bool set_running_sync(uintptr_t thread, bool run) noexcept;
 
 private:
-    enum class Op : uint8_t { none, jump, pass };
+    enum class Op : uint8_t { none, jump, pass, post };
     struct Tick;
     struct ToggleCall;
     static void resolve(void* user);
@@ -45,6 +45,7 @@ private:
     static vise_status_t VISE_CALL active_node_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL refresh_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL pass_node_native(void* user, NativeCallContext& ctx) noexcept;
+    static vise_status_t VISE_CALL post_node_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL controller_info_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL finished_count_native(void* user, NativeCallContext& ctx) noexcept;
     static vise_status_t VISE_CALL finished_node_native(void* user, NativeCallContext& ctx) noexcept;
@@ -74,6 +75,8 @@ private:
     Op op_ = Op::none;
     uint32_t node_ = 0;
     int32_t pass_code_ = 0;
+    uint32_t post_port_ = 0;
+    uint32_t post_kind_ = 0;
     story::FlowStatus status_ = story::FlowStatus::idle;
     Clock::time_point deadline_{};
     Clock::time_point next_poll_{};
@@ -89,6 +92,7 @@ private:
 #endif
 
     bool refresh_requested_ = false;
+    bool rescan_requested_ = false;
     bool snapshot_valid_ = false;
     bool flow_running_ = false;
     Clock::time_point refresh_deadline_{};

@@ -1,4 +1,5 @@
 #include "preview_cache.hpp"
+#include "preset_preview_store.hpp"
 #include "preview_paths.hpp"
 #include "ttpf.h"
 #include <algorithm>
@@ -6,9 +7,18 @@
 
 namespace vise_menu::art {
 namespace {
-bool same(Picture a, Picture b) { return a.key == b.key && a.style == b.style; }
+bool same(Picture a, Picture b) {
+    return a.key == b.key && a.style == b.style &&
+           a.preset == b.preset && a.revision == b.revision;
+}
 
-bool load(Frame& f) {
+bool load(Frame& f, bool ttpf_ready) {
+    if (f.source.preset != 0u) {
+        return global_preset_preview_store().load(f.source.preset, f.rgba);
+    }
+    if (!ttpf_ready) {
+        return false;
+    }
     ttpf::Picture pic;
     std::string why;
     if (!ttpf::decode(f.source.key, &pic, 1, &why)) return false;
@@ -46,6 +56,11 @@ bool load(Frame& f) {
 
 std::shared_ptr<const Frame> PreviewCache::get(Picture request) {
     if (!request.key || request.style == Style::Paint) return {};
+    if (request.preset != 0u) {
+        if (auto hot = global_preset_preview_store().get_hot_frame(request.preset, request.revision)) {
+            return hot;
+        }
+    }
     std::lock_guard lock(mutex_);
     if (stopping_ || unavailable_) return {};
     for (auto it = entries_.begin(); it != entries_.end(); ++it) {
@@ -71,22 +86,21 @@ std::shared_ptr<const Frame> PreviewCache::get(Picture request) {
 }
 
 void PreviewCache::run() {
+    ScopedWicSession wic_session;
     const auto path = storePath({});
     std::string why;
-    if (path.empty() || !ttpf::open(path, &why)) {
-        std::lock_guard lock(mutex_);
-        unavailable_ = true;
-        return;
-    }
+    const bool opened = !path.empty() && ttpf::open(path, &why);
     std::unique_lock lock(mutex_);
+    ttpf_ready_ = opened;
     while (!stopping_) {
         wake_.wait(lock,[&]{return stopping_ || pending_.key;});
         if (stopping_) break;
         const auto job = pending_;
+        const bool can_ttpf = ttpf_ready_;
         lock.unlock();
         auto frame = std::make_shared<Frame>();
         frame->source = job;
-        if (!load(*frame)) frame->rgba.clear();
+        if (!load(*frame, can_ttpf)) frame->rgba.clear();
         lock.lock();
         if (same(job,pending_)) pending_ = {};
         entries_.push_front(std::move(frame));
@@ -95,14 +109,18 @@ void PreviewCache::run() {
 }
 
 PreviewCache::~PreviewCache() {
+    bool close_ttpf = false;
     {
         std::lock_guard lock(mutex_);
         stopping_ = true;
+        close_ttpf = ttpf_ready_;
     }
     wake_.notify_one();
     if (worker_.joinable()) {
         worker_.join();
-        ttpf::close();
+        if (close_ttpf) {
+            ttpf::close();
+        }
     }
 }
 } // namespace vise_menu::art

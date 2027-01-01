@@ -126,6 +126,7 @@ void test_story_flow_layout() {
         CHECK(worker.contains(vise::story::flow_controller_info_hash));
         CHECK(worker.contains(vise::story::flow_finished_count_hash));
         CHECK(worker.contains(vise::story::flow_finished_node_hash));
+        CHECK(worker.contains(vise::story::flow_post_node_hash));
         {
             vise::core::NativeCallContext empty_ctx{};
             CHECK(worker.invoke(vise::story::flow_is_running_hash, empty_ctx) == VISE_ERR_UNAVAILABLE);
@@ -138,6 +139,11 @@ void test_story_flow_layout() {
             pass_ctx.push_u64(0x8584206Eu);
             pass_ctx.push_i32(0);
             CHECK(worker.invoke(vise::story::flow_pass_node_hash, pass_ctx) == VISE_ERR_UNAVAILABLE);
+            vise::core::NativeCallContext post_ctx{};
+            post_ctx.push_u64(0x8584206Eu);
+            post_ctx.push_u64(0x362E5B2Fu);
+            post_ctx.push_u64(0u);
+            CHECK(worker.invoke(vise::story::flow_post_node_hash, post_ctx) == VISE_ERR_UNAVAILABLE);
         }
 
         vise::core::NativeRegistry registry;
@@ -331,6 +337,7 @@ void test_story_flow_layout() {
                 static_assert(vise::story::flow_active_node_hash == 0x5649534553544F07ull);
                 static_assert(vise::story::flow_refresh_hash == 0x5649534553544F08ull);
                 static_assert(vise::story::flow_pass_node_hash == 0x5649534553544F09ull);
+                static_assert(vise::story::flow_post_node_hash == 0x5649534553544F0Dull);
                 static_assert(vise::story::kDefaultPassCode == 0 && vise::story::kMaxPassCode == 4);
 
                 auto* shared_types = static_cast<uint8_t*>(
@@ -645,6 +652,208 @@ void test_story_flow_layout() {
                           final_st->status == vise::story::FlowStatus::queued);
                     CHECK(vise::story::pass_node(host, 0x8584206Eu, 0) == std::optional<bool>{false});
                     CHECK(vise::story::run_flow(host, 0x8584206Eu) == std::optional<bool>{false});
+
+                    // Post-node checks: same guards as a pass, one PostNodeEvent call at the end.
+                    {
+                        using Post = vise::story::PostNodeResult;
+                        using vise::story::FlowStatus;
+                        constexpr uint32_t node = 0x8584206Eu;
+                        constexpr uint32_t port = 0x362E5B2Fu;
+
+                        // A: the pass queued above keeps the flow busy.
+                        CHECK(vise::story::post_node(host, node, port) == Post::busy);
+                        CHECK(vise::story::flow_status(host)->node == node &&
+                              vise::story::flow_status(host)->status == FlowStatus::queued);
+
+                        vise::core::NativeRegistry post_reg;
+                        register_mocks(post_reg);
+                        vise::core::StoryFlow post_flow;
+                        post_flow.install(reinterpret_cast<uintptr_t>(image), post_reg, true, capture_log);
+                        vise_host_api_v1 post_api = host_api;
+                        post_api.ctx = &post_reg;
+                        const vise::Host post_host(&post_api);
+                        const auto post_status = [&] { return vise::story::flow_status(post_host)->status; };
+                        const auto visit = [&] { post_flow.tick(reinterpret_cast<uintptr_t>(story_vm)); };
+
+                        // B: argument checks.
+                        const auto post_args = [&](std::initializer_list<uint64_t> args) {
+                            vise::core::NativeCallContext call{};
+                            for (const auto arg : args)
+                                call.push_u64(arg);
+                            return post_reg.invoke(vise::story::flow_post_node_hash, call);
+                        };
+                        CHECK(post_args({node, port}) == VISE_ERR_INVALID_ARG);
+                        CHECK(post_args({0u, port, 0u}) == VISE_ERR_INVALID_ARG);
+                        CHECK(post_args({0x100000000ull, port, 0u}) == VISE_ERR_INVALID_ARG);
+                        CHECK(post_args({node, 0x100000000ull, 0u}) == VISE_ERR_INVALID_ARG);
+                        CHECK(post_args({node, port, 0x100000000ull}) == VISE_ERR_INVALID_ARG);
+                        CHECK(!post_flow.pending());
+
+                        // C: the first post only asks for a snapshot, because no runner was read yet.
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::not_ready);
+                        CHECK(post_flow.pending() && post_status() == FlowStatus::idle);
+                        visit();
+                        CHECK(!post_flow.pending());
+
+                        // D: refusals known at the time of the call queue nothing.
+                        CHECK(vise::story::post_node(post_host, 0x11223344u, port) == Post::node_inactive);
+                        image[flag_rva] = 1u;
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::runner_paused);
+                        image[flag_rva] = 0u;
+                        obj_runner[0x20u] = 0u;
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::runner_paused);
+                        obj_runner[0x20u] = 1u;
+                        obj_ctl[56u] = 1u;
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::busy);
+                        obj_ctl[56u] = 0u;
+                        mock.saving = 1u;
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::saving);
+                        mock.saving = 0u;
+                        CHECK(post_status() == FlowStatus::idle);
+
+                        // E: whatever changes after the post was queued blocks on the story thread.
+                        const auto blocked_late = [&](auto&& change, auto&& restore, const char* reason) {
+                            flow_logs.clear();
+                            CHECK(vise::story::post_node(post_host, node, port) == Post::queued);
+                            CHECK(post_status() == FlowStatus::queued);
+                            change();
+                            visit();
+                            restore();
+                            CHECK(post_status() == FlowStatus::blocked);
+                            CHECK(has_log(reason));
+                        };
+                        blocked_late([&] { image[flag_rva] = 1u; }, [&] { image[flag_rva] = 0u; },
+                                     "Story Flow post blocked: mission is active");
+                        blocked_late([&] { mock.saving = 1u; }, [&] { mock.saving = 0u; },
+                                     "Story Flow post blocked: save is in progress");
+                        blocked_late([&] { obj_runner[0x20u] = 0u; }, [&] { obj_runner[0x20u] = 1u; },
+                                     "Story Flow post blocked: story runner is paused");
+                        blocked_late([&] { obj_ctl[56u] = 1u; }, [&] { obj_ctl[56u] = 0u; },
+                                     "Story Flow post blocked: flow controller is busy");
+                        blocked_late([&] { set_active_slot(0u, -1, node); }, [&] { set_active_slot(0u, 1, node); },
+                                     "Story Flow post blocked: node 0x8584206E is not active");
+                        auto* second_ctl = fake_heap + 0x2000u;
+                        blocked_late([&] { std::memcpy(second_ctl, obj_ctl, 0x40u); },
+                                     [&] { std::memset(second_ctl, 0, 0x40u); },
+                                     "Story Flow post blocked: multiple active story controllers");
+
+                        // F: a controller left over from before a load, paused or busy, does not refuse
+                        // every later post.
+                        auto* new_ctl = fake_heap + 0x2000u;
+                        auto* new_runner = fake_heap + 0x2100u;
+                        for (const auto refusal : {Post::runner_paused, Post::busy}) {
+                            // Without the new objects, the old controller is the cached one.
+                            std::memset(new_ctl, 0, 0x40u);
+                            std::memset(new_runner, 0, 0x28u);
+                            obj_runner[0x20u] = 1u;
+                            CHECK(vise::story::refresh_flow(post_host).value_or(false));
+                            visit();
+                            CHECK(vise::story::controller_info(post_host)->runner ==
+                                  reinterpret_cast<uintptr_t>(obj_runner));
+                            std::memcpy(new_ctl, obj_ctl, 0x40u);
+                            std::memcpy(new_runner, obj_runner, 0x28u);
+                            write_ptr(new_ctl, 0x10u, reinterpret_cast<uintptr_t>(new_runner));
+                            obj_runner[0x20u] = 0u;
+                            obj_ctl[56u] = refusal == Post::busy ? 1u : 0u;
+                            CHECK(vise::story::refresh_flow(post_host).value_or(false));
+                            visit();
+                            CHECK(vise::story::post_node(post_host, node, port) == refusal);
+                            visit();
+                            CHECK(vise::story::controller_info(post_host)->runner ==
+                                  reinterpret_cast<uintptr_t>(new_runner));
+                            obj_ctl[56u] = 0u;
+                        }
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::queued);
+
+                        // G: a program without PostNodeEvent is never called, and the queued post
+                        // keeps the flow busy.
+                        visit();
+                        CHECK(post_status() == FlowStatus::queued);
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::busy);
+                        CHECK(vise::story::pass_node(post_host, node, 0) == std::optional<bool>{false});
+                        CHECK(vise::story::run_flow(post_host, node) == std::optional<bool>{false});
+                        std::memset(new_ctl, 0, 0x40u);
+                        std::memset(new_runner, 0, 0x28u);
+                        obj_runner[0x20u] = 1u;
+
+                        // H: the call itself. A stub stands in for script_call and records it.
+                        struct PostVmFn {
+                            uint32_t offset;
+                            uint32_t padding;
+                            uintptr_t program;
+                        };
+                        struct PostCall {
+                            int count = 0;
+                            uint32_t offset = 0;
+                            uintptr_t program = 0;
+                            uint32_t argc = 0;
+                            uint64_t args[3]{};
+                            uint32_t retc = 0;
+                        };
+                        static PostCall seen;
+                        seen = {};
+                        using PostStub = void (*)(uintptr_t, PostVmFn*, uint32_t, const uint64_t*, uint64_t*,
+                                                  uint32_t);
+                        const PostStub post_stub = [](uintptr_t thread, PostVmFn* fn, uint32_t argc,
+                                                      const uint64_t* args, uint64_t* result, uint32_t retc) {
+                            *reinterpret_cast<volatile uint8_t*>(thread + 0x10u) = 2u;
+                            if (fn->offset == 0x6E49F6u) {
+                                ++seen.count;
+                                seen.offset = fn->offset;
+                                seen.program = fn->program;
+                                seen.argc = argc;
+                                seen.retc = retc;
+                                for (uint32_t i = 0; i < argc && i < 3u; ++i)
+                                    seen.args[i] = args[i];
+                            } else if (retc != 0u) {
+                                *result = 1u;  // IsRunning
+                            }
+                        };
+                        vise::core::NativeRegistry call_reg;
+                        register_mocks(call_reg);
+                        vise::core::StoryFlow call_flow;
+                        call_flow.install(reinterpret_cast<uintptr_t>(image), call_reg, true, capture_log);
+                        post_api.ctx = &call_reg;
+                        uint8_t saved_call[12]{};
+                        std::memcpy(saved_call, image + script_call_rva, sizeof(saved_call));
+                        DWORD call_protect = 0;
+                        CHECK(VirtualProtect(image + script_call_rva, 64u, PAGE_EXECUTE_READWRITE, &call_protect));
+                        image[script_call_rva] = 0x48;  // mov rax, imm64; jmp rax
+                        image[script_call_rva + 1u] = 0xB8;
+                        const auto stub_address = reinterpret_cast<uintptr_t>(post_stub);
+                        std::memcpy(image + script_call_rva + 2u, &stub_address, sizeof(stub_address));
+                        image[script_call_rva + 10u] = 0xFF;
+                        image[script_call_rva + 11u] = 0xE0;
+                        FlushInstructionCache(GetCurrentProcess(), image + script_call_rva, 12u);
+                        write_u32(shared_prog.bytes, 0xF8u, 0x7FFFFFFFu);
+
+                        flow_logs.clear();
+                        CHECK(vise::story::refresh_flow(post_host).value_or(false));
+                        call_flow.tick(reinterpret_cast<uintptr_t>(story_vm));
+                        CHECK(vise::story::post_node(post_host, node, 0xAA19692Eu, 3u) == Post::queued);
+                        CHECK(seen.count == 0);
+                        call_flow.tick(reinterpret_cast<uintptr_t>(story_vm));
+                        CHECK(seen.count == 1 && seen.offset == 0x6E49F6u && seen.program == shared_addr);
+                        CHECK(seen.argc == 3u && seen.retc == 0u);
+                        CHECK(seen.args[0] == reinterpret_cast<uintptr_t>(obj_runner));
+                        CHECK(seen.args[1] == 0x000000038584206Eull);
+                        CHECK(seen.args[2] == 0xAA19692Eull);
+                        CHECK(story_vm[0x10] == 1u);
+                        CHECK(vise::story::flow_status(post_host)->node == node && post_status() == FlowStatus::completed);
+                        CHECK(has_log("Story Flow post: posted node 0x8584206E kind 3 port 0xAA19692E"));
+
+                        // A completed post is delivered once and does not hold back the next one.
+                        for (int i = 0; i < 3; ++i) {
+                            Sleep(110);
+                            call_flow.tick(reinterpret_cast<uintptr_t>(story_vm));
+                        }
+                        CHECK(seen.count == 1);
+                        CHECK(vise::story::post_node(post_host, node, port) == Post::queued);
+
+                        write_u32(shared_prog.bytes, 0xF8u, 0u);
+                        std::memcpy(image + script_call_rva, saved_call, sizeof(saved_call));
+                        VirtualProtect(image + script_call_rva, 64u, call_protect, &call_protect);
+                    }
 
                     // Clean up heap pointers in fake image.
                     std::memset(image + old_heap_rva, 0, sizeof(uintptr_t));

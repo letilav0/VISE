@@ -85,6 +85,18 @@ bool convert_dxgi_rows_to_rgba8(const uint8_t* src,
                                 DevBridgePixelFormat format,
                                 std::vector<uint8_t>& out_rgba);
 
+// Directly converts and downscales a row-pitched DXGI readback rectangle into tightly
+// packed dst_w x dst_h RGBA8 (opaque alpha = 255) without full-frame intermediate copies.
+bool convert_and_downscale_dxgi_rows_to_rgba8(const uint8_t* src,
+                                              std::size_t src_bytes,
+                                              uint32_t src_width,
+                                              uint32_t src_height,
+                                              uint32_t row_pitch,
+                                              DevBridgePixelFormat format,
+                                              uint32_t dst_width,
+                                              uint32_t dst_height,
+                                              std::vector<uint8_t>& out_rgba);
+
 // Area/box downscales tightly packed RGBA8 to at most max_width while preserving aspect ratio.
 // If max_width == 0 or src_w <= max_width, copies pixels unchanged.
 bool downscale_rgba8(const uint8_t* src_rgba,

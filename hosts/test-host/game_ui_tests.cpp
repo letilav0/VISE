@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -14394,6 +14395,253 @@ bool test_phone_home_gc_relocation_and_tagged_headers()
     return true;
 }
 
+bool test_settings_page_closed()
+{
+    reset_fake();
+    game_ui_text_reset();
+    GameUiRuntime runtime{};
+    configure_runtime(runtime, nullptr);
+    runtime.image_base = 0x140000000ull;
+    runtime.settings_pages_symbols_ok = runtime.pause_symbols_ok = true;
+    runtime.game.pause_is_open = [] { return g_ps.pause_visible; };
+    game_ui_set_pause_ready(runtime, true);
+    game_ui_set_settings_pages_ready(runtime, true);
+    set_fake_pause_trampolines(true);
+    const auto* api = make_game_ui_api(runtime);
+    static_assert(offsetof(vise_gameui_api_v1, on_settings_page_closed) ==
+                  offsetof(vise_gameui_api_v1, settings_row_needs) + sizeof(api->settings_row_needs));
+    CHECK(api->size >= offsetof(vise_gameui_api_v1, on_settings_page_closed) +
+                       sizeof(api->on_settings_page_closed));
+    CHECK(api->on_settings_page_closed);
+    CHECK(api->on_settings_page_closed(nullptr, 1, nullptr, nullptr) == VISE_ERR_INVALID_ARG);
+    CHECK(api->on_settings_page_closed(api->ctx, 0, nullptr, nullptr) == VISE_ERR_INVALID_ARG);
+    uint32_t pause_row = 0, page = 0, other = 0, tab = 0, section = 0, row = 0;
+    CHECK(game_ui_pause_plugin_row_add(runtime, "Settings", &pause_row) == VISE_OK);
+    alignas(8) std::array<uint8_t, 0x200> widget{};
+    runtime.pause_rows[0].widget = widget.data();
+    uint64_t focus = runtime.image_base + 0x6317300u;
+    uint64_t lost = runtime.image_base + 0x6317340u;
+    CHECK(api->settings_page_create(api->ctx, "A", &page) == VISE_OK);
+    CHECK(api->settings_page_create(api->ctx, "B", &other) == VISE_OK);
+    CHECK(api->settings_page_tab_add(api->ctx, page, "Tab", &tab) == VISE_OK);
+    CHECK(api->settings_page_section_add(api->ctx, tab, "Section", &section) == VISE_OK);
+    vise_gameui_settings_row_desc_v1 desc{};
+    desc.size = sizeof(desc);
+    desc.kind = VISE_SETTINGS_ROW_BOOL;
+    desc.label = "Enabled";
+    CHECK(api->settings_page_row_add(api->ctx, section, &desc, &row) == VISE_OK);
+    // Fill the shared pool across four tabs. Another owner must be able to
+    // allocate immediately after the close, without a single script tick.
+    uint32_t extra = 0;
+    for (std::size_t i = 1; i < runtime.settings_page_rows.size(); ++i) {
+        if (i % 128u == 0u) {
+            CHECK(api->settings_page_tab_add(api->ctx, page, "More", &tab) == VISE_OK);
+            CHECK(api->settings_page_section_add(api->ctx, tab, "Options", &section) == VISE_OK);
+        }
+        auto item = desc;
+        if (i == 1u) item.kind = VISE_SETTINGS_ROW_FLOAT;
+        if (i == 2u) item.kind = VISE_SETTINGS_ROW_ACTION;
+        CHECK(api->settings_page_row_add(api->ctx, section, &item, &extra) == VISE_OK);
+    }
+    CHECK(api->settings_page_tab_add(api->ctx, other, "Tab", &tab) == VISE_OK);
+    CHECK(api->settings_page_section_add(api->ctx, tab, "Section", &section) == VISE_OK);
+    CHECK(api->settings_page_row_add(api->ctx, section, &desc, &extra) == VISE_ERR_OUT_OF_MEMORY);
+    struct Owner {
+        const vise_gameui_api_v1* api;
+        uint32_t row;
+        uint32_t closed = 0;
+        int calls = 0;
+        bool released = false;
+    } owner{api, row}, unrelated{api, 0};
+    const auto callback = +[](void* user, uint32_t id) {
+        auto& self = *static_cast<Owner*>(user);
+        ++self.calls;
+        self.closed = id;
+        if (!self.row)
+            return;
+        int32_t open = -1, value = 0, changed = 0;
+        void* ctx = self.api->ctx;
+        self.released = self.api->settings_page_is_open(ctx, id, &open) == VISE_OK && !open &&
+            self.api->settings_page_row_poll(ctx, self.row, &value, nullptr, &changed) == VISE_OK &&
+            value == 1 && changed && self.api->settings_page_destroy(ctx, id) == VISE_OK;
+    };
+    CHECK(api->on_settings_page_closed(api->ctx, other, callback, &unrelated) == VISE_OK);
+    CHECK(api->on_settings_page_closed(api->ctx, page, callback, &unrelated) == VISE_OK);
+    CHECK(api->on_settings_page_closed(api->ctx, page, callback, &owner) == VISE_OK);
+    const auto activate = [&](uint32_t id) {
+        runtime.settings_page_active_id = id;
+        runtime.settings_page_active_screen = widget.data();
+        runtime.settings_page_rendered = true;
+    };
+    // Let the real tab hook claim the page, then rebuild it without an exit.
+    alignas(8) std::array<uint8_t, 0x2000> screen{};
+    runtime.game.settings_clear_tabs = [](void*) {};
+    runtime.game.settings_bind_with = +[]() -> void* { return nullptr; };
+    runtime.game.settings_bind = [](void*, int, void*, void*, uint32_t*) {};
+    runtime.game.settings_add_tab = [](void*, const uint32_t*, uint32_t, uint32_t, uint32_t) {};
+    auto& fill = game_ui_settings_pages_trampolines().fill_tabs;
+    const auto saved_fill = fill.exchange(reinterpret_cast<void*>(+[](void*) {}));
+    for (int i = 0; i < 2; ++i) {
+        runtime.settings_page_pending_id = page;
+        runtime.settings_page_pending_ms = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        CHECK(game_ui_any_settings_page_pending_or_active(runtime));
+        game_ui_settings_fill_tabs(screen.data());
+        CHECK(runtime.settings_page_active_id == page && owner.calls == 0);
+        // Keep the frozen sidebar after the request is claimed, even for
+        // a transition longer than the normal 250 ms update interval.
+        CHECK(runtime.settings_page_pending_id == 0u);
+        CHECK(!game_ui_any_settings_page_active(runtime));
+        CHECK(game_ui_any_settings_page_pending_or_active(runtime));
+        const auto claimed = runtime.settings_page_active_last_ms;
+        runtime.settings_page_active_last_ms = claimed - 400u;
+        CHECK(game_ui_any_settings_page_pending_or_active(runtime));
+        runtime.settings_page_active_last_ms = claimed - 3000u;
+        CHECK(!game_ui_any_settings_page_pending_or_active(runtime));
+        runtime.settings_page_active_last_ms = claimed;
+        runtime.settings_page_rendered = true;
+        CHECK(game_ui_any_settings_page_active(runtime));
+        CHECK(game_ui_any_settings_page_pending_or_active(runtime));
+        runtime.settings_page_active_last_ms = claimed - 400u;
+        CHECK(!game_ui_any_settings_page_active(runtime));
+        CHECK(!game_ui_any_settings_page_pending_or_active(runtime));
+        runtime.settings_page_active_last_ms = claimed;
+    }
+    // The title can still hold these widgets while the pause focus hook runs.
+    struct NativeRow {
+        uint8_t pad[0x48]{};
+        uint32_t kind = 0;
+        uint32_t slot = 0;
+        void* value = nullptr;
+    } toggle, slider, action, rebound;
+    static_assert(offsetof(NativeRow, value) == 0x50u);
+    toggle.value = &runtime.settings_page_int_values[0];
+    slider.value = &runtime.settings_page_float_values[1];
+    action.kind = 0x4C415531u;
+    action.slot = 2u;
+    int32_t foreign = 42;
+    rebound.value = &foreign;
+    runtime.settings_page_rows[0].live_widget = &toggle;
+    runtime.settings_page_rows[1].live_widget = &slider;
+    runtime.settings_page_rows[2].live_widget = &action;
+    runtime.settings_page_rows[3].live_widget = &rebound;
+    runtime.settings_page_int_values[0] = 1;
+    runtime.settings_page_rows[0].changed = true;
+    game_ui_pause_send(widget.data(), &lost);
+    CHECK(owner.calls == 0);
+    CHECK(toggle.value == &runtime.settings_page_int_values[0]);
+    g_ps.nested_focus_widget = widget.data();
+    g_ps.nested_focus_message = &focus;
+    game_ui_pause_send(widget.data(), &focus);
+    CHECK(g_ps.pause_visible && owner.calls == 1 && owner.closed == page && owner.released);
+    CHECK(!game_ui_any_settings_page_pending_or_active(runtime));
+    CHECK(!runtime.settings_page_rows[0].active && unrelated.calls == 0);
+    CHECK(toggle.value && toggle.value != &runtime.settings_page_int_values[0]);
+    CHECK(slider.value && slider.value != &runtime.settings_page_float_values[1]);
+    CHECK(!action.kind && !action.slot);
+    CHECK(rebound.value == &foreign);
+    CHECK(api->settings_page_row_add(api->ctx, section, &desc, &extra) == VISE_OK);
+    CHECK(runtime.settings_page_rows[0].id == extra);
+    *static_cast<int32_t*>(toggle.value) = 1;
+    CHECK(runtime.settings_page_int_values[0] == 0);
+    CHECK(api->on_settings_page_closed(api->ctx, page, callback, &owner) == VISE_ERR_NOT_FOUND);
+
+    activate(other);
+    game_ui_pause_send(widget.data(), &focus);
+    game_ui_pause_send(widget.data(), &focus);
+    CHECK(unrelated.calls == 1 && unrelated.closed == other);
+    activate(other);
+    // A surviving page may be reopened with new widgets. Retire each visit's
+    // binding on exit even if its owner keeps the page for a later visit.
+    toggle.value = &runtime.settings_page_int_values[0];
+    runtime.settings_page_rows[0].live_widget = &toggle;
+    g_ps.close_on_route = true;
+    (void)game_ui_pause_route(nullptr, nullptr);
+    CHECK(unrelated.calls == 2 && !g_ps.pause_visible);
+    CHECK(toggle.value && toggle.value != &runtime.settings_page_int_values[0]);
+    CHECK(!runtime.settings_page_rows[0].live_widget);
+    activate(other);
+    game_ui_settings_fill_tabs(screen.data()); // stock Settings takes over
+    game_ui_settings_fill_tabs(screen.data());
+    CHECK(unrelated.calls == 3 && !runtime.settings_page_active_id);
+    CHECK(api->on_settings_page_closed(api->ctx, other, nullptr, nullptr) == VISE_OK);
+    g_ps.pause_visible = true;
+    runtime.pause_rows[0].widget = widget.data();
+    activate(other);
+    game_ui_pause_send(widget.data(), &focus);
+    CHECK(!runtime.settings_page_active_id && unrelated.calls == 3);
+    CHECK(api->on_settings_page_closed(api->ctx, other, callback, &unrelated) == VISE_OK);
+    activate(other);
+    toggle.value = &runtime.settings_page_int_values[0];
+    runtime.settings_page_rows[0].live_widget = &toggle;
+    CHECK(api->settings_page_destroy(api->ctx, other) == VISE_OK);
+    CHECK(toggle.value && toggle.value != &runtime.settings_page_int_values[0]);
+    CHECK(unrelated.calls == 3 && runtime.settings_page_cb_in_flight.load() == 0u);
+    CHECK(api->settings_page_create(api->ctx, "C", &page) == VISE_OK);
+    // Explicit destruction bypasses the normal close path. The next page
+    // still gets the full opening interval before its first update.
+    CHECK(api->settings_page_tab_add(api->ctx, page, "Next", &tab) == VISE_OK);
+    runtime.settings_page_pending_id = page;
+    runtime.settings_page_pending_ms = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    game_ui_settings_fill_tabs(screen.data());
+    fill.store(saved_fill);
+    CHECK(runtime.settings_page_active_id == page);
+    CHECK(!game_ui_any_settings_page_active(runtime));
+    runtime.settings_page_active_last_ms -= 400u;
+    g_ps.pause_visible = false;
+    game_ui_game_thread_tick(runtime);
+    CHECK(game_ui_any_settings_page_pending_or_active(runtime));
+
+    // A close handler can destroy its page and still be returning while
+    // shutdown unregisters the last watched ID from a different thread.
+    struct Closing {
+        const vise_gameui_api_v1* api = nullptr;
+        std::promise<vise_status_t> destroyed;
+        std::promise<void> resume;
+    } closing;
+    closing.api = api;
+    const auto destroy_and_wait = +[](void* user, uint32_t id) {
+        auto& state = *static_cast<Closing*>(user);
+        state.destroyed.set_value(state.api->settings_page_destroy(state.api->ctx, id));
+        state.resume.get_future().wait();
+    };
+    CHECK(api->on_settings_page_closed(api->ctx, page, destroy_and_wait, &closing) == VISE_OK);
+    g_ps.pause_visible = true;
+    runtime.pause_rows[0].widget = widget.data();
+    std::thread ui_thread([&] { game_ui_pause_send(widget.data(), &focus); });
+    auto destroyed = closing.destroyed.get_future();
+    if (destroyed.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        closing.resume.set_value();
+        ui_thread.join();
+        CHECK(false);
+    }
+    std::promise<void> started;
+    auto drain = std::async(std::launch::async, [&] {
+        started.set_value();
+        return api->on_settings_page_closed(api->ctx, page, nullptr, nullptr);
+    });
+    started.get_future().wait();
+    const auto waiting = drain.wait_for(std::chrono::milliseconds(25));
+    closing.resume.set_value();
+    ui_thread.join();
+    CHECK(destroyed.get() == VISE_OK);
+    CHECK(waiting == std::future_status::timeout);
+    CHECK(drain.get() == VISE_ERR_NOT_FOUND);
+    CHECK(runtime.settings_page_cb_in_flight.load() == 0u);
+
+    CHECK(api->settings_page_create(api->ctx, "D", &page) == VISE_OK);
+    CHECK(api->on_settings_page_closed(api->ctx, page, callback, &unrelated) == VISE_OK);
+    activate(page);
+    game_ui_shutdown(runtime);
+    CHECK(!runtime.settings_pages[0].on_closed && !runtime.settings_pages[0].on_closed_user);
+    CHECK(unrelated.calls == 3 && !runtime.settings_page_active_id);
+    set_fake_pause_trampolines(false);
+    return true;
+}
+
 bool test_settings_pages_api()
 {
     reset_fake();
@@ -14907,6 +15155,7 @@ int main(int argc, char** argv)
         !test_prompt_action_and_picture_source() || !test_prompt_without_natives() || !test_notice_refusal_frees() ||
         !test_pause_settings_validation() || !test_settings_value_change() ||
         !test_settings_pages_api() ||
+        !test_settings_page_closed() ||
         !test_settings_display(1, 8) || !test_settings_display(2, 8) ||
         !test_settings_display(3, 8) || !test_settings_display(8, 8) ||
         !test_settings_display(3, 2) || !test_settings_display(3, 0) ||

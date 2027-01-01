@@ -820,6 +820,10 @@ int test_vicehook_091()
             uint8_t b58 = 1;
             std::vector<uint32_t> active{0x5C26B547u, 0x92396B93u};
             std::vector<uint32_t> finished{0x8584206Eu};
+            vise::story::PostNodeResult post_result = vise::story::PostNodeResult::queued;
+            vise_status_t post_status = VISE_OK;
+            vise::core::NativeCallContext post_call{};
+            int posts = 0;
 
             static vise_status_t VISE_CALL ctl_info(void* u, vise::core::NativeCallContext& ctx) noexcept {
                 auto& s = *static_cast<StoryFlowMock*>(u);
@@ -854,6 +858,16 @@ int test_vicehook_091()
                 ctx.set_return_u64(i < v.size() ? v[i] : 0u);
                 return VISE_OK;
             }
+            static vise_status_t VISE_CALL post_node(void* u, vise::core::NativeCallContext& ctx) noexcept {
+                auto& s = *static_cast<StoryFlowMock*>(u);
+                ++s.posts;
+                s.post_call = ctx;
+                if (s.post_status != VISE_OK)
+                    return s.post_status;
+                ctx.set_return_i32(s.post_result == vise::story::PostNodeResult::queued ? 1 : 0);
+                ctx.set_return_i32(static_cast<int32_t>(s.post_result), 1);
+                return VISE_OK;
+            }
         } mock;
 
         vise::core::NativeRegistry flow_natives;
@@ -862,6 +876,7 @@ int test_vicehook_091()
         CHECK(flow_natives.register_native(vise::story::flow_active_node_hash, &StoryFlowMock::active_node, &mock) == VISE_OK);
         CHECK(flow_natives.register_native(vise::story::flow_finished_count_hash, &StoryFlowMock::finished_count, &mock) == VISE_OK);
         CHECK(flow_natives.register_native(vise::story::flow_finished_node_hash, &StoryFlowMock::finished_node, &mock) == VISE_OK);
+        CHECK(flow_natives.register_native(vise::story::flow_post_node_hash, &StoryFlowMock::post_node, &mock) == VISE_OK);
 
         vise::offline::Core flow_core(nullptr, nullptr, true);
         flow_core.set_native_registry(&flow_natives);
@@ -910,6 +925,48 @@ int test_vicehook_091()
                 if (guid_sv.find("guid 0x5C26B547") != 0u ||
                     guid_sv.find("active 1") == std::string_view::npos ||
                     guid_sv.find("Prologue") == std::string_view::npos) { rc = 10; break; }
+
+                // post: ViceHook syntax and answers, one native call per accepted line.
+                const auto says = [&](const char* line, int result, std::string_view text) {
+                    return flowRun(line, out, sizeof(out)) == result && std::string_view(out) == text;
+                };
+                if (!says("post 5C26B547 0x362E5B2F", 1,
+                          "posted {node 0x5C26B547, kind 0, port 0x362E5B2F}: applies on the runner's next tick") ||
+                    m.posts != 1 || m.post_call.arg_count != 3u || m.post_call.args[0] != 0x5C26B547u ||
+                    m.post_call.args[1] != 0x362E5B2Fu || m.post_call.args[2] != 0u) { rc = 12; break; }
+                if (!says("post 0x5C26B547 26 3", 1,
+                          "posted {node 0x5C26B547, kind 3, port 0x1A}: applies on the runner's next tick") ||
+                    m.posts != 2 || m.post_call.args[1] != 26u || m.post_call.args[2] != 3u) { rc = 13; break; }
+
+                using Post = vise::story::PostNodeResult;
+                const std::pair<Post, std::string_view> refusals[]{
+                    {Post::node_inactive, "error: node 0x5C26B547 is not active: the runner would ignore it"},
+                    {Post::runner_paused, "error: the runner is paused (a mission is probably in progress): "
+                                          "refused, nothing done"},
+                    {Post::busy, "error: the story flow is busy with another request; try again"},
+                    {Post::saving, "error: a save is in progress; try again"},
+                    {Post::not_ready, "error: the story runner has not been read yet; try again"},
+                };
+                for (const auto& [result, text] : refusals) {
+                    m.post_result = result;
+                    if (!says("post 5C26B547 0x362E5B2F", 0, text)) { rc = 14; break; }
+                }
+                if (rc != 0) break;
+                m.post_status = VISE_ERR_UNAVAILABLE;
+                if (!says("post 5C26B547 0x362E5B2F", 0,
+                          "error: story graph runner unavailable in VISE")) { rc = 15; break; }
+                m.post_status = VISE_OK;
+                m.post_result = Post::queued;
+
+                const int posts_before = m.posts;
+                for (const char* line : {"post", "post 5C26B547", "post 0 0x362E5B2F", "post 5C26B547 362E5B2F",
+                                         "post 5C26B547 0x362E5B2F x", "post 5C26B547 0x362E5B2F 0 1",
+                                         "post 15C26B547 0x362E5B2F", "post 5C26B547 -1"}) {
+                    if (flowRun(line, out, sizeof(out)) != 0 ||
+                        std::string_view(out).find("error: usage: post NODE PORT [KIND]") != 0u) { rc = 16; break; }
+                }
+                if (rc != 0) break;
+                if (m.posts != posts_before) { rc = 17; break; }
 
                 m.valid = false;
                 if (flowRun("active 50000", out, sizeof(out)) != 0 ||

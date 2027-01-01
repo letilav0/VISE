@@ -911,6 +911,7 @@ void test_two_tier_asset_caps()
     CHECK(mp::is_asset_subsystem_dir("overrides"));
     CHECK(mp::is_asset_subsystem_dir("ranges"));
     CHECK(mp::is_asset_subsystem_dir("tables"));
+    CHECK(mp::is_asset_subsystem_dir("entries"));
     CHECK(!mp::is_asset_subsystem_dir("assets"));
     CHECK(!mp::is_asset_subsystem_dir("scripts"));
     CHECK(!mp::is_asset_subsystem_dir("bulk"));

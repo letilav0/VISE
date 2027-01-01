@@ -9,11 +9,14 @@ struct Picture {
     Style style = Style::Photo;
     const char* badge = nullptr;
     std::uint32_t primary = 0, secondary = 0;
+    std::uint32_t preset = 0;
+    std::uint32_t revision = 0;
 };
 
 inline constexpr std::uint32_t rgba(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept {
     return std::uint32_t(r) | (std::uint32_t(g) << 8) | (std::uint32_t(b) << 16) | 0xff000000u;
 }
+[[nodiscard]] bool has_official_preset_picture(std::uint32_t preset) noexcept;
 Picture vehicle(std::uint64_t model, bool variant = false);
 Picture vehicle_preset(std::uint64_t model, std::uint32_t preset);
 Picture animal(std::uint64_t model);

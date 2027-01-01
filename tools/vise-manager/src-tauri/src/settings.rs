@@ -1,4 +1,4 @@
-use crate::models::{env_value, EnvMap, ViseResult};
+use crate::models::{env_value, EnvMap, ViseError, ViseResult};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -33,6 +33,10 @@ pub struct ManagerSettings {
     pub window_geometry: String,
     #[serde(default)]
     pub export_dir: String,
+    #[serde(default)]
+    pub download_dir: String,
+    #[serde(default)]
+    pub keep_downloaded_mods: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_hub_url")]
@@ -67,6 +71,8 @@ impl Default for ManagerSettings {
             language: DEFAULT_LANGUAGE.to_string(),
             window_geometry: String::new(),
             export_dir: String::new(),
+            download_dir: String::new(),
+            keep_downloaded_mods: false,
             auto_check_updates: true,
             hub_url: DEFAULT_HUB_URL.to_string(),
         }
@@ -95,11 +101,55 @@ pub fn normalize_language(lang: &str) -> String {
     crate::i18n::normalize_language_setting(lang)
 }
 
+pub fn normalize_download_dir(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return String::new();
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+pub fn validate_download_dir(path: &Path) -> ViseResult<PathBuf> {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return Err(ViseError::runner("Choose a valid download folder."));
+    }
+    let clean = PathBuf::from(trimmed);
+    if !clean.is_absolute() {
+        return Err(ViseError::runner("Choose an absolute path for the download folder."));
+    }
+    if clean.exists() && !clean.is_dir() {
+        return Err(ViseError::runner("Choose a folder, not a file."));
+    }
+    fs::create_dir_all(&clean).map_err(|e| {
+        ViseError::runner(format!("Could not create download folder: {}", e))
+    })?;
+    tempfile::NamedTempFile::new_in(&clean).map_err(|e| {
+        ViseError::runner(format!("Download folder is not writable: {}", e))
+    })?;
+    Ok(clean)
+}
+
+pub fn effective_work_dir(download_dir: &str, env: Option<&EnvMap>) -> PathBuf {
+    let clean = normalize_download_dir(download_dir);
+    if !clean.is_empty() {
+        PathBuf::from(clean)
+    } else {
+        updates_work_dir(env)
+    }
+}
+
 impl ManagerSettings {
     pub fn sanitize(&mut self) {
         self.theme = normalize_theme(&self.theme);
         self.language = normalize_language(&self.language);
         self.hub_url = normalize_hub_url(&self.hub_url);
+        self.download_dir = normalize_download_dir(&self.download_dir);
         self.game_dir = crate::runners::valid_game_dir(Path::new(self.game_dir.trim()))
             .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let mut dedup = Vec::new();
@@ -203,10 +253,13 @@ mod tests {
         let p = default_settings_path(Some(&env));
         assert!(p.starts_with(dir.path()));
 
+        let custom_dl = dir.path().join("custom-downloads");
         let mut s = ManagerSettings::default();
         s.theme = "MIDNIGHT".into();
         s.language = "zh_cn".into();
         s.hub_url = "https://vise.website/".into();
+        s.download_dir = custom_dl.to_string_lossy().to_string();
+        s.keep_downloaded_mods = true;
         s.custom_runners = vec!["F:\\a".into(), "F:\\a".into(), "  ".into()];
         save_settings(&s, None, Some(&env)).unwrap();
 
@@ -214,6 +267,17 @@ mod tests {
         assert_eq!(loaded.theme, "midnight");
         assert_eq!(loaded.language, "zh-CN");
         assert_eq!(loaded.hub_url, "https://vise.website");
+        assert_eq!(loaded.download_dir, custom_dl.to_string_lossy());
+        assert!(loaded.keep_downloaded_mods);
         assert_eq!(loaded.custom_runners, vec!["F:\\a"]);
+        assert_eq!(effective_work_dir(&loaded.download_dir, Some(&env)), custom_dl);
+        assert_eq!(effective_work_dir("", Some(&env)), updates_work_dir(Some(&env)));
+        assert_eq!(normalize_download_dir("relative/path"), "");
+        assert!(validate_download_dir(&custom_dl).is_ok());
+        assert!(custom_dl.is_dir());
+
+        let file_path = dir.path().join("not-a-dir.txt");
+        fs::write(&file_path, b"x").unwrap();
+        assert!(validate_download_dir(&file_path).is_err());
     }
 }

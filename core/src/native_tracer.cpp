@@ -144,6 +144,15 @@ bool read_native_trace_memory(const void* source, void* out, std::size_t length)
     return false;
 }
 
+bool read_native_trace_memory_fast(const void* source, void* out, std::size_t length) noexcept
+{
+    constexpr uintptr_t user_end = 0x00007FFFFFFF0000ull;
+    const auto address = reinterpret_cast<uintptr_t>(source);
+    if (length == 0u || address < 0x10000u || address >= user_end || length > user_end - address)
+        return false;
+    return trace_copy_seh(source, out, length);
+}
+
 #endif
 
 NativeTracer::NativeTracer(uint32_t capacity) : ring_(std::max(capacity, 1u)) {}

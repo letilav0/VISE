@@ -200,6 +200,14 @@ struct FallbackGlyphProvider {
     bool (*lookup_glyph)(void* ctx, std::uint32_t codepoint, FallbackGlyphMetrics& out) noexcept = nullptr;
 };
 
+// Shared UTF-8 / Arabic / CJK-fallback text measurement and drawing (implemented in menu_ui.cpp).
+void measure_utf8_text_size(ImFont* font, float font_size, const char* text,
+                            float& out_w, float& out_h,
+                            float wrap_w = 0.0f, const FallbackGlyphProvider* fb = nullptr);
+void draw_utf8_text_at(ImDrawList* dl, ImFont* font, float font_size,
+                       float x, float y, std::uint32_t col, const char* text,
+                       float wrap_w = 0.0f, const FallbackGlyphProvider* fb = nullptr);
+
 enum class RowKind {
     Action,
     Submenu,

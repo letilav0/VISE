@@ -1,5 +1,6 @@
 #include <vise/external_hud.hpp>
 #include <vise/external_hud_images.hpp>
+#include <vise/overlay_asset_validation.hpp>
 
 #include <atomic>
 #include <cmath>
@@ -65,6 +66,66 @@ void test_image_transfer_and_capture()
     CHECK(cmd.kind == VISE_EXT_HUD_CMD_IMAGE && cmd.reserved == id);
     CHECK(cmd.r1 == .1f && cmd.g1 == .2f && cmd.b1 == .8f && cmd.a1 == .9f);
     CHECK(cmd.x == 10 && cmd.y == 20 && cmd.a == .7f);
+}
+
+void test_live_canvases()
+{
+    using namespace vise::core;
+    const auto id = external_hud_create_canvas(3, 2);
+    CHECK(id != 0u && external_hud_has_canvas(id));
+    std::vector<uint8_t> pixels(3u * 2u * 4u, 7u);
+    CHECK(external_hud_update_canvas(id, pixels.data(), pixels.size(), 0u));
+
+    vise_external_hud_image_v1_t req{};
+    req.size = sizeof(req); req.image_id = id;
+    std::vector<uint8_t> copy(pixels.size());
+    req.pixels = copy.data(); req.capacity = static_cast<uint32_t>(copy.size());
+    CHECK(external_hud_read_image(&req) == 1 && req.width == 3u && req.height == 2u && copy == pixels);
+
+    // An update gets a new revision, so the reader fetches the pixels again.
+    const auto revision = req.revision;
+    pixels[5] = 9u;
+    CHECK(external_hud_update_canvas(id, pixels.data(), pixels.size(), 0u));
+    CHECK(external_hud_read_image(&req) == 1 && req.revision != revision && copy == pixels);
+
+    // Rows with padding are packed.
+    std::vector<uint8_t> padded(2u * 16u, 0xEEu);
+    for (std::size_t y = 0; y < 2u; ++y)
+        std::memset(padded.data() + y * 16u, static_cast<int>(y) + 1, 12u);
+    CHECK(external_hud_update_canvas(id, padded.data(), padded.size(), 16u));
+    CHECK(external_hud_read_image(&req) == 1 && copy[11] == 1u && copy[12] == 2u);
+
+    CHECK(!external_hud_update_canvas(id, nullptr, 0u, 0u));
+    CHECK(!external_hud_update_canvas(id, pixels.data(), pixels.size() - 1u, 0u));
+    CHECK(!external_hud_create_canvas(0u, 4u));
+
+    // Canvases outlive a change of the asset roots and share the DX12 overlay's limit.
+    external_hud_set_asset_roots({});
+    CHECK(external_hud_has_canvas(id));
+    std::vector<uint32_t> others;
+    while (const auto next = external_hud_create_canvas(1u, 1u))
+        others.push_back(next);
+    CHECK(others.size() + 1u == kMaxLiveCanvases);
+    for (const auto other : others)
+        CHECK(external_hud_destroy_canvas(other));
+    CHECK(external_hud_destroy_canvas(id) && !external_hud_destroy_canvas(id) && !external_hud_has_canvas(id));
+
+    // The commands published before a destroy still draw the canvas, until the next capture replaces them.
+    CHECK(external_hud_read_image(&req) == 1);
+    external_hud_begin_canvas_frame();
+    CHECK(external_hud_read_image(&req) == 1);
+    external_hud_begin_canvas_frame();
+    CHECK(external_hud_read_image(&req) == 0);
+
+    // Destroyed canvases give their memory back: this is far more than the store may hold.
+    for (int frame = 0; frame < 100; ++frame)
+    {
+        external_hud_begin_canvas_frame();
+        const auto big = external_hud_create_canvas(1024u, 1024u);
+        CHECK((big & kExternalCanvasIdBit) != 0u && external_hud_destroy_canvas(big));
+    }
+    external_hud_begin_canvas_frame();
+    external_hud_begin_canvas_frame();
 }
 
 void test_mode_routing_and_dx12_decisions()
@@ -505,6 +566,7 @@ void test_multithreaded_double_buffering()
 int main()
 {
     test_image_transfer_and_capture();
+    test_live_canvases();
     test_mode_routing_and_dx12_decisions();
     test_present_watch_sequences();
     test_primitives_and_sanitization();

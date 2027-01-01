@@ -863,6 +863,22 @@ const std::unordered_map<std::string_view, std::string_view>& builtin_zh_cn_tabl
         {"Police Ignore Player", "警察无视玩家"},
         {"Everyone Ignore Player", "所有人无视玩家"},
         {"Acquire / Equip Weapon", "获取 / 装备武器"},
+        {"Customize Weapon", "改装武器"},
+        {"CUSTOMIZE WEAPON", "改装武器"},
+        {"NO FIREARM", "未持枪械"},
+        {"Rescan Weapon", "重扫武器"},
+        {"Scan", "扫描"},
+        {"Filter Mods (/ or Ctrl+F)", "筛选配件 (/ 或 Ctrl+F)"},
+        {"Search mods by name or category.", "按名称或分类搜索配件。"},
+        {"Strip All", "清空配件"},
+        {"Refresh List", "刷新列表"},
+        {"MODS", "配件"},
+        {"No Mods Available", "无可用配件"},
+        {"Stock", "原厂"},
+        {"Toggle attachments on your equipped firearm.", "开关当前手持枪械的配件。"},
+        {"Equip a firearm, then scan compatible mods.", "手持枪械后扫描可用配件。"},
+        {"Equip a firearm first, then return to customize.", "请先装备枪械再返回改装。"},
+        {"This weapon has no customizable mod slots.", "该武器没有可改装的配件槽位。"},
         {"Weapon Loadout Presets", "武器套装预设"},
         {"Refill Current Ammo", "补满当前武器弹药"},
         {"Refill All Ammo", "补满全部武器弹药"},
@@ -881,6 +897,8 @@ const std::unordered_map<std::string_view, std::string_view>& builtin_zh_cn_tabl
         {"Vehicle Cannon", "载具发射器"},
         {"Launch / Gravity Gun", "击飞 / 重力枪"},
         {"Teleport to Waypoint", "传送到地图标点"},
+        {"Always Teleport to Waypoint", "总是传送到地图标点"},
+        {"Automatically teleports you the moment you place a new map waypoint.", "每当你在地图上设置新标点时，立即自动传送到该处。"},
         {"Undo Last Teleport", "撤销上次传送"},
         {"Teleport Forward (m)", "向前瞬移距离（米）"},
         {"Go Forward Now", "立即向前瞬移"},
@@ -1374,6 +1392,16 @@ std::string zh_menu_fields(std::string_view key) {
     }
     if (auto x=between("Copies examples/"," into scripts/ to activate it live."); !x.empty())
         return "将示例 "+std::string(x)+" 复制到脚本目录并启用。";
+    if (auto x=between("Toggle ", ". Replaces conflicting slot parts."); !x.empty()) {
+        if (const auto sep = x.rfind(" on "); sep != V::npos && sep > 0u) {
+            return "在 " + std::string(x.substr(sep + 4u)) + " 上开关 " +
+                   std::string(x.substr(0u, sep)) + "。会替换同槽位冲突配件。";
+        }
+    }
+    if (auto x=between("Remove all active mods from ", "."); !x.empty())
+        return "移除 " + std::string(x) + " 上全部已装备配件。";
+    if (auto x=between("Re-scan mods on ", "."); !x.empty())
+        return "重新扫描 " + std::string(x) + " 的可用配件。";
     if (auto x=between(""," is already active in scripts/."); !x.empty()) return std::string(x)+" 已启用。";
     if (auto x=between(""," is already installed in scripts/.disabled/ - toggle it ON in Luau Scripts."); !x.empty())
         return std::string(x)+" 已安装，前往 Luau 脚本页面启用。";
@@ -1824,6 +1852,12 @@ std::string zh_menu_fields(std::string_view key) {
     }
     if (auto x = between("", " | Spawn this factory preset. The picture shows the base model."); !x.empty()) {
         return std::string(x) + " · 生成此原厂预设（预览图显示基础车型）。";
+    }
+    if (auto x = between("", " | Spawn this factory preset (studio 2D preview)."); !x.empty()) {
+        return std::string(x) + " · 生成此原厂预设（已显示本预设棚拍 2D 预览图）。";
+    }
+    if (auto x = between("", " | Spawn this factory preset (auto-snap 2D preview)."); !x.empty()) {
+        return std::string(x) + " · 生成此原厂预设（已显示本预设抓拍 2D 预览图）。";
     }
     if (auto x = between("", " | Spawn standout vehicle variant."); !x.empty()) {
         return std::string(x) + " · 生成此特色载具变体。";
@@ -2855,6 +2889,60 @@ std::string translate_zh_cn_dynamic(std::string_view key) {
     }
     if (key.starts_with("Filter all ") && key.ends_with("type, or favorites."))
         return "按首字母、品牌、类型或收藏状态筛选全部载具配置。";
+    if (key.starts_with("Remaining: ") && key.find(" presets (~") != std::string_view::npos &&
+        key.ends_with("resume later.")) {
+        const auto p_pos = key.find(" presets (~");
+        const auto m_pos = key.find(" min; ", p_pos);
+        const auto s_pos = key.find(" already saved will be skipped).", m_pos);
+        if (p_pos != std::string_view::npos && m_pos != std::string_view::npos && s_pos != std::string_view::npos) {
+            const auto rem = key.substr(11u, p_pos - 11u);
+            const auto mins = key.substr(p_pos + 11u, m_pos - (p_pos + 11u));
+            const auto done = key.substr(m_pos + 6u, s_pos - (m_pos + 6u));
+            return "待棚拍 " + std::string(rem) + " 个预设（预计约 " + std::string(mins) +
+                   " 分钟，已保存的 " + std::string(done) +
+                   " 个自动跳过）。在高空纯净摄影棚等待模型加载稳定后逐项截帧；期间暂停操作并覆上定格幕布，按 Esc 或手柄 B 可随时中止，已拍图片保存在 plugins/vise-menu-previews，下次自动续拍。";
+        }
+    }
+    if (key.starts_with("All ") && key.ends_with("Esc/B to cancel).")) {
+        const auto mid = key.find(" vehicle presets are already studio-captured.");
+        if (mid != std::string_view::npos) {
+            return "全部 " + std::string(key.substr(4u, mid - 4u)) +
+                   " 个载具预设均已完成棚拍。按回车将在高空纯净摄影棚重新拍摄全库预设（期间暂停操作并覆上定格幕布，按 Esc 或手柄 B 可随时中止）。";
+        }
+    }
+    if (key.starts_with("Studio capture started: ") && key.ends_with("Press Esc/B to cancel.")) {
+        const auto to_pos = key.find(" to shoot (");
+        const auto sk_pos = key.find(" skipped).", to_pos);
+        if (to_pos != std::string_view::npos && sk_pos != std::string_view::npos) {
+            return "开始棚拍：待拍 " + std::string(key.substr(24u, to_pos - 24u)) +
+                   " 项（已跳过 " + std::string(key.substr(to_pos + 11u, sk_pos - (to_pos + 11u))) +
+                   " 项），按 Esc 或手柄 B 可随时中止。";
+        }
+    }
+    if (key.starts_with("Studio capture done: ") || key.starts_with("Studio capture cancelled: ")) {
+        const bool cancelled = key.starts_with("Studio capture cancelled: ");
+        const auto rest = key.substr(cancelled ? 26u : 21u);
+        std::string out = cancelled ? "棚拍已中止：" : "棚拍完成：";
+        std::size_t pos = 0u;
+        bool first_part = true;
+        while (pos < rest.size()) {
+            const auto comma = rest.find(", ", pos);
+            const auto seg = (comma == std::string_view::npos) ? rest.substr(pos) : rest.substr(pos, comma - pos);
+            if (!first_part) out += "，";
+            first_part = false;
+            if (seg.ends_with(" saved")) out += "已保存 " + std::string(seg.substr(0u, seg.size() - 6u)) + " 项";
+            else if (seg.ends_with(" skipped")) out += "跳过 " + std::string(seg.substr(0u, seg.size() - 8u)) + " 项";
+            else if (seg.ends_with(" failed")) out += "失败 " + std::string(seg.substr(0u, seg.size() - 7u)) + " 项";
+            else out += std::string(seg);
+            if (comma == std::string_view::npos) break;
+            pos = comma + 2u;
+        }
+        if (cancelled) out += "（已保存的预览图会保留）";
+        return out;
+    }
+    if (key.starts_with("Cleared ") && key.ends_with(" cached preset 2D previews")) {
+        return "已清除 " + std::string(key.substr(8u, key.size() - 8u - 26u)) + " 张本地预设 2D 预览图";
+    }
     for (const auto& [prefix, zh] : {std::pair{"Starred ", "已收藏："}, {"Unstarred ", "已取消收藏："},
             {"Equipped ", "已装备："}, {"Equip requested for ", "已申请装备："},
             {"Spawned & entered ", "已生成并进入："}, {"Spawned ", "已生成："}}) {
@@ -3204,6 +3292,158 @@ std::string translate_by_prefix(std::string_view key, bool fullwidth_colon, cons
             return std::string(head).append(kFullwidthColon).append(rest.substr(value_start));
         }
         return std::string(head).append(rest);
+    }
+    return {};
+}
+
+std::string format_placeholders(std::string_view tmpl,
+                                std::string_view a0,
+                                std::string_view a1 = {},
+                                std::string_view a2 = {}) {
+    std::string out;
+    out.reserve(tmpl.size() + a0.size() + a1.size() + a2.size());
+    for (std::size_t i = 0u; i < tmpl.size();) {
+        if (i + 2u < tmpl.size() && tmpl[i] == '{' && tmpl[i + 2u] == '}') {
+            if (tmpl[i + 1u] == '0') {
+                out.append(a0);
+                i += 3u;
+                continue;
+            }
+            if (tmpl[i + 1u] == '1') {
+                out.append(a1);
+                i += 3u;
+                continue;
+            }
+            if (tmpl[i + 1u] == '2') {
+                out.append(a2);
+                i += 3u;
+                continue;
+            }
+        }
+        out.push_back(tmpl[i]);
+        ++i;
+    }
+    return out;
+}
+
+template <typename LookupFn>
+std::string translate_studio_dynamic_from_lookup(std::string_view key,
+                                                 std::string_view code,
+                                                 const LookupFn& lookup) {
+    if (key.starts_with("Remaining: ") && key.find(" presets (~", 11u) != std::string_view::npos &&
+        key.ends_with("resume later.")) {
+        const auto p_pos = key.find(" presets (~", 11u);
+        const auto m_pos = key.find(" min; ", p_pos + 11u);
+        const auto s_pos = (m_pos != std::string_view::npos)
+                               ? key.find(" already saved will be skipped).", m_pos + 6u)
+                               : std::string_view::npos;
+        if (p_pos != std::string_view::npos && m_pos != std::string_view::npos &&
+            s_pos != std::string_view::npos) {
+            if (const auto tmpl = lookup("studio.desc.remaining"); !tmpl.empty()) {
+                const auto rem = key.substr(11u, p_pos - 11u);
+                const auto mins = key.substr(p_pos + 11u, m_pos - (p_pos + 11u));
+                const auto done = key.substr(m_pos + 6u, s_pos - (m_pos + 6u));
+                return format_placeholders(tmpl, rem, mins, done);
+            }
+        }
+    }
+    if (key.starts_with("All ") && key.ends_with("Esc/B to cancel).")) {
+        const auto mid = key.find(" vehicle presets are already studio-captured.", 4u);
+        if (mid != std::string_view::npos) {
+            if (const auto tmpl = lookup("studio.desc.all_captured"); !tmpl.empty()) {
+                return format_placeholders(tmpl, key.substr(4u, mid - 4u));
+            }
+        }
+    }
+    if (key.starts_with("Studio capture started: ") && key.ends_with("Press Esc/B to cancel.")) {
+        const auto to_pos = key.find(" to shoot (", 24u);
+        const auto sk_pos = (to_pos != std::string_view::npos)
+                                ? key.find(" skipped).", to_pos + 11u)
+                                : std::string_view::npos;
+        if (to_pos != std::string_view::npos && sk_pos != std::string_view::npos) {
+            if (const auto tmpl = lookup("studio.toast.started"); !tmpl.empty()) {
+                return format_placeholders(
+                    tmpl,
+                    key.substr(24u, to_pos - 24u),
+                    key.substr(to_pos + 11u, sk_pos - (to_pos + 11u)));
+            }
+        }
+    }
+    if (key.starts_with("Studio capture done: ") || key.starts_with("Studio capture cancelled: ")) {
+        const bool cancelled = key.starts_with("Studio capture cancelled: ");
+        if (const auto tmpl = lookup(cancelled ? "studio.toast.cancelled" : "studio.toast.done");
+            !tmpl.empty()) {
+            const auto rest = key.substr(cancelled ? 26u : 21u);
+            const std::string_view sep = (code == "zh-CN" || code == "zh-TW") ? "，" : ", ";
+            std::string summary;
+            std::size_t pos = 0u;
+            bool first_part = true;
+            while (pos < rest.size()) {
+                const auto comma = rest.find(", ", pos);
+                const auto seg = (comma == std::string_view::npos)
+                                     ? rest.substr(pos)
+                                     : rest.substr(pos, comma - pos);
+                if (!first_part) {
+                    summary.append(sep);
+                }
+                first_part = false;
+                if (seg.ends_with(" saved")) {
+                    if (const auto part_tmpl = lookup("studio.toast.part_saved"); !part_tmpl.empty()) {
+                        summary.append(format_placeholders(part_tmpl, seg.substr(0u, seg.size() - 6u)));
+                    } else {
+                        summary.append(seg);
+                    }
+                } else if (seg.ends_with(" skipped")) {
+                    if (const auto part_tmpl = lookup("studio.toast.part_skipped"); !part_tmpl.empty()) {
+                        summary.append(format_placeholders(part_tmpl, seg.substr(0u, seg.size() - 8u)));
+                    } else {
+                        summary.append(seg);
+                    }
+                } else if (seg.ends_with(" failed")) {
+                    if (const auto part_tmpl = lookup("studio.toast.part_failed"); !part_tmpl.empty()) {
+                        summary.append(format_placeholders(part_tmpl, seg.substr(0u, seg.size() - 7u)));
+                    } else {
+                        summary.append(seg);
+                    }
+                } else {
+                    summary.append(seg);
+                }
+                if (comma == std::string_view::npos) {
+                    break;
+                }
+                pos = comma + 2u;
+            }
+            return format_placeholders(tmpl, summary);
+        }
+    }
+    constexpr std::string_view kClearedPrefix = "Cleared ";
+    constexpr std::string_view kClearedSuffix = " cached preset 2D previews";
+    if (key.starts_with(kClearedPrefix) && key.ends_with(kClearedSuffix) &&
+        key.size() > kClearedPrefix.size() + kClearedSuffix.size()) {
+        if (const auto tmpl = lookup("studio.toast.cleared"); !tmpl.empty()) {
+            return format_placeholders(
+                tmpl,
+                key.substr(kClearedPrefix.size(),
+                           key.size() - kClearedPrefix.size() - kClearedSuffix.size()));
+        }
+    }
+    constexpr std::string_view kStudioRowSuffix = " | Spawn this factory preset (studio 2D preview).";
+    if (key.ends_with(kStudioRowSuffix) && key.size() > kStudioRowSuffix.size()) {
+        if (const auto tmpl = lookup("studio.preset_row.studio"); !tmpl.empty()) {
+            return format_placeholders(tmpl, key.substr(0u, key.size() - kStudioRowSuffix.size()));
+        }
+    }
+    constexpr std::string_view kAutoSnapRowSuffix = " | Spawn this factory preset (auto-snap 2D preview).";
+    if (key.ends_with(kAutoSnapRowSuffix) && key.size() > kAutoSnapRowSuffix.size()) {
+        if (const auto tmpl = lookup("studio.preset_row.auto_snap"); !tmpl.empty()) {
+            return format_placeholders(tmpl, key.substr(0u, key.size() - kAutoSnapRowSuffix.size()));
+        }
+    }
+    constexpr std::string_view kBaseModelRowSuffix = " | Spawn this factory preset. The picture shows the base model.";
+    if (key.ends_with(kBaseModelRowSuffix) && key.size() > kBaseModelRowSuffix.size()) {
+        if (const auto tmpl = lookup("studio.preset_row.base_model"); !tmpl.empty()) {
+            return format_placeholders(tmpl, key.substr(0u, key.size() - kBaseModelRowSuffix.size()));
+        }
     }
     return {};
 }
@@ -3675,6 +3915,9 @@ std::string MenuI18n::translate_locked(const std::string& code, std::string_view
         if (const auto exact = lookup_override(key); !exact.empty()) {
             return std::string(exact);
         }
+        if (auto studio = translate_studio_dynamic_from_lookup(key, code, lookup_override); !studio.empty()) {
+            return studio;
+        }
         if (composes_catalogue_help(code)) {
             // Catalogue help combines reusable phrases with model IDs, hashes and coordinates.
             // Preserve the variable fields and never interpret a translation as a format string.
@@ -3994,6 +4237,9 @@ std::string MenuI18n::collect_active_utf8_corpus() const {
     if (uses_fullwidth_colon(active_language_)) {
         corpus += kFullwidthColon;
     }
+    if (active_language_ == "zh-CN" || active_language_ == "zh-TW") {
+        corpus += "，";
+    }
     for (const auto& [code, ov] : overrides_) {
         (void)code;
         corpus += ov.display_name;
@@ -4019,6 +4265,7 @@ std::string MenuI18n::collect_active_utf8_corpus() const {
         corpus += "运行时预设部件项未收录特色实时引擎拒绝生成超时未知原因已追踪服装移除失败排队请求就绪匹配字典流索引片段时长秒；：·—‘’";
         corpus += "已拦截请等待流式卸载冷却防止连续重启任务导致崩溃达运行脚本数量上限先禁用一个示例超过大小限制载具主角切换中止保镖器不可用应用配置开关离线模式将车牌文字设为环境滤镜暂停活跃节点内再按一次跳过剧情代码完成超时空闲若车辆卡在搬家卡车中可尝试轻点倒车脱困推进至此独立存档位启动跟随游戏提示警笛转账无法从以下账户扣款存入物体未加载任务捕获句柄角色模型变形返回当前玩家自定义子菜单注册来源处于状态同名副本读取时间戳刷新安装并启用写入星标套件套配常见尺寸道具收藏全部主线";
         corpus += "出厂预设仅部件读取捕获更新缺失多余或套件未确认请检查车牌姿态，";
+        corpus += "净剩帧幕张影拍摄格棚稳约纯覆视计逐钟抓";
     }
     if (const auto ov_it = overrides_.find(active_language_); ov_it != overrides_.end()) {
         for (const auto& [k, v] : ov_it->second.strings) {

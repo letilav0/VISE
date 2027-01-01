@@ -148,6 +148,10 @@ title's own Settings screen (native tabs, section headers, switches, int/float s
 lists, action rows, bottom descriptions, sounds, Restore Default / Restore All, and the stock
 Settings backdrop) without installing competing hooks or embedding game RVAs in plugins.
 
+Start with the [one-switch plugin](../../README.md#add-native-settings-to-a-c-mod).
+For multiple tabs, retries, older hosts and C++/Luau persistence, follow the
+[advanced settings guide](advanced-settings.md).
+
 ### C ABI (`vise_gameui_api_v1`)
 
 Check `vise_gameui_api_v1.size` before calling the appended `settings_page_*` functions
@@ -178,6 +182,56 @@ the full extended surface on x64):
   while plugin ticks are stopped. A hidden controller hides its dependents, empty sections lose
   their header, and hidden rows keep their values. Set rules before opening the page. Check the API
   table size through this member before calling it.
+
+### Closing a native settings page
+
+Register `on_settings_page_closed(ctx, page_id, callback, user)` after creating the page
+and before opening it. ViSE calls the registered function once per exit, including when
+focus returns to the pause menu and script ticks are still stopped. At that point
+`settings_page_is_open` reports false. Poll changed rows before destroying the page
+to return its slots to the shared 512-row pool immediately.
+
+```cpp
+struct Settings {
+    const vise_gameui_api_v1* ui;
+    uint32_t enabled_row;
+    bool enabled;
+};
+
+static void VISE_CALL closed(void* user, uint32_t page_id)
+{
+    auto& settings = *static_cast<Settings*>(user);
+    const auto* ui = settings.ui;
+    int32_t value = 0, changed = 0;
+    if (ui->settings_page_row_poll(ui->ctx, settings.enabled_row, &value,
+                                   nullptr, &changed) == VISE_OK && changed)
+        settings.enabled = value != 0;
+    ui->settings_page_destroy(ui->ctx, page_id);
+}
+
+static bool watch_page(Settings& settings, uint32_t page_id)
+{
+    const auto* ui = settings.ui;
+    return ui->size >= offsetof(vise_gameui_api_v1, on_settings_page_closed)
+                       + sizeof(ui->on_settings_page_closed) &&
+           ui->on_settings_page_closed &&
+           ui->on_settings_page_closed(ui->ctx, page_id, closed, &settings) == VISE_OK;
+}
+```
+
+Keep the context alive through the callback. It runs synchronously on the game UI
+path, so keep it short, synchronize shared state and defer script-only work. On older
+v1 tables, keep polling from script ticks as a fallback. Check the table size even
+when the API version matches.
+
+Each page has one registration. Registering again replaces it. If you reuse the
+page, the registration survives reopening. Pass a null callback to unregister.
+Before freeing a shared context, [unregister outside the callback](advanced-settings.md#6-shut-down-safely)
+for every page that uses it. Before unloading the plugin, unregister all its remaining
+pages. Each call waits for all in-flight close callbacks but clears only the specified
+page's registration. If all pages were destroyed, use the last registered ID to wait
+for callbacks still returning. ViSE returns `VISE_ERR_NOT_FOUND` after that wait.
+Explicit destruction and shutdown do not generate close events.
 
 ### Defaults, Restore Default, & Restore All
 

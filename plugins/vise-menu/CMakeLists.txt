@@ -237,7 +237,7 @@ else()
     target_compile_options(vise_menu_dx11_backend PRIVATE -w)
 endif()
 
-add_library(vise_menu_pictures STATIC src/preview.cpp src/preview_cache.cpp src/ttpf.cpp)
+add_library(vise_menu_pictures STATIC src/preview.cpp src/preview_cache.cpp src/preset_preview_store.cpp src/ttpf.cpp)
 target_compile_definitions(vise_menu_pictures PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_features(vise_menu_pictures PRIVATE cxx_std_20)
 if(MSVC)
@@ -249,6 +249,8 @@ add_library(vise_menu_asi SHARED
     ${vise_menu_saved_entities_menu_sources}
     src/plugin_entry.cpp
     src/hover_preview.cpp
+    src/preset_capture_worker.cpp
+    src/studio_capture.cpp
     src/menu_control_pipe.cpp
     src/menu_i18n.cpp
     src/menu_ui.cpp
@@ -343,6 +345,8 @@ if(VISE_BUILD_HOSTS AND TARGET vise_offline_core)
         tests/menu_ui_tests.cpp
         tests/hover_preview_tests.cpp
         src/hover_preview.cpp
+        src/preset_capture_worker.cpp
+        src/studio_capture.cpp
         src/menu_control_pipe.cpp
         src/menu_i18n.cpp
         src/menu_ui.cpp

@@ -31,6 +31,9 @@
 #include "tick_poll_guards.hpp"
 #include "hid_gamepad.hpp"
 #include "training_levels.hpp"
+#include "hover_preview.hpp"
+#include "preset_capture_worker.hpp"
+#include "studio_capture.hpp"
 #include "vehicle_favorites.hpp"
 #include "vehicle_spawn_timing.hpp"
 #include "vehicle_tracker_logic.hpp"
@@ -627,6 +630,7 @@ public:
     [[nodiscard]] bool is_first_person_active() const noexcept;
     [[nodiscard]] std::vector<uint32_t> saved_weapon_loadout_snapshot() const;
     [[nodiscard]] std::vector<SavedWeaponEntry> saved_weapon_loadout_entries_snapshot() const;
+    void set_weapon_customizer_snapshot_for_test(WeaponCustomizerSnapshot snap);
 
     // Thread-safe recent vehicle spawn history helpers (last 10 spawned vehicles).
     void record_recent_vehicle_spawn(std::string_view model, std::string_view display_name,
@@ -965,6 +969,7 @@ private:
     struct TeleportState {
         int forward_distance = 15;
         int up_distance = 50;
+        bool always_waypoint_tp = false; // "Always Teleport to Waypoint" toggle
         bool has_undo = false;
         vise::Vec3 undo_pos{};
         float undo_heading = 0.0f;
@@ -1379,7 +1384,7 @@ private:
     void stop_noclip_unconditionally(vise::NativeHandle target, vise::NativeHandle ped);
     void apply_camera_tick(vise::NativeHandle ped, double dt);
     void stop_freecam_unconditionally(vise::NativeHandle ped);
-    void apply_first_person_tick(vise::NativeHandle ped, double dt);
+    void apply_first_person_tick(vise::NativeHandle ped, double dt, bool resume_from_studio = false);
     void stop_first_person_unconditionally(bool is_shutdown = false);
     void apply_population_tick(double dt);
     void apply_chaos_tick(vise::NativeHandle ped, double dt);
@@ -1541,6 +1546,11 @@ private:
     void begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
                               const std::string& display_name, uint32_t ammo_qty,
                               std::vector<WeaponAttachment> attachments = {});
+    void refresh_weapon_customizer_snapshot(vise::NativeHandle ped);
+    void toggle_current_weapon_attachment(uint32_t item_hash, uint32_t slot_hash,
+                                          bool enable, const std::string& label,
+                                          uint32_t expected_weapon_key = 0u);
+    void strip_current_weapon_attachments(uint32_t expected_weapon_key = 0u);
     using InventoryChildSubmitFn = bool (*)(vise::NativeHandle ped,
                                             const uint64_t parent_guid[2],
                                             uint32_t item_hash,
@@ -1556,6 +1566,7 @@ private:
     void apply_atmosphere_preset(std::size_t preset_index);
     void reset_atmosphere_to_live();
     void begin_waypoint_teleport(vise::NativeHandle ped);
+    void poll_auto_waypoint_teleport(vise::NativeHandle ped);
     void teleport_to_nearest_road(vise::NativeHandle ped);
     void begin_ground_sweep_teleport(vise::NativeHandle ped, float x, float y,
                                      const std::string& label, float fallback_z = 200.0f,
@@ -1606,6 +1617,7 @@ private:
     MenuRow make_vehicle_spawn_row(const std::string& model, const std::string& display,
                                    bool is_fav, uint32_t factory_preset = 0u);
     MenuPage build_weapon_page();
+    MenuPage build_weapon_customizer_page();
     MenuPage build_weapon_loadouts_page();
     MenuPage build_weapon_give_page();
     MenuPage build_weapon_category_page(const std::string& category_id);
@@ -1815,6 +1827,10 @@ private:
     std::filesystem::path loadouts_path_override_;
     std::vector<SavedWeaponEntry> saved_weapon_loadout_;
     uint32_t saved_weapon_loadout_active_ = 0u;
+    WeaponCustomizerSnapshot weapon_customizer_{};
+    double weapon_customizer_poll_timer_sec_ = 0.0;
+    double weapon_customizer_refresh_delay_sec_ = -1.0; // >=0 schedules a deferred post-tx verify refresh
+    bool weapon_customizer_dirty_ = true;
     bool has_pre_swap_spot_ = false;
     vise::Vec3 last_pre_swap_pos_{};
     float last_pre_swap_hdg_ = 0.0f;
@@ -1980,6 +1996,7 @@ private:
     vise::Vec3 freecam_rot_{};
     vise::Vec3 freecam_vel_{};
     bool prev_freecam_ = false;
+    bool studio_suspended_camera_ = false;
     bool freecam_has_state_ = false;
     float last_freecam_fov_ = 60.0f;
     float last_freecam_blur_ = 0.0f;
@@ -2034,6 +2051,8 @@ private:
     AsyncNpcSpawn pending_npc_spawn_{};
     AsyncWardrobeOp pending_wardrobe_op_{};
     HoverPreview hover_preview_;
+    PresetCaptureWorker preset_capture_worker_;
+    StudioPresetCapture studio_capture_;
     std::vector<DeferredOutfitCollection> deferred_outfit_collections_{};
     HoverPreviewSelection hover_preview_selection_{}; // Protected by state_mutex_.
     PendingOutfitStrip pending_outfit_strip_{};

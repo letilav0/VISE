@@ -137,7 +137,9 @@ After `phone_call_state`, the table contains `map_style_add`, `map_style_remove`
 `text_set` and `text_clear` follow `map_sprite_swap`.
 `phone_screen_state` and `phone_overlay_set` follow `text_clear`.
 
-`raster_frame` and `sprite_budget` are the last two pointers, after `settings_page_select_tab`.
+`raster_frame` and `sprite_budget` follow `settings_page_select_tab`. The table then appends
+`settings_page_row_set_visible_when`, `settings_choice_add`, `settings_row_set`,
+`settings_row_needs` and [`on_settings_page_closed`](pause-settings.md#closing-a-native-settings-page).
 Older tables whose `size` stops before `offsetof(vise_gameui_api_v1, raster_frame) + sizeof(raster_frame)`
 answer `VISE_ERR_NOT_SUPPORTED`. `raster_frame` composites a command buffer into one
 `picture_rgba` (at most 512×1024). An unchanged `(name, width, height, content hash)` skips

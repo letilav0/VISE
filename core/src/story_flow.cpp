@@ -57,6 +57,9 @@ constexpr uint32_t jump_flow = 0x7BC90Eu;
 constexpr uint32_t make_comparer = 0x3426Cu;
 constexpr uint32_t set_add = 0x1EFC10u;
 constexpr uint32_t result_handler = 0x14823Cu;
+// Runner method PostNodeEvent(NodeEvent) in the shared program. Offset, argument cells and checks
+// from the "post" branch of ViceHook v0.9.1 src/flow.cpp (MIT). See docs/licenses/vicehook.txt.
+constexpr uint32_t post_node_event = 0x6E49F6u;
 
 constexpr uint32_t binder_type_index = 20563u;
 constexpr uint32_t executor_type_index = 12027u;
@@ -242,6 +245,48 @@ bool valid_controller_context(uintptr_t object, const RuntimeTypes& types,
     out_runner = runner;
     out_context = context;
     return true;
+}
+
+bool is_shared_object(uintptr_t object, uint32_t index)
+{
+    if (!readable(object, sizeof(uintptr_t)))
+        return false;
+    const auto type = read<uintptr_t>(object) & header_mask;
+    if (!readable(type, 0x88u) || read<uint32_t>(type + 0x1Cu) != index)
+        return false;
+    const auto program = read<uintptr_t>(type + 0x50u);
+    return readable(program, 0x14u) && read<uint32_t>(program + 0x10u) == shared_program;
+}
+
+// Live state behind the cached controller, read before a post is queued. `ok` stays false when
+// the cached objects no longer check out.
+struct RunnerProbe {
+    uintptr_t controller;
+    uintptr_t runner;
+    uint32_t node;
+    bool ok = false;
+    bool busy = false;
+    bool ticking = false;
+    bool node_active = false;
+};
+
+void probe_runner(void* user)
+{
+    auto& probe = *static_cast<RunnerProbe*>(user);
+    if (!is_shared_object(probe.controller, 17881u) || !readable(probe.controller, 57u) ||
+        read<uintptr_t>(probe.controller + 16u) != probe.runner ||
+        !is_shared_object(probe.runner, 15749u) || !readable(probe.runner, 0x21u))
+        return;
+    const auto context = read<uintptr_t>(probe.runner + 8u);
+    if (!is_shared_object(context, 19552u) || !readable(context, 0x28u))
+        return;
+    const auto active_nodes = read<uintptr_t>(context + 0x18u);
+    if (!dictionary_header_ok(active_nodes))
+        return;
+    probe.busy = read<uint8_t>(probe.controller + 56u) != 0u;
+    probe.ticking = read<uint8_t>(probe.runner + 0x20u) != 0u;
+    probe.node_active = dictionary_has_node(active_nodes, probe.node);
+    probe.ok = true;
 }
 
 struct HeapObjects {
@@ -462,6 +507,7 @@ void StoryFlow::install(uintptr_t image, NativeRegistry& natives, bool script_di
     offer(story::flow_active_node_hash, active_node_native, "VISE::_FLOW_ACTIVE_NODE", jump_reason);
     offer(story::flow_refresh_hash, refresh_native, "VISE::_FLOW_REFRESH", jump_reason);
     offer(story::flow_pass_node_hash, pass_node_native, "VISE::_FLOW_PASS_NODE", jump_reason);
+    offer(story::flow_post_node_hash, post_node_native, "VISE::_FLOW_POST_NODE", jump_reason);
     (void)natives.register_native(story::flow_controller_info_hash, controller_info_native, this,
                                   "VISE::_FLOW_CONTROLLER_INFO");
     (void)natives.register_native(story::flow_finished_count_hash, finished_count_native, this,
@@ -552,7 +598,7 @@ void StoryFlow::finish(FlowStatus result) noexcept
 {
     status_ = result;
     op_ = Op::none;
-    // Teardown cooldown is for a jump or pass that actually completed. A blocked,
+    // Teardown cooldown is for a jump, pass or post that actually completed. A blocked,
     // unavailable, or faulted attempt must not lock the next request for 30s.
     if (result == FlowStatus::completed)
         cooldown_until_ = Clock::now() + teardown;
@@ -748,6 +794,86 @@ vise_status_t VISE_CALL StoryFlow::pass_node_native(void* user, NativeCallContex
     flow.update_pending();
     ctx.set_return_i32(1);
     return VISE_OK;
+}
+
+vise_status_t VISE_CALL StoryFlow::post_node_native(void* user, NativeCallContext& ctx) noexcept
+{
+    using story::PostNodeResult;
+    if (ctx.arg_count != 3 || ctx.arg_u64(0) == 0u || ctx.arg_u64(0) > UINT32_MAX ||
+        ctx.arg_u64(1) > UINT32_MAX || ctx.arg_u64(2) > UINT32_MAX)
+        return VISE_ERR_INVALID_ARG;
+    const auto node = static_cast<uint32_t>(ctx.arg_u64(0));
+    const auto answer = [&ctx](PostNodeResult result) {
+        ctx.set_return_i32(result == PostNodeResult::queued ? 1 : 0);
+        ctx.set_return_i32(static_cast<int32_t>(result), 1);
+        return VISE_OK;
+    };
+
+    auto& flow = *static_cast<StoryFlow*>(user);
+    std::unique_lock lock(flow.mutex_, std::try_to_lock);
+    if (!lock.owns_lock())
+        return answer(PostNodeResult::busy);
+    const auto now = Clock::now();
+    flow.expire_request(now);
+    bool mission = false;
+    if (!flow.jump_supported_ || flow.vm_faulted_ || !flow.update_mission_flag(now, mission))
+        return VISE_ERR_UNAVAILABLE;
+
+    // Refuse here whatever is already known. The story thread checks all of it again before the
+    // call, because the state can change until then.
+    bool known = false;
+    bool controller_busy = false;
+    bool ticking = false;
+    bool node_active = false;
+#if defined(_WIN32)
+    RunnerProbe probe{flow.cached_controller_, flow.cached_runner_, node};
+    if (flow.snapshot_valid_ && probe.controller &&
+        !invoke_guarded(probe_runner, &probe).faulted && probe.ok) {
+        known = true;
+        controller_busy = probe.busy;
+        ticking = probe.ticking;
+        node_active = probe.node_active;
+    }
+#endif
+    // The cached runner can be one left over from before a load, so a refusal that rests on it
+    // also asks for a new heap scan. Otherwise every later post would get the same answer.
+    const auto refuse_and_rescan = [&](PostNodeResult result) {
+        if (flow.op_ == Op::none) {
+            flow.rescan_requested_ = true;
+            flow.refresh_requested_ = true;
+            flow.refresh_deadline_ = now + request_timeout;
+            flow.next_poll_ = {};
+            flow.update_pending();
+        }
+        return answer(result);
+    };
+    if (known && !node_active)
+        return refuse_and_rescan(PostNodeResult::node_inactive);
+    if (flow.op_ != Op::none)
+        return answer(PostNodeResult::busy);
+    if (controller_busy)
+        return refuse_and_rescan(PostNodeResult::busy);
+    if (mission)
+        return answer(PostNodeResult::runner_paused);
+    if (known && !ticking)
+        return refuse_and_rescan(PostNodeResult::runner_paused);
+    NativeCallContext saving{};
+    if (flow.natives_->invoke(natives::MISC::_IS_SAVE_IN_PROGRESS, saving) == VISE_OK &&
+        saving.returns[0] != 0u)
+        return answer(PostNodeResult::saving);
+    if (!known)
+        return refuse_and_rescan(PostNodeResult::not_ready);
+
+    flow.op_ = Op::post;
+    flow.node_ = node;
+    flow.post_port_ = static_cast<uint32_t>(ctx.arg_u64(1));
+    flow.post_kind_ = static_cast<uint32_t>(ctx.arg_u64(2));
+    flow.status_ = FlowStatus::queued;
+    flow.deadline_ = now + request_timeout;
+    flow.next_poll_ = {};
+    flow.waiting_for_ = "Story Flow post: no story interpreter visit before deadline";
+    flow.update_pending();
+    return answer(PostNodeResult::queued);
 }
 
 vise_status_t VISE_CALL StoryFlow::controller_info_native(void* user, NativeCallContext& ctx) noexcept
@@ -1011,7 +1137,7 @@ void StoryFlow::run_on_story_thread(void* user)
         uintptr_t controller = flow.cached_controller_;
         uintptr_t runner = 0;
         uintptr_t context = 0;
-        if (!valid_controller_context(controller, types, runner, context)) {
+        if (flow.rescan_requested_ || !valid_controller_context(controller, types, runner, context)) {
             controller = 0;
             const auto young = read<uintptr_t>(flow.young_heap_);
             const auto old = read<uintptr_t>(flow.old_heap_);
@@ -1020,6 +1146,7 @@ void StoryFlow::run_on_story_thread(void* user)
             scan_heap(old, budget, types, objects);
             if (young != old)
                 scan_heap(young, budget, types, objects);
+            flow.rescan_requested_ = false;
             if (objects.any_controller &&
                 valid_controller_context(objects.any_controller, types, runner, context)) {
                 controller = objects.any_controller;
@@ -1273,7 +1400,78 @@ void StoryFlow::run_on_story_thread(void* user)
         return;
     }
 
-    // 3. Flow jump completion poll / initiation.
+    // 3. Post one node event on the runner (1.0.2.1 PostNodeEvent, shared program 0x6E49F6).
+    if (flow.op_ == Op::post) {
+        const auto refuse = [&](const char* reason) {
+            char msg[192]{};
+            std::snprintf(msg, sizeof(msg), "Story Flow post blocked: %s", reason);
+            log_warn_fmt(flow.log_, msg);
+            flow.finish(FlowStatus::blocked);
+        };
+        bool active = false;
+        NativeCallContext saving{};
+        const auto save_status = flow.natives_->invoke(natives::MISC::_IS_SAVE_IN_PROGRESS, saving);
+        if (!flow.update_mission_flag(now, active))
+            return refuse("mission flag is unreadable");
+        if (active)
+            return refuse("mission is active (runner is paused during active mission)");
+        if (save_status == VISE_OK && saving.returns[0] != 0)
+            return refuse("save is in progress");
+
+        const auto young = read<uintptr_t>(flow.young_heap_);
+        const auto old = read<uintptr_t>(flow.old_heap_);
+        HeapObjects objects{};
+        uintptr_t budget = 1u << 30;
+        scan_heap(old, budget, types, objects);
+        if (young != old)
+            scan_heap(young, budget, types, objects);
+        if (objects.story_controller_count == 0u) {
+            flow.waiting_for_ = "Story Flow post: no active story controller found in script heaps";
+            return;
+        }
+        if (objects.duplicate)
+            return refuse("multiple active story controllers found");
+        uintptr_t runner = 0;
+        uintptr_t context = 0;
+        if (!objects.controller) {
+            if (valid_controller_context(objects.any_controller, types, runner, context))
+                (void)update_snapshot_from(objects.any_controller, runner, context, false);
+            return refuse("story runner is paused (mission in progress or flow stopped)");
+        }
+        const auto controller = objects.controller;
+        if (!valid_controller_context(controller, types, runner, context)) {
+            flow.waiting_for_ = "Story Flow post: story controller context did not validate";
+            return;
+        }
+        (void)update_snapshot_from(controller, runner, context, false);
+        if (read<uint8_t>(controller + 56u) != 0u)
+            return refuse("flow controller is busy with an active jump");
+        char msg[160]{};
+        if (!dictionary_has_node(read<uintptr_t>(context + 0x18u), flow.node_)) {
+            std::snprintf(msg, sizeof(msg), "node 0x%08X is not active", flow.node_);
+            return refuse(msg);
+        }
+        if (read<uint32_t>(shared + 0xF8u) <= post_node_event) {
+            flow.waiting_for_ = "Story Flow post: shared program lacks the expected PostNodeEvent";
+            return;
+        }
+        // NodeEvent is a value type in two cells: {i32 node, i32 kind} and the output port.
+        if (!tick.vm.call(shared, post_node_event,
+                          {runner, flow.node_ | (static_cast<uint64_t>(flow.post_kind_) << 32),
+                           flow.post_port_}))
+            return;
+
+        std::snprintf(msg, sizeof(msg),
+                      "Story Flow post: posted node 0x%08X kind %u port 0x%08X",
+                      flow.node_, flow.post_kind_, flow.post_port_);
+        log_info_fmt(flow.log_, msg);
+        flow.refresh_requested_ = true;
+        flow.refresh_deadline_ = now + request_timeout;
+        flow.finish(FlowStatus::completed);
+        return;
+    }
+
+    // 4. Flow jump completion poll / initiation.
     if (flow.status_ == FlowStatus::running) {
         // Poll every story-thread visit. A 100ms gap can miss a fast busy pulse.
         flow.next_poll_ = {};

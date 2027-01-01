@@ -416,6 +416,136 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host)
 
 ---
 
+### Add native settings to a C++ mod
+
+To give players a **Pause → VISE Plugins → My Mod** entry, register a pause entry once with
+`vise::Host::register_pause_entry`. Its default placement is inside **VISE Plugins**.
+When the player selects it, create a [native Settings page](docs/ui/pause-settings.md#native-settings-pages),
+add tabs, sections and rows, then register [`on_settings_page_closed`](docs/ui/pause-settings.md#closing-a-native-settings-page)
+before calling `settings_page_open`.
+
+**Poll changed rows and destroy the page in the close callback.** Players can return to
+the pause menu and open another mod before your next script tick. Releasing the page
+immediately gives its rows back to the shared pool of 512. Keep the pause entry registered
+so players can reopen the page with their last values.
+
+For a multi-tab mod, follow the **[advanced settings guide](docs/ui/advanced-settings.md)**.
+It covers sliders and lists, repeated visits while paused, older hosts, failed reads and
+cleanup, and saving edits from C++ or Luau. The example below covers one in-memory switch.
+
+<details>
+<summary><strong>Windows C++20 example — add an Enabled switch and remember it between visits</strong></summary>
+
+Build with the [C++ SDK](docs/sdk-quickstart.md) and [Game UI header](core/include/vise/game_ui.hpp).
+This standalone plugin checks the [Game UI table](docs/ui/c-abi.md) size because older v1
+hosts lack the close callback. It skips registration on those hosts. If you already support
+them, keep your script-tick polling fallback.
+
+```cpp
+#include <vise.hpp>
+#include <vise/game_ui.hpp>
+#include <atomic>
+#include <bit>
+#include <windows.h>
+
+namespace {
+vise_gameui_api_v1 ui{};
+vise_handle_t entry{};
+uint32_t page = 0, row = 0;
+uint32_t last_watched = 0;
+std::atomic<bool> enabled{true};
+
+void release_page()
+{
+    if (page)
+        ui.settings_page_destroy(ui.ctx, page);
+    page = row = 0;
+}
+
+void VISE_CALL closed(void*, uint32_t id)
+{
+    if (id != page)
+        return;
+    int32_t value = 0, changed = 0;
+    if (ui.settings_page_row_poll(ui.ctx, row, &value, nullptr, &changed) == VISE_OK && changed)
+        enabled.store(value != 0);
+    release_page();
+}
+
+bool build_page()
+{
+    if (ui.settings_page_create(ui.ctx, "My Mod", &page) != VISE_OK)
+        return false;
+    uint32_t tab = 0, section = 0;
+    vise_gameui_settings_row_desc_v1 toggle{};
+    toggle.size = sizeof(toggle);
+    toggle.kind = VISE_SETTINGS_ROW_BOOL;
+    toggle.label = "Enabled";
+    toggle.int_value = enabled.load();
+    toggle.int_default = 1;
+    if (ui.settings_page_tab_add(ui.ctx, page, "General", &tab) != VISE_OK ||
+        ui.settings_page_section_add(ui.ctx, tab, "Features", &section) != VISE_OK ||
+        ui.settings_page_row_add(ui.ctx, section, &toggle, &row) != VISE_OK ||
+        ui.on_settings_page_closed(ui.ctx, page, closed, nullptr) != VISE_OK)
+        return false;
+    last_watched = page;
+    return true;
+}
+
+int32_t VISE_CALL selected(void*, vise_handle_t)
+{
+    // Retry an accepted request that never reached the Settings screen.
+    static bool opening = false;
+    if (opening) return 1;
+    opening = true;
+    if ((!page && !build_page()) || ui.settings_page_open(ui.ctx, page) != VISE_OK)
+        release_page();
+    opening = false;
+    return 1;
+}
+} // namespace
+
+VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
+{
+    const vise::Host api(host);
+    if (auto status = api.check(); status != VISE_OK)
+        return status;
+    if (auto status = vise::fill_info(info, "my-mod", "1.0.0", "author"); status != VISE_OK)
+        return status;
+    using GetUI = int (VISE_CALL*)(void*, uint32_t);
+    auto core = GetModuleHandleW(L"vise_core.dll");
+    auto get = core ? std::bit_cast<GetUI>(GetProcAddress(core, "vise_core_get_gameui_api")) : nullptr;
+    if (!api.has_pause_menu() || !get || !get(&ui, sizeof(ui)) || !ui.available ||
+        ui.version != VISE_GAMEUI_API_VERSION ||
+        ui.size < offsetof(vise_gameui_api_v1, on_settings_page_closed) + sizeof(ui.on_settings_page_closed) ||
+        !ui.on_settings_page_closed)
+        return VISE_ERR_NOT_SUPPORTED;
+    return api.register_pause_entry("My Mod", selected, nullptr, nullptr, &entry);
+}
+
+VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
+{
+    vise::Host(host).unregister_pause_entry(entry);
+    // The callback may still be returning after clearing page.
+    if (last_watched)
+        ui.on_settings_page_closed(ui.ctx, last_watched, nullptr, nullptr);
+    release_page();
+}
+```
+
+`VISE_OK` from `settings_page_open` means ViSE accepted the request. The game still
+has to build the screen. If that never happens, there is no close event. Selecting
+the entry again retries the same page without allocating more rows.
+
+To test, switch **Enabled** off, back out to **VISE Plugins**, then reopen **My Mod**
+without resuming gameplay. The switch should still be off. The example stores the value
+in memory. Read `enabled.load()` from your script tick to apply it or save it to disk.
+The close callback runs synchronously on the UI path, so keep script-only work out of it.
+
+</details>
+
+---
+
 ## Building & Testing
 
 **Windows x64 Requirements:** Visual Studio 2022 (`MSVC 19.44+`), CMake `3.24+`.
@@ -576,6 +706,8 @@ cmake --install build/sdk --prefix "C:/path/to/VISE-SDK"
 - [Vehicle Forge Add-on Vehicles](docs/vehicle-addons.md) — Install and spawn custom GLB/glTF vehicles built with Vehicle Forge: startup VFS contract, `vise-vfs` add-on probing, the menu Add-on Vehicles page, and Luau discovery
 - [Luau Mod Starter Pack & Helper Library](scripts/examples/README.md) — [`scripts/lib/`](scripts/lib/) stdlib + all showcase `.luau` mods and hotkeys
 - [Native Game UI Reference (`vise_gameui_api_v1` / `vise.gameui`)](docs/ui/README.md) — Native HUD notices, prompts, pictures, alert pages, pause/settings rows, phone wallpaper/apps, and radio wheel integration
+- [Add native settings to a C++ mod](#add-native-settings-to-a-c-mod) — Register a VISE Plugins entry, open a settings page and read changes while paused
+- [Advanced native settings](docs/ui/advanced-settings.md) — Manage multiple tabs, batch edits, support older hosts and persist settings in C++ or Luau
 - [Game Function Hooks (C ABI 1.6)](docs/hooks.md) — `register_hook` / `unregister_hook`: put a C/C++ detour in front of a game function by its image offset, with expected-byte checks and automatic removal
 - [C++20 Game Function Hook Example](examples/cpp-hook-mod/README.md) — Standalone C++20 `.asi` that hooks the `MISC::GET_GAME_TIMER` handler and counts the game's calls to it
 - [C++20 Native Mod Template](examples/cpp-native-mod/README.md) — Standalone C++20 `.asi` template with `<vise_game.hpp>` and `<vise_natives.hpp>`

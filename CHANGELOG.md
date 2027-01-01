@@ -1,12 +1,21 @@
 # Changelog
 
-All notable changes to **VISE** (Vice Script Engine) are documented in this file.
+All notable changes to **VISE** (VI Script Extender) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
 ## [Unreleased]
+
+### Added
+
+- **Clones and stock entries for add-on packages (`plugins/vise-vfs/`, `core/include/vise/mod_package.hpp`, #625):** `tables.json` takes `clone`: a stock vehicle's register rows (its model, group, and the appearances and presets of its family) or walk entry copied under a new name, with new keys, the vehicle's own sheets and handling id when `sheets` names them, and fields set by the register's own field names (`set`: enum entries, 32-bit numbers, colours, keys). The rows are built into a register fragment at each scan and merged as other packages' fragments are. `packages/<id>/entries/entries.json` (`vise.stock_entries.v1`) names stock entries to serve under new keys: `vise-vfs` reads them from the player's own archives and serves them as `addon/0x<key>.<ext>` from `mods/.vise_cache/entries/`. A key two packages give stays the earlier package's. `entries/` counts as a game-asset directory for the package caps; `enable_stock_entries` turns it off. `vise-bundle.json` lists `table_clone` and `stock_entries`.
+- **Supercar Speedometer example (`scripts/examples/supercar_speedo.luau`):** an arc speedometer with slanted digits and a D / R / N plate, in km/h or mph.
+
+### Changed
+
+- **World Moods example:** moods are now click buttons instead of switches, there are ten of them (including night and morning thunderstorms and a hurricane), and weather is picked from the game's loaded weather list and set directly. Parked cars are no longer thinned with traffic.
 
 ## [1.2.5] - 2026-12-31
 

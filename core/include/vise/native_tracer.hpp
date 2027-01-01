@@ -121,6 +121,9 @@ private:
 
 #if defined(_WIN64) && defined(_MSC_VER)
 bool read_native_trace_memory(const void* source, void* out, std::size_t length) noexcept;
+// Fast SEH-guarded copy for live script-VM call contexts (ctx / args / result)
+// without per-call VirtualQuery() kernel VAD lock contention.
+bool read_native_trace_memory_fast(const void* source, void* out, std::size_t length) noexcept;
 #endif
 
 } // namespace vise::core

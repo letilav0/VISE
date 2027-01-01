@@ -23,6 +23,7 @@ inline constexpr uint64_t flow_pass_node_hash = 0x5649534553544F09ull;
 inline constexpr uint64_t flow_controller_info_hash = 0x5649534553544F0Aull;
 inline constexpr uint64_t flow_finished_count_hash = 0x5649534553544F0Bull;
 inline constexpr uint64_t flow_finished_node_hash = 0x5649534553544F0Cull;
+inline constexpr uint64_t flow_post_node_hash = 0x5649534553544F0Dull;
 
 inline constexpr uint64_t flow_ctl_flag_valid = 1ull << 0;
 inline constexpr uint64_t flow_ctl_flag_running = 1ull << 1;
@@ -60,6 +61,11 @@ constexpr const char* status_name(FlowStatus status) noexcept
     }
     return "unavailable";
 }
+
+// Second return of VISE::_FLOW_POST_NODE: why a post was queued or refused on the spot.
+enum class PostNodeResult : int32_t {
+    queued, node_inactive, busy, saving, runner_paused, not_ready,
+};
 
 enum class Category : uint8_t { Story, Contact, Character, Task };
 constexpr const char* category_name(Category category) noexcept
@@ -496,6 +502,20 @@ struct FlowStatusInfo {
     if (host.invoke_native(flow_pass_node_hash, call) != VISE_OK || call.ctx.return_count < 1u)
         return std::nullopt;
     return call.return_bool();
+}
+
+// Queues one node event {node, kind, port} for the story runner. port is the joaat hash of an
+// output name ("completed" is 0x362E5B2F). Kind 0 completes the node.
+[[nodiscard]] inline std::optional<PostNodeResult> post_node(vise::Host host, uint32_t node,
+                                                             uint32_t port, uint32_t kind = 0u) noexcept
+{
+    vise::NativeCall call{};
+    call.push_u32(node);
+    call.push_u32(port);
+    call.push_u32(kind);
+    if (host.invoke_native(flow_post_node_hash, call) != VISE_OK || call.ctx.return_count < 2u)
+        return std::nullopt;
+    return static_cast<PostNodeResult>(call.return_i32(1u));
 }
 
 struct FlowControllerInfo {

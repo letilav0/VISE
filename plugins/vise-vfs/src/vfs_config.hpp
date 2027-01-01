@@ -23,6 +23,8 @@ struct VfsConfig {
     bool enable_byte_ranges = true;
     // packages/<id>/tables/: shared-table merges served in place of the stock entries.
     bool enable_table_merge = true;
+    // packages/<id>/entries/: stock entries served as new assets under new keys.
+    bool enable_stock_entries = true;
     // Opt-in. When false the fiDevice detour does a single relaxed atomic load.
     bool log_meta_paths = false;
     std::string mods_dir = "mods";
@@ -268,6 +270,8 @@ inline VfsConfig parse_config_text(std::string_view text) {
             cfg.enable_byte_ranges = detail::parse_bool(val, cfg.enable_byte_ranges);
         } else if (key == "enable_table_merge") {
             cfg.enable_table_merge = detail::parse_bool(val, cfg.enable_table_merge);
+        } else if (key == "enable_stock_entries") {
+            cfg.enable_stock_entries = detail::parse_bool(val, cfg.enable_stock_entries);
         } else if (key == "log_meta_paths") {
             cfg.log_meta_paths = detail::parse_bool(val, cfg.log_meta_paths);
         } else if (key == "mods_dir") {

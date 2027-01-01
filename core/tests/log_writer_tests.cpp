@@ -245,10 +245,10 @@ int crash_flush_without_open_file_is_harmless()
 }
 
 #if defined(_WIN32)
-bool raise_fatal_exception_and_catch() noexcept
+bool raise_fatal_exception_and_catch(DWORD code) noexcept
 {
     __try {
-        RaiseException(0xC0000005u, 0, 0, nullptr);
+        RaiseException(code, 0, 0, nullptr);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return true;
     }
@@ -265,7 +265,7 @@ int crash_handler_flushes_before_the_exception_continues()
     CHECK(std::string(LogWriter::crash_stage()) == "plugin-load");
     for (int i = 0; i < 200; ++i)
         w.write_line("INFO", "queued line", false);
-    CHECK(raise_fatal_exception_and_catch());
+    CHECK(raise_fatal_exception_and_catch(EXCEPTION_ACCESS_VIOLATION));
     const std::string text = read_all(path);
     CHECK(count_lines(text) == 202u);
     CHECK(text.find("[STAGE] plugin-load\n") != std::string::npos);
@@ -273,6 +273,31 @@ int crash_handler_flushes_before_the_exception_continues()
     CHECK(text.find("[stage: plugin-load]") != std::string::npos);
     LogWriter::set_crash_stage(nullptr);
     w.close();
+    return 0;
+}
+
+int crash_handler_reports_a_repeated_fault_once()
+{
+    const auto path = temp_log("repeated_fault.log");
+    LogWriter w;
+    LogWriter::install_crash_flush();
+    // Without a file it cannot be reported yet, so the next one has to be.
+    CHECK(raise_fatal_exception_and_catch(EXCEPTION_ILLEGAL_INSTRUCTION));
+    CHECK(w.open(path));
+    for (int i = 0; i < 1000; ++i)
+        CHECK(raise_fatal_exception_and_catch(EXCEPTION_ILLEGAL_INSTRUCTION));
+    CHECK(count_lines(read_all(path)) == 1u);
+    // Another fault at the same address is still reported.
+    for (int i = 0; i < 1000; ++i)
+        CHECK(raise_fatal_exception_and_catch(EXCEPTION_PRIV_INSTRUCTION));
+    // The log goes on behind both lines.
+    w.write_line("INFO", "after", false);
+    w.close();
+    const std::string text = read_all(path);
+    CHECK(count_lines(text) == 3u);
+    CHECK(text.find("[ERROR] vise_core: unhandled exception 0xC000001D at ") == 0u);
+    CHECK(text.find("\n[ERROR] vise_core: unhandled exception 0xC0000096 at ") != std::string::npos);
+    CHECK(text.ends_with("\n[INFO] after\n"));
     return 0;
 }
 #endif
@@ -297,6 +322,7 @@ int main()
     failures += crash_flush_without_open_file_is_harmless();
 #if defined(_WIN32)
     failures += crash_handler_flushes_before_the_exception_continues();
+    failures += crash_handler_reports_a_repeated_fault_once();
 #endif
     if (failures != 0) {
         std::fprintf(stderr, "log_writer_tests: %d failure(s)\n", failures);

@@ -335,12 +335,17 @@ struct UpdateWatermark {
     return false;
 }
 
+// How long the note stays up on the external HUD, loading screen included.
+inline constexpr std::uint64_t kExternalWatermarkMs = 120'000u;
+
 // Live watermark gate. `latest_version` is the display form (no leading v, no +build).
 class UpdateReminderState {
 public:
     void set_enabled(bool enabled) noexcept
     {
-        enabled_.store(enabled, std::memory_order_release);
+        // On both changes: a poll that raced the switch-off may have started the time again.
+        if (enabled_.exchange(enabled, std::memory_order_acq_rel) != enabled)
+            external_since_.store(0u, std::memory_order_release);
     }
 
     [[nodiscard]] bool enabled() const noexcept
@@ -367,6 +372,18 @@ public:
     [[nodiscard]] bool watermark_visible() const noexcept
     {
         return enabled() && checked() && outdated();
+    }
+
+    // The external HUD is a window over the whole game, which costs frame rate for as
+    // long as it is up. So the note goes away there after a while. `now_ms` is not 0.
+    [[nodiscard]] bool watermark_visible_external(std::uint64_t now_ms) noexcept
+    {
+        if (!watermark_visible())
+            return false;
+        std::uint64_t since = 0u;
+        if (external_since_.compare_exchange_strong(since, now_ms, std::memory_order_acq_rel))
+            since = now_ms;
+        return now_ms - since < kExternalWatermarkMs;
     }
 
     [[nodiscard]] std::string watermark_title() const
@@ -421,6 +438,7 @@ public:
         enabled_.store(true, std::memory_order_release);
         checked_.store(false, std::memory_order_release);
         outdated_.store(false, std::memory_order_release);
+        external_since_.store(0u, std::memory_order_release);
         std::lock_guard<std::mutex> lock(version_mu_);
         latest_version_.clear();
     }
@@ -429,6 +447,7 @@ private:
     std::atomic<bool> enabled_{true};
     std::atomic<bool> checked_{false};
     std::atomic<bool> outdated_{false};
+    std::atomic<std::uint64_t> external_since_{0u};
     mutable std::mutex version_mu_{};
     std::string latest_version_{};
 };

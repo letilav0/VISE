@@ -459,6 +459,18 @@ LONG NTAPI fake_next_thread_fail_first(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG
     return status_unsuccessful;
 }
 
+bool g_next_thread_failed = false;
+
+LONG NTAPI fake_next_thread_fail_once(HANDLE process, HANDLE at, ACCESS_MASK access,
+                                      ULONG attributes, ULONG flags, HANDLE* next)
+{
+    if (!g_next_thread_failed) {
+        g_next_thread_failed = true;
+        return status_unsuccessful;
+    }
+    return g_real_next_thread(process, at, access, attributes, flags, next);
+}
+
 // Fails the call after the one that listed the helper, by which time the
 // patcher has suspended it; SuspendThread returns the count from before.
 LONG NTAPI fake_next_thread_fail_after_helper(HANDLE process, HANDLE at, ACCESS_MASK access,
@@ -467,6 +479,7 @@ LONG NTAPI fake_next_thread_fail_after_helper(HANDLE process, HANDLE at, ACCESS_
     if (g_helper_thread_seen) {
         g_helper_suspend_count = SuspendThread(g_helper_thread);
         (void)ResumeThread(g_helper_thread);
+        g_helper_thread_seen = false; // the next pass lists the threads anew
         return status_unsuccessful;
     }
     const LONG status = g_real_next_thread(process, at, access, attributes, flags, next);
@@ -690,6 +703,25 @@ bool test_win64_incomplete_thread_enumeration_refused()
         (void)CloseHandle(helper);
         (void)CloseHandle(stop_event);
         CHECK(wait_status == WAIT_OBJECT_0);
+    }
+
+    // 3. A listing that fails once is repeated: a plugin asks for its hook only once.
+    {
+        CodePage page;
+        CHECK(load_code(page, 0u));
+        auto* target = static_cast<uint8_t*>(page.ptr);
+        NearHook hook;
+        std::string error;
+        {
+            g_next_thread_failed = false;
+            g_fake_next_thread = &fake_next_thread_fail_once;
+            hook_test::IatOverride lookup;
+            CHECK(lookup.install("GetProcAddress", &fake_get_proc_address, g_real_get_proc_address));
+            CHECK(hook.install(target, reinterpret_cast<void*>(&detour_add_100), nullptr,
+                               prologue, 5u, &error));
+        }
+        CHECK(g_next_thread_failed);
+        CHECK(hook.installed());
     }
 
     return true;

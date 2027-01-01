@@ -487,6 +487,244 @@ bool test_pixel_conversion_and_downscale()
     return true;
 }
 
+bool test_convert_and_downscale_dxgi_rows()
+{
+    using vise::core::DevBridgePixelFormat;
+    using vise::core::convert_and_downscale_dxgi_rows_to_rgba8;
+
+    auto abs_diff = [](uint8_t a, uint8_t b) noexcept -> uint8_t {
+        return a >= b ? static_cast<uint8_t>(a - b) : static_cast<uint8_t>(b - a);
+    };
+
+    constexpr uint32_t kSrcW = 1024u;
+    constexpr uint32_t kSrcH = 512u;
+    constexpr uint32_t kDstW = 512u;
+    constexpr uint32_t kDstH = 256u;
+    constexpr uint32_t kPadBytes = 256u;
+
+    auto check_quadrant_px = [&](const std::vector<uint8_t>& rgba,
+                                 uint32_t x, uint32_t y,
+                                 uint8_t er, uint8_t eg, uint8_t eb,
+                                 uint8_t tol) -> bool {
+        const std::size_t off = (static_cast<std::size_t>(y) * kDstW + x) * 4u;
+        CHECK(off + 3u < rgba.size());
+        CHECK(abs_diff(rgba[off + 0u], er) <= tol);
+        CHECK(abs_diff(rgba[off + 1u], eg) <= tol);
+        CHECK(abs_diff(rgba[off + 2u], eb) <= tol);
+        CHECK(rgba[off + 3u] == 255u);
+        return true;
+    };
+
+    // 1. RGBA8_UNORM with non-tight row_pitch padding (sentinel 0xA5 in padding).
+    {
+        const uint32_t pitch = kSrcW * 4u + kPadBytes;
+        std::vector<uint8_t> buf(static_cast<std::size_t>(pitch) * kSrcH, 0xA5u);
+        for (uint32_t y = 0u; y < kSrcH; ++y) {
+            uint8_t* row = buf.data() + static_cast<std::size_t>(y) * pitch;
+            for (uint32_t x = 0u; x < kSrcW; ++x) {
+                uint8_t* p = row + static_cast<std::size_t>(x) * 4u;
+                if (y < kSrcH / 2u && x < kSrcW / 2u) {
+                    p[0] = 220u; p[1] = 40u; p[2] = 30u; p[3] = 10u;
+                } else if (y < kSrcH / 2u) {
+                    p[0] = 20u; p[1] = 210u; p[2] = 50u; p[3] = 128u;
+                } else if (x < kSrcW / 2u) {
+                    p[0] = 30u; p[1] = 60u; p[2] = 240u; p[3] = 0u;
+                } else {
+                    p[0] = 180u; p[1] = 180u; p[2] = 180u; p[3] = 255u;
+                }
+            }
+        }
+        std::vector<uint8_t> out;
+        CHECK(convert_and_downscale_dxgi_rows_to_rgba8(
+            buf.data(), buf.size(), kSrcW, kSrcH, pitch,
+            DevBridgePixelFormat::rgba8_unorm, kDstW, kDstH, out));
+        CHECK(out.size() == static_cast<std::size_t>(kDstW) * kDstH * 4u);
+        CHECK(check_quadrant_px(out, 64u, 32u, 220u, 40u, 30u, 0u));
+        CHECK(check_quadrant_px(out, 384u, 32u, 20u, 210u, 50u, 0u));
+        CHECK(check_quadrant_px(out, 64u, 192u, 30u, 60u, 240u, 0u));
+        CHECK(check_quadrant_px(out, 384u, 192u, 180u, 180u, 180u, 0u));
+    }
+
+    // 2. BGRA8_UNORM with non-tight row_pitch padding.
+    {
+        const uint32_t pitch = kSrcW * 4u + kPadBytes;
+        std::vector<uint8_t> buf(static_cast<std::size_t>(pitch) * kSrcH, 0x5Au);
+        for (uint32_t y = 0u; y < kSrcH; ++y) {
+            uint8_t* row = buf.data() + static_cast<std::size_t>(y) * pitch;
+            for (uint32_t x = 0u; x < kSrcW; ++x) {
+                uint8_t* p = row + static_cast<std::size_t>(x) * 4u;
+                if (y < kSrcH / 2u && x < kSrcW / 2u) {
+                    p[0] = 30u; p[1] = 40u; p[2] = 220u; p[3] = 0u;
+                } else if (y < kSrcH / 2u) {
+                    p[0] = 50u; p[1] = 210u; p[2] = 20u; p[3] = 64u;
+                } else if (x < kSrcW / 2u) {
+                    p[0] = 240u; p[1] = 60u; p[2] = 30u; p[3] = 192u;
+                } else {
+                    p[0] = 10u; p[1] = 120u; p[2] = 230u; p[3] = 255u;
+                }
+            }
+        }
+        std::vector<uint8_t> out;
+        CHECK(convert_and_downscale_dxgi_rows_to_rgba8(
+            buf.data(), buf.size(), kSrcW, kSrcH, pitch,
+            DevBridgePixelFormat::bgra8_unorm, kDstW, kDstH, out));
+        CHECK(out.size() == static_cast<std::size_t>(kDstW) * kDstH * 4u);
+        CHECK(check_quadrant_px(out, 64u, 32u, 220u, 40u, 30u, 0u));
+        CHECK(check_quadrant_px(out, 384u, 32u, 20u, 210u, 50u, 0u));
+        CHECK(check_quadrant_px(out, 64u, 192u, 30u, 60u, 240u, 0u));
+        CHECK(check_quadrant_px(out, 384u, 192u, 230u, 120u, 10u, 0u));
+    }
+
+    // 3. R10G10B10A2_UNORM with non-tight row_pitch padding.
+    {
+        auto pack_r10 = [](uint32_t r10, uint32_t g10, uint32_t b10, uint32_t a2) noexcept {
+            return (r10 & 0x3FFu) | ((g10 & 0x3FFu) << 10u) |
+                   ((b10 & 0x3FFu) << 20u) | ((a2 & 0x3u) << 30u);
+        };
+        const uint32_t pitch = kSrcW * 4u + kPadBytes;
+        std::vector<uint8_t> buf(static_cast<std::size_t>(pitch) * kSrcH, 0xFFu);
+        for (uint32_t y = 0u; y < kSrcH; ++y) {
+            uint8_t* row = buf.data() + static_cast<std::size_t>(y) * pitch;
+            for (uint32_t x = 0u; x < kSrcW; ++x) {
+                uint32_t packed = 0u;
+                if (y < kSrcH / 2u && x < kSrcW / 2u) {
+                    packed = pack_r10(1023u, 512u, 0u, 0u);
+                } else if (y < kSrcH / 2u) {
+                    packed = pack_r10(0u, 1023u, 256u, 3u);
+                } else if (x < kSrcW / 2u) {
+                    packed = pack_r10(768u, 256u, 1023u, 1u);
+                } else {
+                    packed = pack_r10(511u, 511u, 511u, 2u);
+                }
+                std::memcpy(row + static_cast<std::size_t>(x) * 4u, &packed, sizeof(packed));
+            }
+        }
+        std::vector<uint8_t> out;
+        CHECK(convert_and_downscale_dxgi_rows_to_rgba8(
+            buf.data(), buf.size(), kSrcW, kSrcH, pitch,
+            DevBridgePixelFormat::r10g10b10a2_unorm, kDstW, kDstH, out));
+        CHECK(out.size() == static_cast<std::size_t>(kDstW) * kDstH * 4u);
+        CHECK(check_quadrant_px(out, 64u, 32u, 255u, 128u, 0u, 0u));
+        CHECK(check_quadrant_px(out, 384u, 32u, 0u, 255u, 64u, 0u));
+        CHECK(check_quadrant_px(out, 64u, 192u, 191u, 64u, 255u, 0u));
+        CHECK(check_quadrant_px(out, 384u, 192u, 127u, 127u, 127u, 0u));
+    }
+
+    // 4. R16G16B16A16_FLOAT (HDR + non-tight row_pitch + negative/NaN clamping).
+    {
+        // IEEE 754 binary16 bit patterns:
+        // 0.0f = 0x0000 -> 0; 1.0f = 0x3C00 -> Reinhard 0.5 -> sRGB ~188;
+        // 4.0f = 0x4400 -> Reinhard 0.8 -> sRGB ~231; -1.0f = 0xBC00 -> 0; NaN = 0x7E00 -> 0.
+        constexpr uint16_t kHalfZero = 0x0000u;
+        constexpr uint16_t kHalfOne  = 0x3C00u;
+        constexpr uint16_t kHalfFour = 0x4400u;
+        constexpr uint16_t kHalfNeg  = 0xBC00u;
+        constexpr uint16_t kHalfNaN  = 0x7E00u;
+
+        const uint32_t pitch = kSrcW * 8u + kPadBytes;
+        std::vector<uint8_t> buf(static_cast<std::size_t>(pitch) * kSrcH, 0xCCu);
+        for (uint32_t y = 0u; y < kSrcH; ++y) {
+            uint8_t* row = buf.data() + static_cast<std::size_t>(y) * pitch;
+            for (uint32_t x = 0u; x < kSrcW; ++x) {
+                uint16_t h[4]{kHalfZero, kHalfZero, kHalfZero, kHalfOne};
+                if (y < kSrcH / 2u && x < kSrcW / 2u) {
+                    h[0] = kHalfOne; h[1] = kHalfZero; h[2] = kHalfFour;
+                } else if (y < kSrcH / 2u) {
+                    h[0] = kHalfFour; h[1] = kHalfOne; h[2] = kHalfZero;
+                } else if (x < kSrcW / 2u) {
+                    h[0] = kHalfNeg; h[1] = kHalfNaN; h[2] = kHalfOne;
+                } else {
+                    h[0] = kHalfOne; h[1] = kHalfOne; h[2] = kHalfOne;
+                }
+                std::memcpy(row + static_cast<std::size_t>(x) * 8u, h, sizeof(h));
+            }
+        }
+        std::vector<uint8_t> out;
+        CHECK(convert_and_downscale_dxgi_rows_to_rgba8(
+            buf.data(), buf.size(), kSrcW, kSrcH, pitch,
+            DevBridgePixelFormat::r16g16b16a16_float, kDstW, kDstH, out));
+        CHECK(out.size() == static_cast<std::size_t>(kDstW) * kDstH * 4u);
+        CHECK(check_quadrant_px(out, 64u, 32u, 188u, 0u, 231u, 1u));
+        CHECK(check_quadrant_px(out, 384u, 32u, 231u, 188u, 0u, 1u));
+        CHECK(check_quadrant_px(out, 64u, 192u, 0u, 0u, 188u, 1u));
+        CHECK(check_quadrant_px(out, 384u, 192u, 188u, 188u, 188u, 1u));
+    }
+
+    // 5. 2x2 stratified box-filter averaging accuracy (alternating columns 40 and 200 -> ~120).
+    {
+        constexpr uint32_t kBoxSrcW = 16u;
+        constexpr uint32_t kBoxSrcH = 16u;
+        const uint32_t pitch = kBoxSrcW * 4u + 64u;
+        std::vector<uint8_t> buf(static_cast<std::size_t>(pitch) * kBoxSrcH, 0u);
+        for (uint32_t y = 0u; y < kBoxSrcH; ++y) {
+            uint8_t* row = buf.data() + static_cast<std::size_t>(y) * pitch;
+            for (uint32_t x = 0u; x < kBoxSrcW; ++x) {
+                const uint8_t v = ((x & 1u) == 0u) ? 40u : 200u;
+                row[x * 4u + 0u] = v;
+                row[x * 4u + 1u] = v;
+                row[x * 4u + 2u] = v;
+                row[x * 4u + 3u] = 128u;
+            }
+        }
+        std::vector<uint8_t> out;
+        CHECK(convert_and_downscale_dxgi_rows_to_rgba8(
+            buf.data(), buf.size(), kBoxSrcW, kBoxSrcH, pitch,
+            DevBridgePixelFormat::rgba8_unorm, 8u, 8u, out));
+        CHECK(out.size() == 8u * 8u * 4u);
+        CHECK(out[0] == 120u && out[1] == 120u && out[2] == 120u && out[3] == 255u);
+    }
+
+    // 6. Boundary, zero-dimension, out-of-range extent, pitch, and truncated-buffer rejections.
+    {
+        std::vector<uint8_t> small_buf(64u * 4u, 0x7Fu);
+        std::vector<uint8_t> out(16u, 0xEEu);
+
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            nullptr, small_buf.size(), 4u, 4u, 16u, DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        CHECK(out.empty());
+
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 0u, 4u, 16u, DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 0u, 16u, DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 4u, 16u, DevBridgePixelFormat::rgba8_unorm, 0u, 2u, out));
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 4u, 16u, DevBridgePixelFormat::rgba8_unorm, 2u, 0u, out));
+
+        // Out-of-bounds extents (> 16384).
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 16385u, 1u, 16385u * 4u,
+            DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 4u, 16u,
+            DevBridgePixelFormat::rgba8_unorm, 16385u, 2u, out));
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 4u, 16u,
+            DevBridgePixelFormat::rgba8_unorm, 2u, 16385u, out));
+
+        // row_pitch smaller than width * bpp (4 bpp and 8 bpp).
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 4u, 15u,
+            DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), small_buf.size(), 4u, 4u, 16u,
+            DevBridgePixelFormat::r16g16b16a16_float, 2u, 2u, out));
+
+        // Insufficient src_bytes: needed = (4 - 1) * 32 + 16 = 112.
+        CHECK(!convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), 111u, 4u, 4u, 32u,
+            DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        // Exact minimum needed_bytes (last row unpadded) must succeed.
+        CHECK(convert_and_downscale_dxgi_rows_to_rgba8(
+            small_buf.data(), 112u, 4u, 4u, 32u,
+            DevBridgePixelFormat::rgba8_unorm, 2u, 2u, out));
+        CHECK(out.size() == 2u * 2u * 4u);
+    }
+
+    return true;
+}
+
 // Mock Luau C ABI state for offline HTTP server tests.
 struct MockLuauState {
     std::string last_code;
@@ -959,6 +1197,7 @@ int main()
         test_config_and_env_overrides() &&
         test_checksums_and_png_encoder() &&
         test_pixel_conversion_and_downscale() &&
+        test_convert_and_downscale_dxgi_rows() &&
         test_loopback_rejection_and_http_endpoints() &&
         test_bearer_auth_401() &&
         test_duplicate_content_length_and_early_auth();

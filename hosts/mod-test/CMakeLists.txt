@@ -133,6 +133,26 @@ if(BUILD_TESTING AND TARGET vise_luau_plugin)
     )
     set_tests_properties(vise.offline.luau_example.world_moods PROPERTIES TIMEOUT 60)
 
+    # scripts/examples/supercar_speedo.luau, run after test stand-ins that record what it draws.
+    set(_vise_speedo_dir "${CMAKE_CURRENT_BINARY_DIR}/supercar_speedo")
+    file(COPY "${PROJECT_SOURCE_DIR}/tests/luau-lib/supercar_speedo/tests"
+      DESTINATION "${_vise_speedo_dir}")
+    file(READ "${PROJECT_SOURCE_DIR}/tests/luau-lib/supercar_speedo/stand_ins.luau" _vise_speedo_stubs)
+    file(READ "${PROJECT_SOURCE_DIR}/scripts/examples/supercar_speedo.luau" _vise_speedo_script)
+    file(WRITE "${_vise_speedo_dir}/supercar_speedo.luau"
+      "${_vise_speedo_stubs}${_vise_speedo_script}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${PROJECT_SOURCE_DIR}/tests/luau-lib/supercar_speedo/stand_ins.luau"
+      "${PROJECT_SOURCE_DIR}/tests/luau-lib/supercar_speedo/tests/speedo.test.luau"
+      "${PROJECT_SOURCE_DIR}/scripts/examples/supercar_speedo.luau")
+    add_test(
+      NAME vise.offline.luau_example.supercar_speedo
+      COMMAND "$<TARGET_FILE:vise_mod_test>" "${_vise_speedo_dir}"
+      --lib "${PROJECT_SOURCE_DIR}/scripts/lib"
+      --natives "${PROJECT_SOURCE_DIR}/profiles/natives.1.0.2.1.json"
+    )
+    set_tests_properties(vise.offline.luau_example.supercar_speedo PROPERTIES TIMEOUT 60)
+
     add_test(
         NAME vise.offline.luau_lib.devbridge_shop
         COMMAND "$<TARGET_FILE:vise_mod_test>"

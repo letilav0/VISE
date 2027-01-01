@@ -193,6 +193,7 @@ packages/<id>/tables/
 | `register` | A register fragment (`S21REG01`: blocks, records, fixups). Its records are added after the register's own, its blocks are laid out one block per type, and every pointer is rewritten. |
 | `parts` | Rows for one list each. `table` is `models`, `rims` or `handling` (a `S21PSIN1` append fragment: blocks, fixups, arrays grown at their block's end, arrays moved to it), `walk` (one 16-byte entry, name first; the list stays sorted and a name it has already is left alone), `rig` (bytes inserted before the `RBF0` end mark) or `tints` (see below). The same part from two packages is merged once. |
 | `diffs` | `S21DIFF1` files: the stock entry's size and FNV-1a, then the byte changes. `entry` is `0x` and 16 hex digits, or one of the table names below; `ext` (default `zmt`) is the entry's file extension. For an entry that is not a table, `file` is the title archive holding it (relative to the game folder, `.rpf`) and `archive` the key of the nested archive inside it, when it is in one (`0x` and 16 hex digits). A table's archive is known, so it takes neither. Diffs of one entry that name different places: the first place whose stock entry reads is used and the others are skipped (archive names compare without case on Windows). |
+| `clone` | Rows copied from a stock vehicle, built at each scan from the stock table (see [clones](#clones-clone)). |
 | `note`, `description` | Optional text, ignored. |
 
 Paths are relative to `tables/`: `/` or `\`, no `:`, `.` or `..` segment, at most 250 bytes, not reached through a link. Each data file is at most 64 MiB; each list holds at most 256 items.
@@ -239,6 +240,61 @@ One summary line per scan, the merged tables, then one line per skip (at most 64
 
 The file formats and the merges are those of the builder of s21carloader by S21 (`S21DIFF1`, `S21REG01`, `S21PSIN1`; MIT, see [its notice](../../docs/licenses/s21carloader.txt)), ported to C++ in `src/table_merge.hpp`. Reading the title's archives is a port of the reading half of vicerpf-core 0.2.1 by Ethan Aldrich, as bundled with that builder (MIT, see [its notice](../../docs/licenses/vicerpf-core.txt)), in `src/rpf9.hpp`. A car made for s21carloader has the same files: its `register`, its `parts` (same table names) and its name go in `register`, `parts` and `vehicles`. Its grafts and `S21PTCH1` patches are not covered: a graft is a new archive entry (some are built from a stock entry with `S21DIFF1` and a `like` / `from` entry), and such a diff does not belong in `diffs`, which replaces the stock entry it names. A new entry goes in `stream/`.
 
+#### Clones (`clone`)
+
+A vehicle that has the rows of a stock vehicle, apart from its name and a few fields, does not have to ship a register fragment or a walk entry: `clone` builds them from the stock table at each scan.
+
+```json
+"clone": [
+  { "table": "register", "from": "akane", "as": "mycar",
+    "set": { "vehicleClass": "VC_SPORT", "paint": [200, 30, 30] },
+    "sheets": ["vehicleinfostr", "hullinfo", "handlinginfo"] },
+  { "table": "walk", "from": "akane", "as": "mycar" }
+]
+```
+
+| Key | Meaning |
+| :--- | :--- |
+| `table` | `register` or `walk`. |
+| `from`, `as` | The stock vehicle and the new one: model names, 1 to 15 lowercase letters, digits or `_`, not the same. One `as` per table and manifest. |
+| `set` | Register only. Fields by the register's own field names (case as in the register), at most 64: an enum field takes an entry name, a 32-bit number field a whole number, a colour field `[red, green, blue]`, a key field a name (joaat of it lowercased) or `0x` and 8 hex digits. Each is set on the copied appearances and model where they have the field; a name neither has fails the clone, as does a field the clone writes itself (row keys, family links, the name, the handling id with `sheets`). |
+| `sheets` | Register only. The donor's sheets (`vehicleinfostr`, `hullinfo`, `handlinginfo`) the new vehicle has its own of: the model then names `<as>_<sheet>` instead of `<from>/<sheet>`, and with `handlinginfo` its rows name the handling id `as`. A sheet not named stays the donor's. The sheets themselves go in `stream/` or `entries/`. |
+| `note` | Optional text, ignored. |
+
+- **Register.** The copy is the donor's group, the appearances and presets of its family and its model, with its name and its dependency keys. The copies get new keys: joaat of `<as>_<8 hex digits of the donor key>`, then with `_1`, `_2`... while the key is taken in the register or by another clone. The group, presets and model name `as`. Whatever else the rows point at stays shared with the donor. The copy is built from the stock register with the diffs applied, as a register fragment, and is merged as the packages' fragments are, in package order (a package's clones after its own `register`). The register's layout (row sizes, field types at the offsets used) is checked first: a register of another game version fails the clone alone. A donor with more than one group or model row, or a name the register or a package's own `register` has already, fails it too; the new keys avoid those of the packages' own fragments as well.
+- **Walk.** The donor's entry under the name `as`, merged as a `walk` part.
+- A name cloned by two packages: the earlier package keeps it, the later clone is skipped (`'mycar' is cloned by aaa already`).
+
+### Stock entries under new keys (`packages/<id>/entries/`)
+
+A vehicle often reuses a stock model or sheet under a key of its own (a sheet named `mycar_hullinfo`, say). Shipping that copy means shipping the game's bytes. `entries/entries.json` names the stock entry instead, and `vise-vfs` serves the player's own copy under the new key:
+
+```json
+{
+  "schema": "vise.stock_entries.v1",
+  "description": "optional",
+  "entries": [
+    { "key": "0x0123456789abcdef", "ext": "zmt", "from": "0x89abcdef01234567", "file": "packs.rpf", "archive": "0x323df7ea46ec4c21", "note": "optional" }
+  ]
+}
+```
+
+| Key | Meaning |
+| :--- | :--- |
+| `key` | The new key: `0x` and 16 hex digits, not `from`, once per manifest. |
+| `ext` | The entry's file extension, 1 to 8 lowercase letters or digits. The stock entry must be of that type. |
+| `from` | The stock entry's key. |
+| `file` | The title archive holding it, relative to the game folder (`.rpf`). |
+| `archive` | The key of the nested archive inside `file` holding it, when it is in one. |
+
+At most 256 entries per manifest, a manifest of at most 1 MiB, and 512 MiB of entries in all. The stock entries are read as [shared tables](#shared-tables-packagesidtables) read theirs, by the companion `vise_table_merge.dll` (`vise_table_merge_run_v2`; a helper without that export serves none, with one log line), written to `mods/.vise_cache/entries/addon/0x<key>.<ext>` and served as new assets by number, after the merged tables and before the packages' `stream/` folders. A key two packages give stays the earlier package's (`(load_order, id)`); an entry that cannot be read, or is of another type than `ext`, is skipped with one log line. Live Rescan rebuilds the folder. `enable_stock_entries = false` turns it off.
+
+One summary line per scan, then one line per skip:
+
+```text
+[vise-vfs] stock entries (<scan>): <n> added, <n> skipped, <bytes> bytes from <n> manifest(s)
+```
+
 ## Configuration (`vise-vfs.ini`)
 
 Optional INI placed in the runner directory (or `plugins/vise-vfs.ini`):
@@ -255,6 +311,7 @@ allow_rpf_overrides = true
 max_files = 65536
 enable_byte_ranges = true
 enable_table_merge = true
+enable_stock_entries = true
 ```
 
 ## In-Game Controls (`vise-menu.asi`)

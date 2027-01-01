@@ -106,6 +106,8 @@ Package support is advertised by the bundle manifest, not by the version string:
   | `addon_by_key` | vise-vfs registers `stream/**/addon/0x<16 hex>.<ext>` under that 64-bit key |
   | `needs` | vise-vfs reads `<file>.needs` beside a loose `.zft`, `.zdr` or `.zdd` |
   | `table_merge` | vise-vfs merges `packages/<id>/tables/tables.json` (`vise.table_merge.v1`) rows into the shared tables |
+  | `table_clone` | `tables.json` also takes `clone`: a stock vehicle's register rows or walk entry copied under a new name |
+  | `stock_entries` | vise-vfs serves `packages/<id>/entries/entries.json` (`vise.stock_entries.v1`): stock entries under new keys |
 
   A tool that writes a package for one of these checks the entry, not the version: a runtime without it ignores the files. Where an older form serves the same content (a whole loose file in `stream/` or `overrides/` for an entry of an archive), the tool writes that; otherwise it refuses the install and asks for a runtime that lists the entry. Byte ranges over an archive itself (`.rpf`) have no older form: `stream/` does not accept `.rpf` files.
 - Unknown `features` entries must be ignored; the list is additive across releases, and old consumers that do not read it keep working.
@@ -156,6 +158,7 @@ VISE attaches on Windows through the runner directory's `xinput1_4.dll` proxy. A
 │   │   ├── patches/                # Layered .vpatch.json (+ optional preset.json)
 │   │   ├── ranges/                 # Byte ranges over title files (ranges.json + data files)
 │   │   ├── tables/                 # Shared-table merges for add-on vehicles (tables.json + diffs, fragments, parts)
+│   │   ├── entries/                # Stock entries under new keys (entries.json)
 │   │   └── overrides/              # Layer 1 loose mount overrides (common/, platform/, ...)
 │   └── .disabled/<id>/             # Disabled package (atomic whole-directory toggle)
 └── mods/
@@ -184,6 +187,7 @@ packages/<id>/
   patches/*              # layered .vpatch.json + optional preset.json (loaded by vise-vfs)
   ranges/*               # ranges.json + data files: byte ranges over title files (loaded by vise-vfs)
   tables/*               # tables.json + diffs, fragments, parts: shared-table merges (loaded by vise-vfs)
+  entries/entries.json   # stock entries served under new keys (loaded by vise-vfs)
   overrides/*            # Layer 1 loose mount overrides (loaded by vise-vfs)
 ```
 
@@ -217,11 +221,11 @@ Runtime rules a launcher can rely on:
 
 - **One optional entry script per package.** Every other `.luau` in the package is a module. `require("@/core")` resolves `<package>/scripts/lib/core.luau`; bare `require("name")` still resolves the shared `scripts/lib`. Packages that omit `entry` are skipped silently by Luau (0 script slots, 0 warnings, never shadow flat `scripts/<id>.luau`).
 - **Identity and storage.** Logs and tracebacks use `<id>/<entry>`; `vise.storage` uses `scripts/.data/<id>.json`, not the entry stem. Scripts see a read-only `vise.mod = { id, name, version, entry }`.
-- **Direct game-asset loading (zero duplication).** `vise-vfs` loads active `packages/<id>/{overrides,stream,patches,ranges,tables}` directly (startup and live Rescan), and `vise-textures` loads active `packages/<id>/textures/**/*.dgtex`. Loose files in `mods/` (`mods/<mount>/`, `mods/stream/`, `mods/textures/`) always take precedence over packages, while packages resolve by `(load_order, id)`. Patch caches (`.vise_cache/`) and preset state (`.vise_presets.json`) are created on demand strictly under `mods/` so packages stay read-only. Byte ranges (`ranges/ranges.json`) are the one place where later packages win: where two packages' ranges overlap, the later package in `(load_order, id)` order wins, as later patches do. See [`plugins/vise-vfs/README.md`](../plugins/vise-vfs/README.md#byte-ranges-packagesidranges).
+- **Direct game-asset loading (zero duplication).** `vise-vfs` loads active `packages/<id>/{overrides,stream,patches,ranges,tables,entries}` directly (startup and live Rescan), and `vise-textures` loads active `packages/<id>/textures/**/*.dgtex`. Loose files in `mods/` (`mods/<mount>/`, `mods/stream/`, `mods/textures/`) always take precedence over packages, while packages resolve by `(load_order, id)`. Patch caches (`.vise_cache/`) and preset state (`.vise_presets.json`) are created on demand strictly under `mods/` so packages stay read-only. Byte ranges (`ranges/ranges.json`) are the one place where later packages win: where two packages' ranges overlap, the later package in `(load_order, id)` order wins, as later patches do. See [`plugins/vise-vfs/README.md`](../plugins/vise-vfs/README.md#byte-ranges-packagesidranges).
 - **Load order.** Flat `plugins/*.asi` load first, exactly as today. Declared package natives then load sorted by `(load_order, id, package-relative path)`. A flat file with the same filename as a declared package native is skipped and the package wins (one log line). Luau entries load after flat scripts.
 - **Disabled and invalid packages.** `packages/.disabled/` is never loaded by core, Luau, `vise-vfs`, or `vise-textures`. If both `packages/<id>/` and `packages/.disabled/<id>/` are valid, the active copy loads and the disabled copy is logged as shadowed. A bad manifest, symlinked package directory, or over-cap package is skipped with one log line and does not affect other packages.
-- **Slots & two-tier caps.** A package with a Luau `entry` counts as one `max_scripts` slot (asset-only/native-only packages use zero). Core payload (`scripts/`, `assets/`, `plugins/`, root) is capped at 256 files / 32 MiB; game-asset subsystem dirs (`stream/`, `textures/`, `patches/`, `overrides/`, `ranges/`, `tables/`) allow up to 4,096 files / 2 GiB.
-- **Hot reload.** The entry plus `scripts/lib/**/*.luau` reload with the same 250 ms two-snapshot, last-good rules as flat scripts; edits under `stream/`, `textures/`, `patches/`, `overrides/`, `ranges/`, or `tables/` are ignored by Luau hot-reload polling. Discovery is a startup snapshot for Luau/natives/textures: adding or enabling a package folder needs a restart (or a new watch session in an offline host), while `vise-vfs` refreshes package VFS/stream/patch/range roots on live Rescan. Removing a running package folder or moving it to `packages/.disabled/` unloads its Luau entry after two matching snapshots without a restart; already-loaded package natives stay loaded until restart.
+- **Slots & two-tier caps.** A package with a Luau `entry` counts as one `max_scripts` slot (asset-only/native-only packages use zero). Core payload (`scripts/`, `assets/`, `plugins/`, root) is capped at 256 files / 32 MiB; game-asset subsystem dirs (`stream/`, `textures/`, `patches/`, `overrides/`, `ranges/`, `tables/`, `entries/`) allow up to 4,096 files / 2 GiB.
+- **Hot reload.** The entry plus `scripts/lib/**/*.luau` reload with the same 250 ms two-snapshot, last-good rules as flat scripts; edits under `stream/`, `textures/`, `patches/`, `overrides/`, `ranges/`, `tables/`, or `entries/` are ignored by Luau hot-reload polling. Discovery is a startup snapshot for Luau/natives/textures: adding or enabling a package folder needs a restart (or a new watch session in an offline host), while `vise-vfs` refreshes package VFS/stream/patch/range roots on live Rescan. Removing a running package folder or moving it to `packages/.disabled/` unloads its Luau entry after two matching snapshots without a restart; already-loaded package natives stay loaded until restart.
 - **Coexistence.** Flat `scripts/`, `plugins/`, and `mods/` behavior is unchanged. Packages are manifest-gated, so old runtimes that do not scan `packages/` simply ignore them. A package-only install may omit flat `scripts/` and `mods/` when `packages/` exists; an existing `scripts` path that is not a directory is still rejected.
 
 ### Launcher Trust Note: Packages Can Contain Native Code

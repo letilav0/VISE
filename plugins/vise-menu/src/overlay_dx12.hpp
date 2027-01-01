@@ -87,6 +87,14 @@ private:
     std::unique_ptr<art::PreviewCache> pictures_;
     std::uint32_t picture_canvas_ = 0;
     std::uint64_t picture_shown_ = 0;
+    std::uint32_t picture_shown_preset_ = 0;
+    std::uint32_t picture_shown_rev_ = 0;
+    std::uint32_t studio_curtain_canvas_ = 0;
+    std::uint32_t studio_curtain_rev_ = 0;
+    std::uint32_t studio_curtain_w_ = 0;
+    std::uint32_t studio_curtain_h_ = 0;
+    std::uint32_t studio_thumb_canvas_ = 0;
+    std::uint32_t studio_thumb_rev_ = 0;
 };
 
 } // namespace vise_menu

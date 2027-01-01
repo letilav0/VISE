@@ -340,7 +340,8 @@ bool take(Import& import, const Import& found, std::atomic<Fn>& target, void* fu
 HMODULE find_runner() noexcept {
     for (const wchar_t* const name : {L"hustler_game.dll", L"tequila_native.dll",
                                      L"darner_native.dll", L"suspect_native.dll",
-                                     L"clancy_native.dll", L"bloody.dll"}) {
+                                     L"clancy_native.dll", L"bloody.dll",
+                                     L"vesper_engine.dll"}) {
         if (const HMODULE module = GetModuleHandleW(name)) {
             return module;
         }

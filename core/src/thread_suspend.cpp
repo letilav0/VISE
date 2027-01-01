@@ -80,8 +80,23 @@ bool not_started(HANDLE thread) noexcept
 
 } // namespace
 
+// While the game boots, threads start and end so fast that one pass can miss.
+// A plugin asks for its hook only once, so keep trying before giving up.
+constexpr ULONGLONG suspend_retry_ms = 1000u;
+
 // false: a thread could not be listed or suspended; none is left suspended.
 bool OtherThreadsSuspended::suspend() noexcept
+{
+    const ULONGLONG start = GetTickCount64();
+    while (!suspend_once()) {
+        if (GetTickCount64() - start >= suspend_retry_ms)
+            return false;
+        Sleep(5);
+    }
+    return true;
+}
+
+bool OtherThreadsSuspended::suspend_once() noexcept
 {
     const DWORD pid = GetCurrentProcessId();
     const DWORD self = GetCurrentThreadId();

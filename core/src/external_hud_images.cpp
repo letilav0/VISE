@@ -28,6 +28,7 @@ struct Store
     std::mutex mutex;
     std::vector<std::filesystem::path> roots;
     std::map<std::filesystem::path, Image> files;
+    std::map<uint32_t, Image> canvases, retired, expiring;
     Image atlas;
     uint32_t next_id = 1;
     size_t bytes = 0;
@@ -43,8 +44,12 @@ void external_hud_set_asset_roots(const std::vector<std::filesystem::path> &root
     auto &s = store();
     std::lock_guard lock(s.mutex);
     s.roots = roots;
+    for (const auto &[path, file] : s.files)
+    {
+        (void)path;
+        s.bytes -= file.pixels.size();
+    }
     s.files.clear();
-    s.bytes = s.atlas.pixels.size();
 }
 uint32_t external_hud_load_image(const char *path) noexcept
 {
@@ -95,7 +100,12 @@ uint32_t external_hud_load_image(const char *path) noexcept
             return 0;
         const size_t bytes = static_cast<size_t>(w) * h * 4u;
         if (bytes > max_bytes - s.bytes)
+        {
+            // Canvases give their memory back, so this file may fit later.
+            if (!s.canvases.empty() || !s.retired.empty() || !s.expiring.empty())
+                s.files.erase(target);
             return 0;
+        }
         ComPtr<IWICFormatConverter> converter;
         if (FAILED(factory->CreateFormatConverter(&converter)) ||
             FAILED(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA,
@@ -153,6 +163,79 @@ uint32_t external_hud_atlas_id() noexcept
     std::lock_guard lock(s.mutex);
     return s.atlas.id;
 }
+void external_hud_begin_canvas_frame() noexcept
+{
+    auto &s = store();
+    std::lock_guard lock(s.mutex);
+    for (const auto &[id, canvas] : s.expiring)
+    {
+        (void)id;
+        s.bytes -= canvas.pixels.size();
+    }
+    s.expiring.clear();
+    s.expiring.swap(s.retired);
+}
+uint32_t external_hud_create_canvas(uint32_t w, uint32_t h) noexcept
+{
+    if (!validate_live_canvas_dimensions(w, h))
+        return 0;
+    try
+    {
+        auto &s = store();
+        std::lock_guard lock(s.mutex);
+        const size_t bytes = static_cast<size_t>(w) * h * 4u;
+        if (s.canvases.size() >= kMaxLiveCanvases || bytes > max_bytes - s.bytes ||
+            s.next_id >= kExternalCanvasIdBit)
+            return 0;
+        Image canvas;
+        canvas.id = s.next_id | kExternalCanvasIdBit;
+        canvas.w = w;
+        canvas.h = h;
+        canvas.pixels.assign(bytes, 0u);
+        const uint32_t id = canvas.id;
+        if (!s.canvases.emplace(id, std::move(canvas)).second)
+            return 0;
+        s.bytes += bytes;
+        ++s.next_id;
+        return id;
+    }
+    catch (...)
+    {
+        return 0;
+    }
+}
+bool external_hud_update_canvas(uint32_t id, const uint8_t *rgba, size_t byte_len,
+                                uint32_t stride_bytes) noexcept
+{
+    if (!rgba)
+        return false;
+    auto &s = store();
+    std::lock_guard lock(s.mutex);
+    const auto it = s.canvases.find(id);
+    if (it == s.canvases.end())
+        return false;
+    auto &canvas = it->second;
+    uint32_t stride = 0;
+    if (!validate_live_canvas_update(canvas.w, canvas.h, byte_len, stride_bytes, stride))
+        return false;
+    const size_t row = static_cast<size_t>(canvas.w) * 4u;
+    for (uint32_t y = 0; y < canvas.h; ++y)
+        std::memcpy(canvas.pixels.data() + y * row, rgba + static_cast<size_t>(y) * stride, row);
+    ++canvas.revision;
+    return true;
+}
+bool external_hud_has_canvas(uint32_t id) noexcept
+{
+    auto &s = store();
+    std::lock_guard lock(s.mutex);
+    return s.canvases.contains(id);
+}
+bool external_hud_destroy_canvas(uint32_t id) noexcept
+{
+    auto &s = store();
+    std::lock_guard lock(s.mutex);
+    return s.retired.insert(s.canvases.extract(id)).inserted;
+}
 int external_hud_read_image(vise_external_hud_image_v1_t *io) noexcept
 {
     if (!io || io->size < sizeof(*io) || !io->image_id)
@@ -160,6 +243,9 @@ int external_hud_read_image(vise_external_hud_image_v1_t *io) noexcept
     auto &s = store();
     std::lock_guard lock(s.mutex);
     const Image *image = s.atlas.id == io->image_id ? &s.atlas : nullptr;
+    for (const auto *canvases : {&s.canvases, &s.retired, &s.expiring})
+        if (const auto canvas = canvases->find(io->image_id); canvas != canvases->end())
+            image = &canvas->second;
     if (!image)
         for (const auto &[path, file] : s.files)
         {

@@ -122,6 +122,13 @@ void trace_memory()
     CHECK(VirtualQuery(second, &region, sizeof(region)) != 0u && (region.Protect & PAGE_GUARD) != 0u);
     CHECK(VirtualProtect(second, page, PAGE_NOACCESS, &old_protection));
     CHECK(!read_native_trace_memory(second, &result, sizeof(result)));
+
+    using vise::core::read_native_trace_memory_fast;
+    result = 0u;
+    CHECK(read_native_trace_memory_fast(&value, &result, sizeof(result)) && result == value);
+    CHECK(!read_native_trace_memory_fast(nullptr, &result, sizeof(result)));
+    CHECK(!read_native_trace_memory_fast(&value, &result, SIZE_MAX));
+    CHECK(!read_native_trace_memory_fast(second, &result, sizeof(result)));
 }
 #endif
 

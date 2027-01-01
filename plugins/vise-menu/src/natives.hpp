@@ -436,6 +436,7 @@ inline constexpr uint64_t GET_CURRENT_AMMO_TYPE_FROM_GUID      = 0xA9A929595062E
 inline constexpr uint64_t GET_AMMO_IN_CLIP_BY_INVENTORY_UID   = 0x767F0AE99870FF7AULL; // (Ped, i32* outRounds, Guid*) -> b (4 -> 1)
 inline constexpr uint64_t GET_PED_AMMO_TYPE_FROM_WEAPON      = 0xCD94608B80152C74ULL; // (Ped, u32 weaponHash) -> u32 (3 -> 1)
 inline constexpr uint64_t GET_DEFAULT_AMMO_TYPE_FOR_WEAPON   = 0x70CEED7D1368EFE5ULL; // (u32 weaponHash) -> u32
+inline constexpr uint64_t GET_DEFAULT_AMMO_ITEM_FOR_WEAPON   = 0x2E5B68EBD9A750A6ULL; // (u32 weaponHash) -> u32 (returns base receiver/frame item hash on 1.0.2.1)
 inline constexpr uint64_t GET_PED_AMMO_BY_TYPE               = 0xAA86B93EC62DDFCEULL; // (Ped, u32 ammoHash) -> i32
 inline constexpr uint64_t GET_MAX_AMMO_BY_TYPE               = 0x8CB2BC12796D1755ULL; // (Ped, i32* outMax, u32 ammoHash) -> b
 inline constexpr uint64_t GET_CURRENT_PED_WEAPON_GUID        = 0xC498B5E24B6DE1D7ULL; // (Ped, Guid* outGuid) -> b
@@ -443,9 +444,11 @@ inline constexpr uint64_t GET_PED_WEAPON_GUID_AT_ATTACH_POINT = 0xA71ADD9A96D61D
 inline constexpr uint64_t SET_CURRENT_PED_WEAPON_BY_GUID     = 0xC2A86DC7ED046A01ULL; // (Ped, const Guid*, b forceInHand, i32 attachPt, b, b, i32) -> void (8 -> 0)
 inline constexpr uint64_t GET_WEAPON_OBJECT_FROM_PED         = 0x4BFA2EE339598764ULL; // (Ped) -> Object (2 -> 2)
 inline constexpr uint64_t WEAPON_GET_OBJECT_FROM_INV_ITEM    = 0x6C2584EC05513F56ULL; // (i32 invId, const Guid*) -> Object (2 -> 2)
-inline constexpr uint64_t CAN_WEAPON_GUID_ACCEPT_COMPONENT   = 0xD7FA81D97726E299ULL; // (i32 invId, const Guid*, u32 compHash) -> b (3 -> 1)
 inline constexpr uint64_t GET_MODIFICATIONS_OF_WEAPON_ITEM   = 0xEA6BBD45D8A1E164ULL; // (u32 weaponHash, scrArray** outMods) -> b (2 -> 1)
 inline constexpr uint64_t IS_WEAPON_MOD_ON_WEAPON_OBJECT     = 0x0BBE7D0D80981DB3ULL; // (Object weaponObj, u32 compHash) -> b (3 -> 1)
+inline constexpr uint64_t ADD_WEAPON_OBJECT_COMPONENTS       = 0x7EB4D8252084C7E1ULL; // (Object weaponObj, const void* compArray) -> b (3 -> 1)
+inline constexpr uint64_t REMOVE_WEAPON_OBJECT_COMPONENT     = 0x097C22FBD51D88D4ULL; // (Object weaponObj, u32 compHash) -> b (3 -> 1)
+inline constexpr uint64_t REMOVE_WEAPON_OBJECT_COMPONENTS    = 0x6F96CA1470CDD36DULL; // (Object weaponObj, const void* compArray) -> b (3 -> 1)
 inline constexpr uint64_t IS_AMMO_VALID                      = 0xA2E21E7BB392A436ULL; // (u32 ammoHash) -> b (1 -> 1)
 inline constexpr uint64_t GET_MAX_AMMO_IN_CLIP               = 0x15769D055C723003ULL; // (Ped, u32 weaponHash) -> i32
 inline constexpr uint64_t GET_MAX_AMMO_IN_CLIP_BY_GUID       = 0x8110F5FB7875F2D7ULL; // (i32 inventory, Guid*) -> i32
@@ -468,6 +471,8 @@ inline constexpr uint64_t INVENTORY_EQUIP_ITEM_WITH_GUID         = 0x7AD89F2F8CB
 inline constexpr uint64_t INVENTORY_GET_ITEM_QUANTITY_IN_PATHSET = 0xF130826A5222E183ULL; // (i32, u32, u32) -> i64 (3 -> 1)
 inline constexpr uint64_t SET_LONGARM_CARRY_LIMIT                = 0x8534B36C6846E0EFULL; // (i32 invId, u32 limit [0..50]) -> b (2 -> 1)
 inline constexpr uint64_t RESET_LONGARM_CARRY_LIMIT              = 0xE099B0504524EC04ULL; // (i32 invId) -> b (1 -> 1)
+inline constexpr uint64_t ITEMDATABASE_GET_DEFAULT_ITEM_SLOT     = 0xA827E8BD9BAD4E2CULL; // (u32 itemHash, u32 parentHash, u32 p2=0) -> u32 slotHash
+inline constexpr uint64_t VISE_GET_TEXT_LABEL                    = 0x5649534554584C47ULL; // (u32 labelHash, char* outBuf, i32 cap) -> i32 len
 
 // Streaming & Models
 inline constexpr uint64_t REQUEST_MODEL                      = 0x9DB903CF05D701C5ULL; // (u64, b p1=false) -> void (2 -> 0)
@@ -741,6 +746,7 @@ inline constexpr uint64_t DOES_PARTICLE_FX_LOOPED_EXIST            = 0x9E1770D56
 inline constexpr uint64_t STOP_PARTICLE_FX_LOOPED                  = 0xF774ECC4DD68F0C5ULL; // (i32 handle, b) -> void (2 -> 0)
 inline constexpr uint64_t REMOVE_PARTICLE_FX                       = 0x863676D6BA6A670AULL; // (i32 handle, b) -> void (2 -> 0)
 inline constexpr uint64_t DRAW_LIGHT_WITH_RANGE                    = 0xF206D80B2D261FB3ULL; // (Vec3, i32 r, i32 g, i32 b, f32 range, f32 intensity) -> void (7 -> 0)
+inline constexpr uint64_t GET_SCREEN_COORD_FROM_WORLD_COORD        = 0x3374F13934AF2850ULL; // (Vec3, u64* outX, u64* outY) -> b (4 -> 1, normalized [0..1])
 
 // Binary-verified 1.0.2.1 Script Engine & Mission Launch / Thread Management
 inline constexpr uint64_t SET_MISSION_FLAG                                = 0x37A6A63FE57FA549ULL; // (b) -> void (1 -> 0, RVA 0x03E90DF0)

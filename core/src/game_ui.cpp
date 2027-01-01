@@ -50,6 +50,8 @@
 
 namespace vise::core {
 
+void drain_settings_page_callbacks(GameUiRuntime& runtime) noexcept;
+
 // Registered by dx12_imgui_overlay.cpp when its ExecuteCommandLists detour is active
 // so picture uploads bypass the detour while holding the shared submit gate.
 using PictureGpuExecuteListsFn =
@@ -6254,6 +6256,18 @@ uint64_t settings_pages_now_ms() noexcept
         duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
+constexpr uint64_t settings_page_open_timeout_ms = 2500u;
+
+// fill_tabs consumes the pending request before the first Settings update.
+// Keep the sidebar during that interval without reporting a rendered page.
+// Caller holds settings_pages_mutex.
+bool settings_page_live_locked(const GameUiRuntime& runtime, uint64_t now) noexcept
+{
+    const auto timeout = runtime.settings_page_rendered ? 250u : settings_page_open_timeout_ms;
+    return runtime.settings_page_active_id != 0u && runtime.settings_page_active_screen &&
+           now - runtime.settings_page_active_last_ms < timeout;
+}
+
 std::string sanitize_settings_text(const char* raw)
 {
     if (!raw || raw[0] == '\0')
@@ -6420,6 +6434,49 @@ vise_status_t settings_page_create_impl(
     return VISE_ERR_OUT_OF_MEMORY;
 }
 
+// Caller holds settings_pages_mutex. A focus change can precede the title's
+// widget teardown. Detach while we still know the binding, but never overwrite
+// a widget the title has already rebound to another value or action.
+void detach_settings_widget_locked(GameUiRuntime& runtime, std::size_t slot) noexcept
+{
+    auto& row = runtime.settings_page_rows[slot];
+    if (!row.live_widget)
+        return;
+    struct DetachCall {
+        GameUiRuntime& runtime;
+        std::size_t slot;
+        void* widget;
+        bool action;
+    } call{runtime, slot, row.live_widget, row.kind == VISE_SETTINGS_ROW_ACTION};
+    (void)invoke_guarded(
+        [](void* user) noexcept {
+            const auto& c = *static_cast<DetachCall*>(user);
+            auto* const w = static_cast<uint8_t*>(c.widget);
+            if (c.action) {
+                if (read_u32(w, 0x48u) == settings_page_action_kind &&
+                    read_u32(w, 0x4Cu) == c.slot) {
+                    write_u32(w, 0x48u, 0u);
+                    write_u32(w, 0x4Cu, 0u);
+                }
+                return;
+            }
+            // An integer setting can also use a native float slider.
+            static int32_t retired_int = 0;
+            static float retired_float = 0.0f;
+            void* const value = read_pointer(w, 0x50u);
+            void* sink = nullptr;
+            if (value == &c.runtime.settings_page_int_values[c.slot])
+                sink = &retired_int;
+            else if (value == &c.runtime.settings_page_float_values[c.slot])
+                sink = &retired_float;
+            if (sink)
+                std::memcpy(w + 0x50u, &sink, sizeof(sink));
+        },
+        &call);
+    row.live_widget = nullptr;
+    row.live_dirty = false;
+}
+
 vise_status_t settings_page_destroy_impl(GameUiRuntime& runtime, uint32_t page_id) noexcept
 {
     if (page_id == 0u)
@@ -6436,14 +6493,6 @@ vise_status_t settings_page_destroy_impl(GameUiRuntime& runtime, uint32_t page_i
     if (!found)
         return VISE_ERR_NOT_FOUND;
 
-    // Retire any live native widgets bound to this page's backing slots before
-    // releasing those slots for reuse by another page.
-    struct RetiredWidget {
-        void* widget = nullptr;
-        uint32_t kind = 0u;
-    };
-    std::array<RetiredWidget, 128u> retired{};
-    std::size_t retired_count = 0u;
     for (auto& tab : runtime.settings_tabs) {
         if (!tab.active || tab.page_id != page_id)
             continue;
@@ -6455,8 +6504,7 @@ vise_status_t settings_page_destroy_impl(GameUiRuntime& runtime, uint32_t page_i
             for (std::size_t i = 0; i < runtime.settings_page_rows.size(); ++i) {
                 auto& row = runtime.settings_page_rows[i];
                 if (row.active && row.section_id == sec_id) {
-                    if (row.live_widget && retired_count < retired.size())
-                        retired[retired_count++] = {row.live_widget, row.kind};
+                    detach_settings_widget_locked(runtime, i);
                     row = {};
                     runtime.settings_page_int_values[i] = 0;
                     runtime.settings_page_float_values[i] = 0.0f;
@@ -6465,33 +6513,6 @@ vise_status_t settings_page_destroy_impl(GameUiRuntime& runtime, uint32_t page_i
             sec = {};
         }
         tab = {};
-    }
-    if (retired_count > 0u) {
-        static int32_t g_sp_retired_int = 0;
-        static float g_sp_retired_float = 0.0f;
-        for (std::size_t ri = 0u; ri < retired_count; ++ri) {
-            const auto& r = retired[ri];
-            struct DetachCall {
-                void* widget = nullptr;
-                uint32_t kind = 0u;
-                void* sink = nullptr;
-            } detach{r.widget, r.kind,
-                     r.kind == VISE_SETTINGS_ROW_FLOAT
-                         ? static_cast<void*>(&g_sp_retired_float)
-                         : static_cast<void*>(&g_sp_retired_int)};
-            (void)invoke_guarded(
-                [](void* u) noexcept {
-                    auto& c = *static_cast<DetachCall*>(u);
-                    auto* const w = static_cast<uint8_t*>(c.widget);
-                    if (c.kind == VISE_SETTINGS_ROW_ACTION) {
-                        write_u32(w, 0x48u, 0u);
-                        write_u32(w, 0x4Cu, 0u);
-                    } else {
-                        std::memcpy(w + 0x50u, &c.sink, sizeof(c.sink));
-                    }
-                },
-                &detach);
-        }
     }
     if (runtime.settings_page_pending_id == page_id)
         runtime.settings_page_pending_id = 0u;
@@ -6502,6 +6523,7 @@ vise_status_t settings_page_destroy_impl(GameUiRuntime& runtime, uint32_t page_i
     if (runtime.settings_page_active_id == page_id) {
         runtime.settings_page_active_id = 0u;
         runtime.settings_page_active_screen = nullptr;
+        runtime.settings_page_rendered = false;
         runtime.settings_page_shown_count = 0u;
     }
     return VISE_OK;
@@ -17474,7 +17496,32 @@ vise_status_t VISE_CALL api_settings_page_destroy(void* ctx, uint32_t page_id) n
     auto* const runtime = static_cast<GameUiRuntime*>(ctx);
     if (!runtime)
         return VISE_ERR_INVALID_ARG;
-    return settings_page_destroy_impl(*runtime, page_id);
+    const auto status = settings_page_destroy_impl(*runtime, page_id);
+    drain_settings_page_callbacks(*runtime);
+    return status;
+}
+
+vise_status_t VISE_CALL api_on_settings_page_closed(
+    void* ctx, uint32_t page_id, vise_gameui_settings_page_closed_fn callback, void* user) noexcept
+{
+    auto* const runtime = static_cast<GameUiRuntime*>(ctx);
+    if (!runtime || page_id == 0u)
+        return VISE_ERR_INVALID_ARG;
+    vise_status_t status = VISE_ERR_NOT_FOUND;
+    {
+        std::lock_guard<std::mutex> guard(runtime->settings_pages_mutex);
+        for (auto& page : runtime->settings_pages) {
+            if (!page.active || page.id != page_id)
+                continue;
+            page.on_closed = callback;
+            page.on_closed_user = callback ? user : nullptr;
+            status = VISE_OK;
+            break;
+        }
+    }
+    // A close may already have captured the previous user pointer.
+    drain_settings_page_callbacks(*runtime);
+    return status;
 }
 
 vise_status_t VISE_CALL api_settings_page_tab_add(
@@ -25942,6 +25989,78 @@ void pause_note_list_focus(GameUiRuntime& runtime, int32_t focused, bool sibling
 
 } // namespace
 
+namespace {
+
+struct SettingsPageClose {
+    vise_gameui_settings_page_closed_fn callback = nullptr;
+    void* user = nullptr;
+    uint32_t id = 0u;
+
+    void dispatch(GameUiRuntime& runtime) noexcept
+    {
+        if (!callback)
+            return;
+        ++g_settings_page_cb_depth;
+        (void)invoke_guarded([](void* data) noexcept {
+            auto& call = *static_cast<SettingsPageClose*>(data);
+            try {
+                call.callback(call.user, call.id);
+            } catch (...) {
+                // A plugin exception must not escape into the game's UI.
+            }
+        }, this);
+        --g_settings_page_cb_depth;
+        runtime.settings_page_cb_in_flight.fetch_sub(1u, std::memory_order_acq_rel);
+    }
+};
+
+// Consume the active ID under settings_pages_mutex before any reentrant UI
+// delivery. Keep values and change flags until the owner polls or destroys.
+SettingsPageClose take_settings_page_close_locked(
+    GameUiRuntime& runtime, uint32_t rebuilding = 0u) noexcept
+{
+    const uint32_t id = runtime.settings_page_active_id;
+    if (!id)
+        return {};
+    runtime.settings_page_rendered = false;
+    runtime.settings_page_shown_count = 0u;
+    for (std::size_t i = 0; i < runtime.settings_page_rows.size(); ++i) {
+        const auto& row = runtime.settings_page_rows[i];
+        if (row.active && row.page_id == id)
+            detach_settings_widget_locked(runtime, i);
+    }
+    // Rebuilding the same page replaces widgets without ending the visit.
+    if (id == rebuilding)
+        return {};
+    runtime.settings_page_active_id = 0u;
+    runtime.settings_page_active_screen = nullptr;
+    if (runtime.settings_page_pending_tab_page_id == id) {
+        runtime.settings_page_pending_tab_page_id = 0u;
+        runtime.settings_page_pending_tab_index = -1;
+    }
+    for (const auto& page : runtime.settings_pages) {
+        if (page.active && page.id == id && page.on_closed) {
+            runtime.settings_page_cb_in_flight.fetch_add(1u, std::memory_order_acq_rel);
+            return {page.on_closed, page.on_closed_user, id};
+        }
+    }
+    return {};
+}
+
+void close_settings_page(GameUiRuntime& runtime, uint32_t expected = 0u) noexcept
+{
+    SettingsPageClose close;
+    {
+        std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
+        if (expected && runtime.settings_page_active_id != expected)
+            return;
+        close = take_settings_page_close_locked(runtime);
+    }
+    close.dispatch(runtime);
+}
+
+} // namespace
+
 extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexcept
 {
     const auto original = reinterpret_cast<void (*)(void*, void*)>(
@@ -26006,15 +26125,8 @@ extern "C" void VISE_CALL game_ui_pause_send(void* widget, void* message) noexce
     }
     // Record state before forwarding: a nested focus delivery must win. Clear
     // visuals afterwards, since the original may paint an unfocused clone.
-    if (main_row_gained_focus) {
-        std::lock_guard<std::mutex> guard(runtime->settings_pages_mutex);
-        if (runtime->settings_page_active_id != 0u) {
-            runtime->settings_page_active_id = 0u;
-            runtime->settings_page_active_screen = nullptr;
-            runtime->settings_page_pending_tab_page_id = 0u;
-            runtime->settings_page_pending_tab_index = -1;
-        }
-    }
+    if (main_row_gained_focus)
+        close_settings_page(*runtime);
     original(widget, message);
     if (runtime->has_pending_page_ops.load(std::memory_order_relaxed))
         game_ui_drain_pending_page_ops(*runtime, true);
@@ -26191,6 +26303,10 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
             }
         }
     }
+    // Opening Settings can itself hide the main list. Only a page already
+    // active before this route can have been closed by the command.
+    const uint32_t previous_page = open && runtime->settings_pages_ready.load(std::memory_order_acquire)
+        ? runtime->settings_page_active_id.load(std::memory_order_relaxed) : 0u;
     int result = 0;
     {
         const PauseRouteScope scope(router);
@@ -26200,6 +26316,8 @@ extern "C" int VISE_CALL game_ui_pause_route(void* router, void* event) noexcept
         game_ui_drain_pending_page_ops(*runtime, true);
     if (runtime) {
         const bool still_open = pause_is_open(*runtime);
+        if (previous_page && !still_open)
+            close_settings_page(*runtime, previous_page);
         std::lock_guard<std::mutex> guard(runtime->pause_mutex);
         if (!still_open) {
             pause_clear_focus(*runtime, true);
@@ -27209,19 +27327,10 @@ extern "C" void VISE_CALL game_ui_settings_fill_tabs(void* screen) noexcept
     call.runtime = runtime;
     call.screen = screen;
     uint32_t claimed_page = 0u;
+    SettingsPageClose close;
     const uint64_t now = settings_pages_now_ms();
     {
         std::lock_guard<std::mutex> guard(runtime->settings_pages_mutex);
-        for (auto& r : runtime->settings_page_rows) {
-            if (r.active && r.page_id == runtime->settings_page_active_id) {
-                r.live_widget = nullptr;
-                r.live_dirty = false;
-            }
-        }
-        runtime->settings_page_active_id = 0u;
-        runtime->settings_page_active_screen = nullptr;
-        runtime->settings_page_rendered = false;
-        runtime->settings_page_shown_count = 0u;
         if (runtime->settings_page_pending_id != 0u &&
             (now - runtime->settings_page_pending_ms) < 5000u) {
             claimed_page = runtime->settings_page_pending_id;
@@ -27233,20 +27342,34 @@ extern "C" void VISE_CALL game_ui_settings_fill_tabs(void* screen) noexcept
         } else {
             runtime->settings_page_pending_id = 0u;
         }
+        close = take_settings_page_close_locked(*runtime, call.tab_count ? claimed_page : 0u);
     }
 
+    close.dispatch(*runtime);
     if (claimed_page == 0u || call.tab_count == 0u) {
         original(screen);
         return;
     }
 
-    if (!invoke_guarded(sp_fill_tabs_thunk, &call).faulted && call.ok) {
+    const bool built = !invoke_guarded(sp_fill_tabs_thunk, &call).faulted && call.ok;
+    SettingsPageClose failed;
+    {
         std::lock_guard<std::mutex> guard(runtime->settings_pages_mutex);
-        runtime->settings_page_active_id = claimed_page;
-        runtime->settings_page_active_screen = screen;
-        runtime->settings_page_active_last_ms = now;
-        return;
+        // A callback or nested UI delivery may have destroyed the claimed page.
+        if (built) {
+            for (const auto& page : runtime->settings_pages) {
+                if (page.active && page.id == claimed_page) {
+                    runtime->settings_page_active_id = claimed_page;
+                    runtime->settings_page_active_screen = screen;
+                    runtime->settings_page_active_last_ms = now;
+                    return;
+                }
+            }
+        } else if (runtime->settings_page_active_id == claimed_page) {
+            failed = take_settings_page_close_locked(*runtime);
+        }
     }
+    failed.dispatch(*runtime);
     original(screen);
 }
 
@@ -27635,6 +27758,8 @@ extern "C" void VISE_CALL game_ui_settings_update(void* screen) noexcept
     int32_t pending_tab = -1;
     {
         std::lock_guard<std::mutex> guard(runtime->settings_pages_mutex);
+        if (runtime->settings_page_active_screen != screen)
+            return; // The original update synchronously closed the page.
         runtime->settings_page_active_last_ms = settings_pages_now_ms();
         runtime->settings_page_rendered = true;
         if (runtime->settings_page_pending_tab_index >= 0 &&
@@ -28121,8 +28246,18 @@ void game_ui_game_thread_tick(GameUiRuntime& runtime) noexcept
             }
         }
     }
-    // Pause closed and every row already cleared: do not walk widgets or the HUD manager.
-    if (pause_needs_clear && !pause_is_open(runtime)) {
+    // Direct unpause can bypass both focus and routing. A hidden main list
+    // alone is insufficient while Settings is still sending updates.
+    uint32_t stale_page = 0u;
+    if (runtime.settings_page_active_id.load(std::memory_order_relaxed) != 0u &&
+        runtime.settings_pages_ready.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
+        if (!settings_page_live_locked(runtime, settings_pages_now_ms()))
+            stale_page = runtime.settings_page_active_id.load(std::memory_order_relaxed);
+    }
+    if ((pause_needs_clear || stale_page) && !pause_is_open(runtime)) {
+        if (stale_page)
+            close_settings_page(runtime, stale_page);
         std::lock_guard<std::mutex> guard(runtime.pause_mutex);
         pause_clear_focus(runtime, true);
     }
@@ -28220,6 +28355,10 @@ void game_ui_shutdown(GameUiRuntime& runtime) noexcept
         std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
         runtime.settings_page_on_change = nullptr;
         runtime.settings_page_on_change_user = nullptr;
+        for (auto& page : runtime.settings_pages) {
+            page.on_closed = nullptr;
+            page.on_closed_user = nullptr;
+        }
         runtime.settings_page_pending_id = 0u;
         runtime.settings_page_pending_tab_page_id = 0u;
         runtime.settings_page_pending_tab_index = -1;
@@ -28628,6 +28767,7 @@ const vise_gameui_api_v1* make_game_ui_api(GameUiRuntime& runtime)
     api.settings_choice_add = &api_settings_choice_add;
     api.settings_row_set = &api_settings_row_set;
     api.settings_row_needs = &api_settings_row_needs;
+    api.on_settings_page_closed = &api_on_settings_page_closed;
     api.settings_section_add = &api_settings_section_add;
     api.settings_section_remove = &api_settings_section_remove;
     api.settings_row_add = &api_settings_row_add;
@@ -28719,27 +28859,20 @@ bool game_ui_any_settings_page_active(GameUiRuntime& runtime) noexcept
 {
     if (!runtime.settings_pages_ready.load(std::memory_order_acquire))
         return false;
-    const uint64_t now = settings_pages_now_ms();
     std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
-    return runtime.settings_page_active_id != 0u &&
-           runtime.settings_page_active_screen != nullptr &&
-           runtime.settings_page_rendered &&
-           (now - runtime.settings_page_active_last_ms) < 250u;
+    return runtime.settings_page_rendered && settings_page_live_locked(runtime, settings_pages_now_ms());
 }
 
 bool game_ui_any_settings_page_pending_or_active(GameUiRuntime& runtime) noexcept
 {
     if (!runtime.settings_pages_ready.load(std::memory_order_acquire))
         return false;
-    const uint64_t now = settings_pages_now_ms();
     std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
+    const uint64_t now = settings_pages_now_ms();
     if (runtime.settings_page_pending_id != 0u &&
-        (now - runtime.settings_page_pending_ms) < 2500u)
+        (now - runtime.settings_page_pending_ms) < settings_page_open_timeout_ms)
         return true;
-    return runtime.settings_page_active_id != 0u &&
-           runtime.settings_page_active_screen != nullptr &&
-           runtime.settings_page_rendered &&
-           (now - runtime.settings_page_active_last_ms) < 250u;
+    return settings_page_live_locked(runtime, now);
 }
 
 bool init_game_ui(

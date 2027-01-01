@@ -24,7 +24,7 @@
 // listed in `plugins` load; discovery validates that any declared entry and
 // every listed plugin exist as regular, non-symlink files inside the package
 // directory. Game-asset subsystem directories (`stream/`, `textures/`,
-// `patches/`, `overrides/`, `ranges/`, `tables/`) are discovered by vise-vfs and vise-textures under
+// `patches/`, `overrides/`, `ranges/`, `tables/`, `entries/`) are discovered by vise-vfs and vise-textures under
 // a separate asset-tier cap.
 
 #include <algorithm>
@@ -67,7 +67,7 @@ inline constexpr std::size_t max_relative_path_bytes = 512u;
 // Luau refuses (or the reverse), and an over-cap package never half-loads.
 // Core payload (`scripts/`, `assets/`, `plugins/`, root, other dirs) uses the
 // strict tier below; game-asset subsystem dirs (`stream/`, `textures/`,
-// `patches/`, `overrides/`, `ranges/`, `tables/`) use the asset tier so 3D models, textures and patch
+// `patches/`, `overrides/`, `ranges/`, `tables/`, `entries/`) use the asset tier so 3D models, textures and patch
 // suites fit cleanly in a single package folder.
 inline constexpr std::size_t max_package_files = 2048u;
 inline constexpr std::uintmax_t max_package_bytes = 32ull * 1024ull * 1024ull;
@@ -833,13 +833,14 @@ inline bool is_asset_subsystem_dir(std::string_view name) noexcept
            detail::equals_ignore_ascii_case(name, "patches") ||
            detail::equals_ignore_ascii_case(name, "overrides") ||
            detail::equals_ignore_ascii_case(name, "ranges") ||
-           detail::equals_ignore_ascii_case(name, "tables");
+           detail::equals_ignore_ascii_case(name, "tables") ||
+           detail::equals_ignore_ascii_case(name, "entries");
 }
 
 // Enforces two-tier caps for one package: strict caps on core payload
 // (`scripts/`, `assets/`, `plugins/`, root, other dirs) and higher caps on
 // top-level game-asset subsystem directories (`stream/`, `textures/`,
-// `patches/`, `overrides/`, `ranges/`, `tables/`). Symlinks and reparse points are never followed or
+// `patches/`, `overrides/`, `ranges/`, `tables/`, `entries/`). Symlinks and reparse points are never followed or
 // counted. `directories`, when set, receives the package root and every real
 // directory the walk visited (omitting asset subsystem directories when
 // `include_asset_dirs` is false), with the mtime already known from that walk.

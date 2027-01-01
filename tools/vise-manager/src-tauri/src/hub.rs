@@ -1,4 +1,4 @@
-﻿//! Client for browsing, SHA-256-verified downloading, installing, tracking,
+//! Client for browsing, SHA-256-verified downloading, installing, tracking,
 //! updating, and uninstalling mods from the VISE Mod Hub (`vise.website`).
 //!
 //! Direct 1-to-1 Rust port of `vise_manager/hub.py`, backed by
@@ -615,6 +615,87 @@ fn sanitize_download_filename(file_name: &str) -> ViseResult<String> {
         return Err(ViseError::hub("Invalid Hub filename."));
     }
     Ok(leaf.clone())
+}
+
+/// Build a safe, collision-resistant filename for keeping a verified Hub mod
+/// download inside the user's download directory.
+pub fn kept_archive_filename(slug: &str, version: &str, file_name: &str) -> ViseResult<String> {
+    let clean_slug = validate_slug(slug)?;
+    let safe_fn = sanitize_download_filename(file_name)?;
+    let raw_ver = version.trim();
+    let clean_ver: String = raw_ver
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(32)
+        .collect::<String>()
+        .trim_matches(|c| c == '.' || c == '-')
+        .to_string();
+
+    let mut hasher = Sha256::new();
+    hasher.update(clean_slug.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(raw_ver.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(safe_fn.to_ascii_lowercase().as_bytes());
+    let id_hex = hex::encode(hasher.finalize());
+    let id_suffix = format!("-{}", &id_hex[..8]);
+
+    let low_fn = safe_fn.to_ascii_lowercase();
+    let (stem, ext) = if low_fn.ends_with(".vpatch.json") {
+        let split = safe_fn.len() - ".vpatch.json".len();
+        (&safe_fn[..split], &safe_fn[split..])
+    } else if let Some(dot) = safe_fn.rfind('.') {
+        if dot > 0 {
+            (&safe_fn[..dot], &safe_fn[dot..])
+        } else {
+            (safe_fn.as_str(), "")
+        }
+    } else {
+        (safe_fn.as_str(), "")
+    };
+
+    let low_stem = stem.to_ascii_lowercase();
+    let starts_with_slug = low_stem == clean_slug
+        || low_stem
+            .strip_prefix(&clean_slug)
+            .is_some_and(|rest| rest.starts_with(['-', '_', '.']));
+
+    let candidate_stem = if starts_with_slug {
+        if !clean_ver.is_empty() && !low_stem.contains(&clean_ver.to_ascii_lowercase()) {
+            format!("{}-{}", stem, clean_ver)
+        } else {
+            stem.to_string()
+        }
+    } else if !clean_ver.is_empty() {
+        format!("{}-{}-{}", clean_slug, clean_ver, stem)
+    } else {
+        format!("{}-{}", clean_slug, stem)
+    };
+
+    let effective_ext = if ext.len() + id_suffix.len() + 1 <= 180 {
+        ext
+    } else {
+        ""
+    };
+    let max_stem = 180usize - effective_ext.len() - id_suffix.len();
+    let mut clamped_stem = if candidate_stem.len() > max_stem {
+        let mut s = String::new();
+        for ch in candidate_stem.chars() {
+            if s.len() + ch.len_utf8() > max_stem {
+                break;
+            }
+            s.push(ch);
+        }
+        s.trim_end_matches(['.', ' ', '-']).to_string()
+    } else {
+        candidate_stem
+    };
+    if clamped_stem.is_empty() {
+        clamped_stem.push_str("mod");
+    }
+
+    let final_name = format!("{}{}{}", clamped_stem, id_suffix, effective_ext);
+    sanitize_download_filename(&final_name)
 }
 
 /// Download a Hub mod package into `dest_dir/<file_name>` using
@@ -2514,15 +2595,15 @@ fn stage_hub_package(
         return Err(ViseError::hub("Invalid Hub filename."));
     }
     if !filename.to_ascii_lowercase().ends_with(".zip") {
-        if let Some(cfg) = config.filter(|cfg| !cfg.automatic()) {
+        let target = if let Some(cfg) = config.filter(|cfg| !cfg.automatic()) {
             route_hub_name(filename)?;
-            let target = validate_routed_dest(&cfg.destination(&[filename.to_string()])?, false)?;
-            return Ok((BTreeMap::from([(target, package.to_path_buf())]), Vec::new()));
-        }
-        let target = route_hub_name(filename)?;
-        let mut planned = BTreeMap::new();
-        planned.insert(target, package.to_path_buf());
-        return Ok((planned, Vec::new()));
+            validate_routed_dest(&cfg.destination(&[filename.to_string()])?, false)?
+        } else {
+            route_hub_name(filename)?
+        };
+        let dest = stage_dir.join("0");
+        fs::copy(package, &dest)?;
+        return Ok((BTreeMap::from([(target, dest)]), Vec::new()));
     }
 
     let file = File::open(package)
@@ -3380,5 +3461,57 @@ mod tests {
         assert!(uninstall_hub_mod(&runner, "leonida-fpv").is_err());
         assert_eq!(fs::read(&outside).unwrap(), b"safe");
         assert!(runner.join("plugins/LeonidaFPV.asi").is_file());
+    }
+
+    #[test]
+    fn kept_archive_filename_preserves_extensions_and_avoids_collisions() {
+        let drift = kept_archive_filename("vice-drift", "1.2.0", "vice-drift-1.2.0.zip").unwrap();
+        assert!(drift.starts_with("vice-drift-1.2.0-"));
+        assert!(drift.ends_with(".zip"));
+        assert_eq!(
+            drift,
+            kept_archive_filename("vice-drift", "1.2.0", "vice-drift-1.2.0.zip").unwrap()
+        );
+
+        let release = kept_archive_filename("vice-drift", "1.2.0", "release.zip").unwrap();
+        assert!(release.starts_with("vice-drift-1.2.0-release-"));
+        assert!(release.ends_with(".zip"));
+        assert_ne!(drift, release);
+
+        let luau = kept_archive_filename("speedometer", "2.0", "speedometer.luau").unwrap();
+        assert!(luau.starts_with("speedometer-2.0-"));
+        assert!(luau.ends_with(".luau"));
+
+        let vpatch = kept_archive_filename("drift-tune", "1.0", "drift-tune.vpatch.json").unwrap();
+        assert!(vpatch.starts_with("drift-tune-1.0-"));
+        assert!(vpatch.ends_with(".vpatch.json"));
+
+        let no_ver = kept_archive_filename("speedometer", "", "script.luau").unwrap();
+        assert!(no_ver.starts_with("speedometer-script-"));
+        assert!(no_ver.ends_with(".luau"));
+
+        // Distinct slugs that both prefix-match the same filename must not collide.
+        let slug_a = kept_archive_filename("foo", "1", "foo-bar.zip").unwrap();
+        let slug_b = kept_archive_filename("foo-bar", "1", "foo-bar.zip").unwrap();
+        assert_ne!(slug_a.to_ascii_lowercase(), slug_b.to_ascii_lowercase());
+
+        // Distinct versions where one is a substring of the filename must not collide.
+        let ver_a = kept_archive_filename("speedometer", "1", "speedometer-1.0.zip").unwrap();
+        let ver_b = kept_archive_filename("speedometer", "1.0", "speedometer-1.0.zip").unwrap();
+        assert_ne!(ver_a.to_ascii_lowercase(), ver_b.to_ascii_lowercase());
+
+        // Long names reserve space for the identity hash before truncating the stem.
+        let long_a = format!("{}a.zip", "a".repeat(169));
+        let long_b = format!("{}b.zip", "a".repeat(169));
+        let clamped_a = kept_archive_filename("my-mod", "1.0.0", &long_a).unwrap();
+        let clamped_b = kept_archive_filename("my-mod", "1.0.0", &long_b).unwrap();
+        assert!(clamped_a.len() <= 180);
+        assert!(clamped_b.len() <= 180);
+        assert!(clamped_a.ends_with(".zip"));
+        assert!(clamped_b.ends_with(".zip"));
+        assert_ne!(clamped_a.to_ascii_lowercase(), clamped_b.to_ascii_lowercase());
+
+        assert!(kept_archive_filename("my-mod", "1.0.0", "../evil.zip").is_err());
+        assert!(kept_archive_filename("my-mod", "1.0.0", "CON.zip").is_err());
     }
 }

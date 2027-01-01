@@ -297,6 +297,12 @@ pub fn render_release_notes_html(notes: &str) -> String {
     }
 }
 
+struct HubInstallOutcome {
+    record: hub::HubInstalledEntry,
+    saved_path: Option<PathBuf>,
+    retention_warning: Option<String>,
+}
+
 struct BridgeState {
     env: Option<EnvMap>,
     settings_path: Option<PathBuf>,
@@ -437,11 +443,102 @@ impl ManagerBridge {
         hub::normalize_hub_url(&raw).unwrap_or_else(|_| settings::DEFAULT_HUB_URL.to_string())
     }
 
-    fn work_dir(&self) -> PathBuf {
+    fn default_work_dir(&self) -> PathBuf {
         self.inner
             .lock()
             .map(|st| st.work_dir.clone())
             .unwrap_or_else(|_| settings::updates_work_dir(None))
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        self.inner
+            .lock()
+            .map(|st| settings::effective_work_dir(&st.settings.download_dir, st.env.as_ref()))
+            .unwrap_or_else(|_| settings::updates_work_dir(None))
+    }
+
+    fn keep_downloaded_mods(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|st| st.settings.keep_downloaded_mods)
+            .unwrap_or(false)
+    }
+
+    fn preferred_download_picker_dir(&self) -> Option<PathBuf> {
+        let (dl, game, active_runner) = {
+            let st = self.inner.lock().ok()?;
+            let active = st
+                .active_id
+                .as_deref()
+                .and_then(|id| st.installs.iter().find(|i| i.id == id))
+                .or_else(|| st.installs.first())
+                .map(|i| i.runner_dir.clone());
+            (
+                st.settings.download_dir.clone(),
+                st.settings.game_dir.clone(),
+                active,
+            )
+        };
+        if !dl.is_empty() {
+            let p = PathBuf::from(&dl);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        if let Some(runner) = active_runner {
+            if let Some(parent) = runner.parent() {
+                if parent.is_dir() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+        if !game.is_empty() {
+            let gp = PathBuf::from(&game);
+            if let Some(parent) = gp.parent() {
+                if parent.is_dir() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+            if gp.is_dir() {
+                return Some(gp);
+            }
+        }
+        None
+    }
+
+    fn check_download_dir_not_runner(&self, candidate: &Path) -> Result<(), String> {
+        let is_same_or_inside = |path: &Path, root: &Path| -> bool {
+            let ck = runners::norm_path_key(path);
+            let rk = runners::norm_path_key(root);
+            if ck == rk {
+                return true;
+            }
+            let sep = if cfg!(windows) { '\\' } else { '/' };
+            let prefix = if rk.ends_with(sep) {
+                rk
+            } else {
+                format!("{}{}", rk, sep)
+            };
+            ck.starts_with(&prefix)
+        };
+        let installs = self
+            .inner
+            .lock()
+            .map(|st| st.installs.clone())
+            .unwrap_or_default();
+        for inst in &installs {
+            if runners::same_path(candidate, &inst.runner_dir)
+                || ["mods", "plugins", "scripts", "packages"]
+                    .iter()
+                    .any(|sub| is_same_or_inside(candidate, &inst.runner_dir.join(sub)))
+            {
+                return Err(
+                    "Choose a separate folder for downloads, not a runner folder or its mod folders."
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
     }
 
     fn refresh_installs_sync(&self, preselect: Option<&Path>) {
@@ -764,6 +861,9 @@ impl ManagerBridge {
             .map(|v| v.len())
             .unwrap_or(0);
 
+        let default_download_dir = self.default_work_dir();
+        let effective_download_dir = self.work_dir();
+
         json!({
             "app": {
                 "name": APP_NAME,
@@ -775,6 +875,9 @@ impl ManagerBridge {
             },
             "game_dir": settings_val["game_dir"],
             "game_dir_valid": settings_val["game_dir"].as_str().and_then(|s| runners::valid_game_dir(Path::new(s))).is_some(),
+            "download_dir": settings_val["download_dir"],
+            "effective_download_dir": effective_download_dir.to_string_lossy(),
+            "default_download_dir": default_download_dir.to_string_lossy(),
             "settings": settings_val,
             "installs": installs_data,
             "active_id": active,
@@ -1086,6 +1189,69 @@ impl ManagerBridge {
         let state = self.get_state();
         self.emit("state",state.clone());
         json!({"ok":true,"state":state})
+    }
+
+    pub fn set_download_dir(&self, path: Option<&str>) -> Value {
+        let next_value = match path {
+            Some(raw) if raw.trim().is_empty() => String::new(),
+            Some(raw) => {
+                let valid = match settings::validate_download_dir(Path::new(raw)) {
+                    Ok(p) => p,
+                    Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+                };
+                if let Err(msg) = self.check_download_dir_not_runner(&valid) {
+                    return json!({ "ok": false, "error": msg });
+                }
+                valid.to_string_lossy().into_owned()
+            }
+            None => {
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title(&self.t_text("dlg.select_download_dir"));
+                if let Some(start) = self.preferred_download_picker_dir() {
+                    dlg = dlg.set_directory(start);
+                }
+                let Some(folder) = dlg.pick_folder() else {
+                    return json!({ "ok": false, "cancelled": true });
+                };
+                let valid = match settings::validate_download_dir(&folder) {
+                    Ok(p) => p,
+                    Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+                };
+                if let Err(msg) = self.check_download_dir_not_runner(&valid) {
+                    return json!({ "ok": false, "error": msg });
+                }
+                valid.to_string_lossy().into_owned()
+            }
+        };
+        {
+            let mut st = self.inner.lock().unwrap();
+            let mut next_settings = st.settings.clone();
+            next_settings.download_dir = next_value.clone();
+            if let Err(e) = settings::save_settings(
+                &next_settings,
+                st.settings_path.as_deref(),
+                st.env.as_ref(),
+            ) {
+                return json!({ "ok": false, "error": e.to_string() });
+            }
+            st.settings = next_settings;
+        }
+        if next_value.is_empty() {
+            self.log("Reset download location to default.", "info");
+        } else {
+            self.log(format!("Set download location: {}", next_value), "info");
+        }
+        let state = self.get_state();
+        self.emit("state", state.clone());
+        json!({ "ok": true, "state": state })
+    }
+
+    pub fn open_download_folder(&self) -> Value {
+        let dir = self.work_dir();
+        if let Err(e) = fs::create_dir_all(&dir) {
+            return json!({ "ok": false, "error": e.to_string() });
+        }
+        self.open_path(Some(&dir.to_string_lossy()))
     }
 
     pub fn launch_runner(&self, runner_id: Option<&str>) -> Value {
@@ -1878,10 +2044,21 @@ impl ManagerBridge {
         if raw.len() > MAX_UPLOAD_BYTES {
             return json!({ "ok": false, "error": "Dropped file exceeds 256 MB limit." });
         }
-        let upload_root = self.work_dir().join("uploads");
-        let _ = fs::create_dir_all(&upload_root);
-        let Ok(tmp) = tempfile::tempdir_in(&upload_root) else {
-            return json!({ "ok": false, "error": "Failed to stage upload directory." });
+        let work_dir = self.work_dir();
+        if let Err(e) = fs::create_dir_all(&work_dir) {
+            return json!({
+                "ok": false,
+                "error": format!("Download folder '{}' is not accessible: {}", work_dir.display(), e)
+            });
+        }
+        let tmp = match tempfile::Builder::new().prefix(".upload-").tempdir_in(&work_dir) {
+            Ok(dir) => dir,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("Download folder '{}' is not writable: {}", work_dir.display(), e)
+                });
+            }
         };
         let staged = tmp.path().join(safe_name);
         if let Err(e) = fs::write(&staged, &raw) {
@@ -2101,8 +2278,75 @@ impl ManagerBridge {
         catalog
     }
 
-    fn install_hub_item(install: &RunnerInstall, base: &str, slug: &str, download_url: &str,
-        expected_sha256: &str, file_name: &str) -> Result<hub::HubInstalledEntry, String> {
+    fn retain_hub_download(
+        work_dir: &Path,
+        staged: &Path,
+        slug: &str,
+        version: &str,
+        file_name: &str,
+    ) -> Result<PathBuf, String> {
+        let mods_archive_dir = work_dir.join("mods");
+        fs::create_dir_all(&mods_archive_dir).map_err(|e| {
+            format!(
+                "Could not create mod downloads folder '{}': {}",
+                mods_archive_dir.display(),
+                e
+            )
+        })?;
+        let archive_name =
+            hub::kept_archive_filename(slug, version, file_name).map_err(|e| e.to_string())?;
+        let dest = mods_archive_dir.join(&archive_name);
+        let mut src = fs::File::open(staged).map_err(|e| {
+            format!(
+                "Could not read staged mod file '{}': {}",
+                staged.display(),
+                e
+            )
+        })?;
+        let mut tmp_file = tempfile::Builder::new()
+            .prefix(".retain-")
+            .tempfile_in(&mods_archive_dir)
+            .map_err(|e| {
+                format!(
+                    "Could not stage downloaded mod file in '{}': {}",
+                    mods_archive_dir.display(),
+                    e
+                )
+            })?;
+        std::io::copy(&mut src, &mut tmp_file).map_err(|e| {
+            format!(
+                "Could not save downloaded mod file to '{}': {}",
+                dest.display(),
+                e
+            )
+        })?;
+        tmp_file.as_file().sync_all().map_err(|e| {
+            format!(
+                "Could not flush downloaded mod file to '{}': {}",
+                dest.display(),
+                e
+            )
+        })?;
+        tmp_file.persist(&dest).map_err(|e| {
+            format!(
+                "Could not replace downloaded mod file '{}': {}",
+                dest.display(),
+                e.error
+            )
+        })?;
+        Ok(dest)
+    }
+
+    fn install_hub_item(
+        install: &RunnerInstall,
+        base: &str,
+        slug: &str,
+        download_url: &str,
+        expected_sha256: &str,
+        file_name: &str,
+        work_dir: &Path,
+        keep_archive: bool,
+    ) -> Result<HubInstallOutcome, String> {
         let item = hub::fetch_hub_mod(base, slug).map_err(|e| e.to_string())?;
         let item_dl = item
             .get("download_url")
@@ -2124,7 +2368,23 @@ impl ManagerBridge {
         {
             return Err("Mod details changed. Refresh the Hub and try again.".into());
         }
-        let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        fs::create_dir_all(work_dir).map_err(|e| {
+            format!(
+                "Download folder '{}' is not accessible: {}",
+                work_dir.display(),
+                e
+            )
+        })?;
+        let tmp = tempfile::Builder::new()
+            .prefix(".hub-staging-")
+            .tempdir_in(work_dir)
+            .map_err(|e| {
+                format!(
+                    "Download folder '{}' is not writable: {}",
+                    work_dir.display(),
+                    e
+                )
+            })?;
         let staged = tmp.path().join("package");
         let pin_sha = if !item_sha.is_empty() {
             item_sha
@@ -2139,8 +2399,21 @@ impl ManagerBridge {
             300,
         )
         .map_err(|e| e.to_string())?;
-        hub::install_hub_package(&install.runner_dir, &item, &staged)
-            .map_err(|e| e.to_string())
+        let record = hub::install_hub_package(&install.runner_dir, &item, &staged)
+            .map_err(|e| e.to_string())?;
+        let (saved_path, retention_warning) = if keep_archive {
+            match Self::retain_hub_download(work_dir, &staged, &record.slug, &record.version, item_fn) {
+                Ok(path) => (Some(path), None),
+                Err(warn) => (None, Some(warn)),
+            }
+        } else {
+            (None, None)
+        };
+        Ok(HubInstallOutcome {
+            record,
+            saved_path,
+            retention_warning,
+        })
     }
 
     pub fn install_hub_mod(
@@ -2162,10 +2435,22 @@ impl ManagerBridge {
         let slug_ret = slug.clone();
         self.run_bg(format!("Installing {}", slug), "busy.installing_mod", json!({ "name": slug }), move |me| {
             let base = me.hub_url();
-            let res = Self::install_hub_item(&install, &base, &slug, &download_url, &expected_sha256, &file_name);
+            let work_dir = me.work_dir();
+            let keep_archive = me.keep_downloaded_mods();
+            let res = Self::install_hub_item(
+                &install,
+                &base,
+                &slug,
+                &download_url,
+                &expected_sha256,
+                &file_name,
+                &work_dir,
+                keep_archive,
+            );
 
             match res {
-                Ok(record) => {
+                Ok(outcome) => {
+                    let record = outcome.record;
                     let fc = record.files.len();
                     let sc = record.skipped_files.len();
                     let unit = if fc == 1 { "file" } else { "files" };
@@ -2176,6 +2461,9 @@ impl ManagerBridge {
                     };
                     let msg = format!("Installed {} ({})", record.title, detail);
                     me.log(&msg, "success");
+                    if let Some(ref saved_file) = outcome.saved_path {
+                        me.log(format!("Saved downloaded mod file to {}", saved_file.display()), "info");
+                    }
                     me.emit(
                         "toast",
                         json!({
@@ -2185,7 +2473,18 @@ impl ManagerBridge {
                             "vars": { "name": record.title, "count": fc, "skipped": sc }
                         }),
                     );
-                    let rec_val = serde_json::to_value(&record).unwrap_or_else(|_| json!({ "slug": slug }));
+                    if let Some(ref warn) = outcome.retention_warning {
+                        let warn_msg = format!(
+                            "Installed {}, but could not keep downloaded mod file: {}",
+                            record.title, warn
+                        );
+                        me.log(&warn_msg, "warn");
+                        me.emit("toast", json!({ "tone": "warn", "message": warn_msg }));
+                    }
+                    let mut rec_val = serde_json::to_value(&record).unwrap_or_else(|_| json!({ "slug": slug }));
+                    if let (Some(warn), Some(obj)) = (outcome.retention_warning.as_ref(), rec_val.as_object_mut()) {
+                        obj.insert("retention_warning".into(), json!(warn));
+                    }
                     me.emit("hub_installed", rec_val);
                 }
                 Err(err) => {
@@ -2437,30 +2736,60 @@ impl ManagerBridge {
         let Some(map) = prefs.as_object() else {
             return json!({ "ok": false, "error": "Invalid preferences." });
         };
+        let validated_download_dir = if let Some(dl_dir) = map.get("download_dir").and_then(Value::as_str) {
+            if dl_dir.trim().is_empty() {
+                Some(String::new())
+            } else {
+                let valid = match settings::validate_download_dir(Path::new(dl_dir)) {
+                    Ok(p) => p,
+                    Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+                };
+                if let Err(msg) = self.check_download_dir_not_runner(&valid) {
+                    return json!({ "ok": false, "error": msg });
+                }
+                Some(valid.to_string_lossy().into_owned())
+            }
+        } else {
+            None
+        };
         let mut language_changed = false;
         {
             let mut st = self.inner.lock().unwrap();
+            let mut next_settings = st.settings.clone();
             if let Some(theme) = map.get("theme").and_then(Value::as_str) {
-                st.settings.theme = settings::normalize_theme(theme);
+                next_settings.theme = settings::normalize_theme(theme);
             }
             if let Some(lang) = map.get("language").and_then(Value::as_str) {
                 let next = settings::normalize_language(lang);
-                if next != st.settings.language {
-                    st.settings.language = next;
+                if next != next_settings.language {
+                    next_settings.language = next;
                     language_changed = true;
                 }
             }
             if let Some(auto) = map.get("auto_check_updates").and_then(Value::as_bool) {
-                st.settings.auto_check_updates = auto;
+                next_settings.auto_check_updates = auto;
+            }
+            if let Some(keep) = map.get("keep_downloaded_mods").and_then(Value::as_bool) {
+                next_settings.keep_downloaded_mods = keep;
+            }
+            if let Some(dl) = validated_download_dir {
+                next_settings.download_dir = dl;
             }
             if let Some(hurl) = map.get("hub_url").and_then(Value::as_str) {
                 match hub::normalize_hub_url(hurl) {
-                    Ok(clean) => st.settings.hub_url = clean,
+                    Ok(clean) => next_settings.hub_url = clean,
                     Err(e) => return json!({ "ok": false, "error": e.to_string() }),
                 }
             }
+            if let Err(e) = settings::save_settings(
+                &next_settings,
+                st.settings_path.as_deref(),
+                st.env.as_ref(),
+            ) {
+                return json!({ "ok": false, "error": e.to_string() });
+            }
+            st.settings = next_settings;
         }
-        self.save_settings();
         let i18n_bundle = if language_changed {
             let bundle = self.get_i18n();
             self.emit("i18n", bundle.clone());
@@ -2654,11 +2983,43 @@ impl ManagerBridge {
                     if args.get(2) != Some(&json!(slugs)) { return Ok(json!({"slugs":slugs})); }
                     saves::guard(install)?;
                     let url = self.hub_url();
+                    let work_dir = self.work_dir();
+                    let keep_archive = self.keep_downloaded_mods();
+                    let mut warnings = Vec::new();
                     for slug in &slugs {
-                        Self::install_hub_item(install, &url, slug, "", "", "")?;
+                        let outcome = Self::install_hub_item(
+                            install,
+                            &url,
+                            slug,
+                            "",
+                            "",
+                            "",
+                            &work_dir,
+                            keep_archive,
+                        )?;
+                        if let Some(saved_file) = outcome.saved_path {
+                            self.log(
+                                format!("Saved downloaded mod file to {}", saved_file.display()),
+                                "info",
+                            );
+                        }
+                        if let Some(warn) = outcome.retention_warning {
+                            let warn_msg = format!(
+                                "Installed {}, but could not keep downloaded mod file: {}",
+                                outcome.record.title, warn
+                            );
+                            self.log(&warn_msg, "warn");
+                            warnings.push(warn_msg);
+                        }
                     }
                     let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Collection");
-                    profiles()?.capture(title, false, false, "", "")
+                    let mut profile = profiles()?.capture(title, false, false, "", "")?;
+                    if !warnings.is_empty() {
+                        if let Some(obj) = profile.as_object_mut() {
+                            obj.insert("warnings".into(), json!(warnings));
+                        }
+                    }
+                    Ok(profile)
                 }
                 "get_saves" => store.list_slots(),
                 "backup_saves" => Ok(json!({"snapshot_id":store.backup(id)?})),
@@ -2742,6 +3103,8 @@ impl ManagerBridge {
             "open_av_exclusions" => self.open_av_exclusions(),
             "reveal_file" => self.reveal_file(str_arg(0).unwrap_or("")),
             "set_game_dir" => self.set_game_dir(str_arg(0)),
+            "set_download_dir" => self.set_download_dir(str_arg(0)),
+            "open_download_folder" => self.open_download_folder(),
             "launch_runner" => self.launch_runner(str_arg(0)),
             "library_dialog" => self.library_dialog(str_arg(0).unwrap_or(""), bool_arg(1, false)),
             "get_profiles" | "get_saves" | "get_all_saves" | "backup_saves_named" | "rename_snapshot"
@@ -2952,6 +3315,337 @@ mod tests {
         let pref = bridge.dispatch("update_preferences", &[json!({ "sound_effects": false })]);
         assert_eq!(pref["ok"], json!(true));
         assert!(local.join("VISE").join("manager-settings.json").is_file());
+    }
+
+    #[test]
+    fn download_dir_validates_persists_blocks_runner_roots_and_resets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("local");
+        let runner = tmp.path().join("GameDrive").join("VODKA");
+        let custom_dl = tmp.path().join("GameDrive").join("VISE-Downloads");
+        fs::create_dir_all(runner.join("mods")).unwrap();
+        fs::write(runner.join("vodka.exe"), b"MZ").unwrap();
+
+        let mut env = EnvMap::new();
+        env.insert("LOCALAPPDATA".into(), local.to_string_lossy().to_string());
+
+        let bridge = ManagerBridge::new(Some(env.clone()), None, None);
+        assert_eq!(
+            bridge.add_custom_runner_path(&runner.to_string_lossy())["ok"],
+            json!(true)
+        );
+
+        // Runner root and its mod subfolders are rejected to avoid colliding with live mods/.
+        assert_eq!(
+            bridge.set_download_dir(Some(&runner.to_string_lossy()))["ok"],
+            json!(false)
+        );
+        assert_eq!(
+            bridge.set_download_dir(Some(&runner.join("mods").to_string_lossy()))["ok"],
+            json!(false)
+        );
+        assert_eq!(bridge.set_download_dir(Some("relative/path"))["ok"], json!(false));
+
+        // Setting a dedicated folder on the same drive succeeds, persists, and updates work_dir().
+        let set_res = bridge.dispatch("set_download_dir", &[json!(custom_dl.to_string_lossy())]);
+        assert_eq!(set_res["ok"], json!(true));
+        assert!(custom_dl.is_dir());
+        assert!(runners::same_path(&bridge.work_dir(), &custom_dl));
+        assert!(runners::same_path(
+            Path::new(set_res["state"]["effective_download_dir"].as_str().unwrap()),
+            &custom_dl
+        ));
+
+        // keep_downloaded_mods persists via update_preferences.
+        let keep_res = bridge.dispatch(
+            "update_preferences",
+            &[json!({ "keep_downloaded_mods": true })],
+        );
+        assert_eq!(keep_res["ok"], json!(true));
+        assert_eq!(
+            keep_res["state"]["settings"]["keep_downloaded_mods"],
+            json!(true)
+        );
+
+        // Reloading from disk preserves both download_dir and keep_downloaded_mods.
+        let reloaded = ManagerBridge::new(Some(env), None, None);
+        let reloaded_state = reloaded.get_state();
+        assert!(runners::same_path(
+            Path::new(reloaded_state["settings"]["download_dir"].as_str().unwrap()),
+            &custom_dl
+        ));
+        assert_eq!(reloaded_state["settings"]["keep_downloaded_mods"], json!(true));
+
+        // Resetting download_dir returns to the default work directory.
+        let reset_res = reloaded.dispatch("set_download_dir", &[json!("")]);
+        assert_eq!(reset_res["ok"], json!(true));
+        assert_eq!(reset_res["state"]["settings"]["download_dir"], json!(""));
+        assert!(runners::same_path(
+            &reloaded.work_dir(),
+            &reloaded.default_work_dir()
+        ));
+    }
+
+    #[test]
+    fn hub_install_stages_in_download_dir_and_honors_keep_toggle() {
+        use sha2::{Digest, Sha256};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let payload = b"print('hello from hub')\n".to_vec();
+        let sha = hex::encode(Sha256::digest(&payload));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let payload_bg = payload.clone();
+        let sha_bg = sha.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line);
+                    let path = line.split_whitespace().nth(1).unwrap_or("/");
+                    loop {
+                        let mut hdr = String::new();
+                        if reader.read_line(&mut hdr).unwrap_or(0) == 0 || hdr == "\r\n" || hdr == "\n" {
+                            break;
+                        }
+                    }
+                    if path == "/api/v1/mods/hello-hub" {
+                        let body = serde_json::to_vec(&json!({
+                            "slug": "hello-hub",
+                            "title": "Hello Hub",
+                            "latest_version": "1.2.0",
+                            "file_name": "script.luau",
+                            "sha256": sha_bg,
+                        }))
+                        .unwrap();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(&body);
+                    } else if path == "/api/v1/mods/hello-hub/download" {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Mod-SHA256: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            sha_bg,
+                            payload_bg.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.write_all(&payload_bg);
+                    }
+                    let _ = stream.flush();
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        });
+
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let tmp = tempfile::tempdir().unwrap();
+        let runner_dir = tmp.path().join("VODKA");
+        let download_dir = tmp.path().join("GameDriveDownloads");
+        fs::create_dir_all(&runner_dir).unwrap();
+        fs::create_dir_all(&download_dir).unwrap();
+        let install = RunnerInstall {
+            id: "vodka".into(),
+            launcher: "VODKA".into(),
+            label: "VODKA".into(),
+            runner_dir: runner_dir.clone(),
+            ..Default::default()
+        };
+
+        // 1. Default keep_archive=false: installs cleanly and removes temporary download.
+        let out1 = ManagerBridge::install_hub_item(
+            &install,
+            &base,
+            "hello-hub",
+            "",
+            "",
+            "",
+            &download_dir,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out1.record.slug, "hello-hub");
+        assert!(out1.saved_path.is_none());
+        assert!(out1.retention_warning.is_none());
+        assert!(runner_dir.join("scripts/script.luau").is_file());
+        assert!(!download_dir.join("mods").exists());
+        assert!(!download_dir.join("hub-staging").exists());
+        assert_eq!(fs::read_dir(&download_dir).unwrap().count(), 0);
+
+        // 2. keep_archive=true: keeps verified file inside <download_dir>/mods/.
+        let out2 = ManagerBridge::install_hub_item(
+            &install,
+            &base,
+            "hello-hub",
+            "",
+            "",
+            "",
+            &download_dir,
+            true,
+        )
+        .unwrap();
+        assert_eq!(out2.record.slug, "hello-hub");
+        assert!(out2.retention_warning.is_none());
+        let kept = out2.saved_path.expect("expected kept download path");
+        let expected_name = hub::kept_archive_filename("hello-hub", "1.2.0", "script.luau").unwrap();
+        assert_eq!(kept, download_dir.join("mods").join(&expected_name));
+        assert_eq!(fs::read(&kept).unwrap(), payload);
+        assert!(!download_dir.join("hub-staging").exists());
+        let top_entries: Vec<_> = fs::read_dir(&download_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(top_entries, vec!["mods"]);
+
+        // 3. Retention failure (regular file blocking <download_dir>/mods) is non-fatal:
+        //    the committed install still succeeds and returns a retention warning.
+        let blocked_dir = tmp.path().join("BlockedDownloads");
+        fs::create_dir_all(&blocked_dir).unwrap();
+        fs::write(blocked_dir.join("mods"), b"not-a-directory").unwrap();
+        let out3 = ManagerBridge::install_hub_item(
+            &install,
+            &base,
+            "hello-hub",
+            "",
+            "",
+            "",
+            &blocked_dir,
+            true,
+        )
+        .unwrap();
+        assert_eq!(out3.record.slug, "hello-hub");
+        assert!(out3.saved_path.is_none());
+        assert!(out3.retention_warning.is_some());
+        assert!(runner_dir.join("scripts/script.luau").is_file());
+        assert_eq!(fs::read(blocked_dir.join("mods")).unwrap(), b"not-a-directory");
+        let blocked_entries: Vec<_> = fs::read_dir(&blocked_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(blocked_entries, vec!["mods"]);
+
+        // 4. Collection import also completes and captures a profile with warnings when retention fails.
+        let local = tmp.path().join("local_col");
+        let col_runner = tmp.path().join("VODKA-Col");
+        fs::create_dir_all(&col_runner).unwrap();
+        fs::write(col_runner.join("vodka.exe"), b"MZ").unwrap();
+        let mut env = EnvMap::new();
+        env.insert("LOCALAPPDATA".into(), local.to_string_lossy().to_string());
+        env.insert("VISE_HUB_URL".into(), base.clone());
+        let bridge = ManagerBridge::new(Some(env), None, None);
+        let added = bridge.add_custom_runner_path(&col_runner.to_string_lossy());
+        let runner_id = added["runner_id"].as_str().unwrap().to_string();
+        assert_eq!(
+            bridge.set_download_dir(Some(&blocked_dir.to_string_lossy()))["ok"],
+            json!(true)
+        );
+        assert_eq!(
+            bridge.dispatch("update_preferences", &[json!({ "keep_downloaded_mods": true })])["ok"],
+            json!(true)
+        );
+        let col_path = tmp.path().join("my-pack.json");
+        fs::write(
+            &col_path,
+            serde_json::to_vec(&json!({
+                "schema": "vise.hub_collection.v1",
+                "slugs": ["hello-hub"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let col_res = bridge.dispatch(
+            "import_hub_collection",
+            &[json!(col_path.to_string_lossy()), json!(runner_id), json!(["hello-hub"])],
+        );
+        assert_eq!(col_res["ok"], json!(true));
+        assert!(col_res["id"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(col_res["warnings"].as_array().map(|a| a.len()), Some(1));
+        assert!(col_runner.join("scripts/script.luau").is_file());
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn retain_hub_download_replaces_atomically_and_preserves_existing_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work_dir = tmp.path().join("downloads");
+        let staged_v1 = tmp.path().join("v1.luau");
+        let staged_v2 = tmp.path().join("v2.luau");
+        fs::write(&staged_v1, b"version 1").unwrap();
+        fs::write(&staged_v2, b"version 2").unwrap();
+
+        let dest = ManagerBridge::retain_hub_download(
+            &work_dir,
+            &staged_v1,
+            "hello-hub",
+            "1.0.0",
+            "script.luau",
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"version 1");
+
+        // Preparation failure (missing staged file) leaves the existing archive intact with no temp files.
+        let missing = tmp.path().join("missing.luau");
+        assert!(ManagerBridge::retain_hub_download(
+            &work_dir,
+            &missing,
+            "hello-hub",
+            "1.0.0",
+            "script.luau",
+        )
+        .is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"version 1");
+        assert_eq!(fs::read_dir(work_dir.join("mods")).unwrap().count(), 1);
+
+        // Successful replacement overwrites atomically and leaves no temp files behind.
+        let replaced = ManagerBridge::retain_hub_download(
+            &work_dir,
+            &staged_v2,
+            "hello-hub",
+            "1.0.0",
+            "script.luau",
+        )
+        .unwrap();
+        assert_eq!(replaced, dest);
+        assert_eq!(fs::read(&dest).unwrap(), b"version 2");
+        assert_eq!(fs::read_dir(work_dir.join("mods")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn update_preferences_propagates_save_error_without_mutating_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked_settings_root = tmp.path().join("blocked");
+        // Put a regular file where LOCALAPPDATA/VISE would be created so save_settings fails.
+        fs::create_dir_all(&blocked_settings_root).unwrap();
+        fs::write(blocked_settings_root.join("VISE"), b"not-a-dir").unwrap();
+
+        let mut env = EnvMap::new();
+        env.insert(
+            "LOCALAPPDATA".into(),
+            blocked_settings_root.to_string_lossy().to_string(),
+        );
+        let bridge = ManagerBridge::new(Some(env), None, None);
+        assert_eq!(bridge.keep_downloaded_mods(), false);
+
+        let res = bridge.dispatch(
+            "update_preferences",
+            &[json!({ "keep_downloaded_mods": true, "theme": "midnight" })],
+        );
+        assert_eq!(res["ok"], json!(false));
+        assert!(res["error"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(bridge.keep_downloaded_mods(), false);
+        assert_eq!(bridge.get_state()["settings"]["theme"], json!("vice-dusk"));
     }
 }
 

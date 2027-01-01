@@ -251,6 +251,28 @@ int test_atomic_state()
     return 0;
 }
 
+int test_external_note_goes_away()
+{
+    constexpr auto shown = vise::core::kExternalWatermarkMs;
+    UpdateReminderState state;
+    CHECK(!state.watermark_visible_external(500u));
+    state.apply_fetched_release("1.2.2", "v1.2.5");
+    // The time runs from the first frame with the note, not from the start.
+    CHECK(state.watermark_visible_external(1'000u));
+    CHECK(state.watermark_visible_external(1'000u + shown - 1u));
+    CHECK(!state.watermark_visible_external(1'000u + shown));
+    CHECK(!state.watermark_visible_external(9'000u + shown));
+    // The DX12 overlay draws in the game's own frame and keeps it.
+    CHECK(state.watermark_visible());
+
+    // Off and on again shows it once more.
+    state.set_enabled(false);
+    CHECK(!state.watermark_visible_external(10'000u + shown));
+    state.set_enabled(true);
+    CHECK(state.watermark_visible_external(20'000u + shown));
+    return 0;
+}
+
 int test_ini_and_core_config()
 {
     const auto defaults = parse_core_config("");
@@ -336,6 +358,8 @@ int main()
     if (test_watermark_visibility() != 0)
         return 1;
     if (test_atomic_state() != 0)
+        return 1;
+    if (test_external_note_goes_away() != 0)
         return 1;
     if (test_ini_and_core_config() != 0)
         return 1;

@@ -264,11 +264,41 @@ void replay_held_story_saves() noexcept;
 
 vise::core::NativeTracer g_tracer;
 using HandlerHashes = std::unordered_map<void*, uint64_t>;
-std::atomic<std::shared_ptr<const HandlerHashes>> g_handler_hashes;
+std::mutex g_handler_hashes_mutex;
+std::vector<std::shared_ptr<const HandlerHashes>> g_handler_hashes_owned;
+std::atomic<const HandlerHashes*> g_handler_hashes_raw{nullptr};
+
+bool publish_handler_hashes(std::shared_ptr<const HandlerHashes> hashes) noexcept
+{
+    if (!hashes) {
+        g_handler_hashes_raw.store(nullptr, std::memory_order_release);
+        return true;
+    }
+    const HandlerHashes* raw = nullptr;
+    try {
+        std::lock_guard<std::mutex> lock(g_handler_hashes_mutex);
+        for (auto it = g_handler_hashes_owned.rbegin(); it != g_handler_hashes_owned.rend(); ++it) {
+            if (*it && **it == *hashes) {
+                raw = it->get();
+                break;
+            }
+        }
+        if (!raw) {
+            const HandlerHashes* candidate = hashes.get();
+            g_handler_hashes_owned.push_back(std::move(hashes));
+            raw = candidate;
+        }
+    } catch (...) {
+        g_handler_hashes_raw.store(nullptr, std::memory_order_release);
+        return false;
+    }
+    g_handler_hashes_raw.store(raw, std::memory_order_release);
+    return true;
+}
 
 uint64_t traced_hash(void* handler) noexcept
 {
-    const auto hashes = g_handler_hashes.load(std::memory_order_acquire);
+    const auto* hashes = g_handler_hashes_raw.load(std::memory_order_acquire);
     if (!hashes)
         return 0;
     const auto it = hashes->find(handler);
@@ -336,7 +366,21 @@ int copy_utf8_to_c_buf(std::string_view src, char* out_buf, uint32_t cap) noexce
 }
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
 std::mutex g_active_overlay_mutex{};
+std::condition_variable g_active_overlay_cv{};
 vise::core::Dx12ImGuiOverlay* g_active_dx12_overlay = nullptr;
+bool g_active_overlay_stopping = false;
+uint32_t g_active_overlay_in_flight_captures = 0u;
+
+vise::core::Dx12OverlayCaptureBarrier active_overlay_capture_barrier() noexcept
+{
+    return vise::core::Dx12OverlayCaptureBarrier{
+        &g_active_overlay_mutex,
+        &g_active_overlay_cv,
+        &g_active_dx12_overlay,
+        &g_active_overlay_stopping,
+        &g_active_overlay_in_flight_captures,
+    };
+}
 // Set for the whole runtime session when vise.ini has enable_overlay=false.
 // ViceHook draw calls read this before taking g_active_overlay_mutex.
 std::atomic<bool> g_vicehook_overlay_blocked{false};
@@ -425,13 +469,16 @@ public:
             return buffer.read_snapshot(io_poll, slots_restored);
         }
 
+        vise::core::external_hud_begin_canvas_frame();
+
         if (game_ui_ != nullptr && core_->pause_plugins_native_return_armed()) {
             core_->tick_pause_plugins_native_return(
                 vise::core::game_ui_any_settings_page_active(*game_ui_),
                 GetTickCount64());
         }
 
-        const bool has_watermark = vise::core::update_reminder_state().watermark_visible();
+        const bool has_watermark =
+            vise::core::update_reminder_state().watermark_visible_external(GetTickCount64());
         const bool has_luau_hud =
             luau_ui_bound_ && luau_dispatch_ui_ != nullptr &&
             (luau_has_ui_handlers_ == nullptr || luau_has_ui_handlers_(0) != 0);
@@ -7243,7 +7290,7 @@ void trace_script_call(Gta6NativeCallCtx* ctx, Gta6NativeHandlerFn handler)
         return call_handler();
     const auto trace_read = [](const void* source, void* out, std::size_t length) noexcept {
 #if defined(_MSC_VER)
-        return vise::core::read_native_trace_memory(source, out, length);
+        return vise::core::read_native_trace_memory_fast(source, out, length);
 #else
         return watch_read(reinterpret_cast<uintptr_t>(source), out, length) == length;
 #endif
@@ -8194,7 +8241,7 @@ struct TraceSession {
 #if VISE_NEAR_HOOK_WIN64
         (void)g_script_trace.toggle(false);
 #endif
-        g_handler_hashes.store(nullptr, std::memory_order_release);
+        (void)publish_handler_hashes(nullptr);
         if (config.dump) {
             const auto format = config.file.ends_with(".jsonl")
                 ? VISE_NATIVE_TRACE_JSONL : VISE_NATIVE_TRACE_LOG;
@@ -8988,12 +9035,10 @@ private:
                 db_cb.capture_screenshot = [](uint32_t timeout_ms) {
                     vise::core::DevBridgeScreenshot out{};
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
-                    vise::core::Dx12ImGuiOverlay* active_overlay = nullptr;
-                    {
-                        std::lock_guard<std::mutex> ov_lock(g_active_overlay_mutex);
-                        active_overlay = g_active_dx12_overlay;
-                    }
-                    if (active_overlay == nullptr || !active_overlay->installed()) {
+                    vise::core::ScopedActiveOverlayCapture capture_guard(
+                        active_overlay_capture_barrier());
+                    vise::core::Dx12ImGuiOverlay* active_overlay = capture_guard.get();
+                    if (active_overlay == nullptr) {
                         out.error = "DX12 overlay is not installed";
                         return out;
                     }
@@ -9524,12 +9569,17 @@ private:
                     control = [](bool on) noexcept { return g_script_trace.toggle(on); };
             }
 #endif
-            g_handler_hashes.store(std::move(hashes), std::memory_order_release);
-            g_tracer.configure(std::move(known_native_names),
-                               root_path / utf8_to_path(trace_config.file), control);
-            g_tracer.set_enabled(trace_config.enabled);
-            if (trace_config.enabled && !g_tracer.stats().game_hook_active)
-                log(VISE_LOG_WARN, "native tracer: game dispatch hook unavailable");
+            if (publish_handler_hashes(std::move(hashes))) {
+                g_tracer.configure(std::move(known_native_names),
+                                   root_path / utf8_to_path(trace_config.file), control);
+                g_tracer.set_enabled(trace_config.enabled);
+                if (trace_config.enabled && !g_tracer.stats().game_hook_active)
+                    log(VISE_LOG_WARN, "native tracer: game dispatch hook unavailable");
+            } else {
+                g_tracer.configure({}, root_path / utf8_to_path(trace_config.file), nullptr);
+                g_tracer.set_enabled(false);
+                log(VISE_LOG_WARN, "native tracer: failed to publish handler map; tracing disabled");
+            }
 
             // Profile entries given as code patterns (`locate`, see
             // vise/code_locator.hpp) are found here, before any hook changes the
@@ -11406,7 +11456,9 @@ private:
                     if (core_ref.overlay_enabled()) {
                         backend.plugins_ready = []() noexcept {
                             std::lock_guard lock(g_active_overlay_mutex);
-                            return g_active_dx12_overlay != nullptr;
+                            // Frame-gen safe mode has no DX12 overlay: vise-menu's external one draws the page.
+                            return g_active_dx12_overlay != nullptr ||
+                                   vise::core::external_hud_buffer().is_external_active();
                         };
                     }
 #endif
@@ -12768,11 +12820,9 @@ private:
 
                 void reset() {
                     external_hud_host().detach();
+                    active_overlay_capture_barrier().begin_teardown_and_drain(
+                        overlay, "DX12 overlay shutting down");
                     if (overlay.installed()) {
-                        {
-                            std::lock_guard<std::mutex> lock(g_active_overlay_mutex);
-                            g_active_dx12_overlay = nullptr;
-                        }
                         overlay.uninstall();
                     }
                     overlay.set_hud_active_fn(nullptr, nullptr);
@@ -13053,10 +13103,7 @@ private:
                                         log(VISE_LOG_WARN,
                                             "DX12 wrapper detected: probe entry points differ. "
                                             "Using verified live slots. Private vtables may limit overlay coverage.");
-                                    {
-                                        std::lock_guard<std::mutex> lock(g_active_overlay_mutex);
-                                        g_active_dx12_overlay = &overlay;
-                                    }
+                                    active_overlay_capture_barrier().publish(&overlay);
                                     vise::core::external_hud_buffer().set_mode(
                                         vise::core::ExternalHudMode::dx12_active);
                                     log(VISE_LOG_INFO,
@@ -13834,6 +13881,123 @@ VISE_CORE_API void VISE_CALL vise_core_set_menu_open(int32_t open)
     std::lock_guard<std::mutex> lk(g_active_core_mutex);
     if (g_active_core != nullptr)
         g_active_core->set_menu_open(is_open);
+}
+
+VISE_CORE_API int VISE_CALL vise_core_capture_game_frame_v1(
+    uint32_t timeout_ms,
+    int32_t pre_overlay,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint8_t** out_rgba,
+    uint32_t* out_rgba_bytes)
+{
+    if (out_width == nullptr || out_height == nullptr ||
+        out_rgba == nullptr || out_rgba_bytes == nullptr) {
+        return 0;
+    }
+    *out_width = 0u;
+    *out_height = 0u;
+    *out_rgba = nullptr;
+    *out_rgba_bytes = 0u;
+#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
+    try {
+        vise::core::ScopedActiveOverlayCapture capture_guard(
+            active_overlay_capture_barrier());
+        vise::core::Dx12ImGuiOverlay* active_overlay = capture_guard.get();
+        if (active_overlay == nullptr) {
+            return 0;
+        }
+        auto shot = active_overlay->capture_backbuffer(timeout_ms, pre_overlay != 0);
+        if (!shot.ok || shot.width == 0u || shot.height == 0u || shot.rgba.empty() ||
+            shot.rgba.size() > static_cast<std::size_t>(UINT32_MAX)) {
+            return 0;
+        }
+        const std::size_t bytes = shot.rgba.size();
+        auto* buf = new (std::nothrow) uint8_t[bytes];
+        if (buf == nullptr) {
+            return 0;
+        }
+        std::memcpy(buf, shot.rgba.data(), bytes);
+        *out_width = shot.width;
+        *out_height = shot.height;
+        *out_rgba = buf;
+        *out_rgba_bytes = static_cast<uint32_t>(bytes);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+#else
+    (void)timeout_ms;
+    (void)pre_overlay;
+    return 0;
+#endif
+}
+
+VISE_CORE_API int VISE_CALL vise_core_capture_game_frame_scaled_v1(
+    uint32_t timeout_ms,
+    int32_t pre_overlay,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    uint32_t* out_width,
+    uint32_t* out_height,
+    uint8_t** out_rgba,
+    uint32_t* out_rgba_bytes)
+{
+    if (out_width == nullptr || out_height == nullptr ||
+        out_rgba == nullptr || out_rgba_bytes == nullptr ||
+        dst_width < 8u || dst_height < 8u || dst_width > 2048u || dst_height > 2048u) {
+        return 0;
+    }
+    *out_width = 0u;
+    *out_height = 0u;
+    *out_rgba = nullptr;
+    *out_rgba_bytes = 0u;
+#if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
+    try {
+        vise::core::ScopedActiveOverlayCapture capture_guard(
+            active_overlay_capture_barrier());
+        vise::core::Dx12ImGuiOverlay* active_overlay = capture_guard.get();
+        if (active_overlay == nullptr) {
+            return 0;
+        }
+        auto shot = active_overlay->capture_backbuffer_scaled(
+            timeout_ms, pre_overlay != 0, u0, v0, u1, v1, dst_width, dst_height);
+        if (!shot.ok || shot.width == 0u || shot.height == 0u || shot.rgba.empty() ||
+            shot.rgba.size() > static_cast<std::size_t>(UINT32_MAX)) {
+            return 0;
+        }
+        const std::size_t bytes = shot.rgba.size();
+        auto* buf = new (std::nothrow) uint8_t[bytes];
+        if (buf == nullptr) {
+            return 0;
+        }
+        std::memcpy(buf, shot.rgba.data(), bytes);
+        *out_width = shot.width;
+        *out_height = shot.height;
+        *out_rgba = buf;
+        *out_rgba_bytes = static_cast<uint32_t>(bytes);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+#else
+    (void)timeout_ms;
+    (void)pre_overlay;
+    (void)u0;
+    (void)v0;
+    (void)u1;
+    (void)v1;
+    return 0;
+#endif
+}
+
+VISE_CORE_API void VISE_CALL vise_core_free_capture_v1(uint8_t* ptr)
+{
+    delete[] ptr;
 }
 
 VISE_CORE_API int VISE_CALL vise_core_read_external_hud_image_v1(vise_external_hud_image_v1_t* image)

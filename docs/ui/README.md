@@ -17,6 +17,7 @@ required by this bridge.
 | [Pictures](pictures.md) | WIC decode, TxdStore insertion, the asset override and its gate |
 | [Pages](pages.md) | the alert screen, our text hook, buttons and polling |
 | [Pause and Settings rows](pause-settings.md) | layout-source insertion, the attach walk, Settings switches |
+| [Advanced native settings](advanced-settings.md) | on-demand pages, multiple tabs, deferred saves, older hosts and C++/Luau integration |
 | [Phone](phone.md) | wallpaper (M0), the grid app (M1), the remaining API |
 | [Phone comms](phone-comms.md) | one contact for a Contacts row, two-way texts, calls, and notifications |
 | [Social feed](social-feed.md) | shared Snapmatic-style phone feed for Luau: profiles, posts, comments, likes, and contact call/text |

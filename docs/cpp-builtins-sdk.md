@@ -54,7 +54,7 @@ Call built-in native wrappers **only inside your `script_tick` callback** when `
 | `vise::timecycle` | 3 | `set_var_override`, `clear_var_override`, `get_var` |
 | `vise::gps` | 2 | `start_route`, `start_route_to_blip` |
 | `vise::economy` | 6 | `add_cash`, `get_bank_balance`, `lx_bank`, `bank_credit`, `bank_room`, `bank_debit` + `pathset_wallet`, `pathset_bank`, `pathset_stash` |
-| `vise::story` | 9 | Provided via `vise_story.hpp`: `run_flow`, `is_mission_active`, `flow_status` (`FlowStatusInfo`), `is_flow_running`, `active_node_count`, `active_node_at`, `active_nodes`, `refresh_flow`, `pass_node`, `save_write_count`, plus 266-node `missions` catalog & `find(...)` |
+| `vise::story` | 10 | Provided via `vise_story.hpp`: `run_flow`, `is_mission_active`, `flow_status` (`FlowStatusInfo`), `is_flow_running`, `active_node_count`, `active_node_at`, `active_nodes`, `refresh_flow`, `pass_node`, `post_node` (`PostNodeResult`), `save_write_count`, plus 266-node `missions` catalog & `find(...)` |
 | `vise::items` | 15 | `info_find`, `info_count`, `info_hash_at`, `info_add`, `info_preload`, `own_kit`, `set_add_like`, `set_add_section`, `set_name`, `set_add_to_node`, `cost_set`, `cost_clear`, `load_outfit_collection`, `request_model_outfit`, `get_outfit_collection_item` |
 | `vise::store` | 7 | `item_add`, `item_info`, `open_section`, `kit_loaded`, `item_show`, `racks_watch`, `counter_open` |
 | `vise::phone` | 9 | `notify` (standard & timed), `play_sound`, `incoming_call`, `call_state` (`CallStateResult`), `end_call`, `sms_send`, `sms_set_replies`, `sms_poll_reply` (`SmsPollResult`), `sms_clear_thread` + notify/call/sound constants |

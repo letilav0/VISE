@@ -11,11 +11,13 @@ class PreviewD3D11 {
     PreviewCache cache_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view_;
     std::uint64_t shown_ = 0;
+    std::uint32_t shown_preset_ = 0;
+    std::uint32_t shown_rev_ = 0;
 public:
-    void reset() { view_.Reset(); shown_ = 0; }
+    void reset() { view_.Reset(); shown_ = 0; shown_preset_ = 0; shown_rev_ = 0; }
     bool draw(ID3D11Device* device, ImDrawList* dl, Picture p, float x, float y, float w, float h) {
         if (!device || !dl || !p.key) return false;
-        if (!view_ || shown_ != p.key) {
+        if (!view_ || shown_ != p.key || shown_preset_ != p.preset || shown_rev_ != p.revision) {
             const auto frame = cache_.get(p);
             if (!frame) return false;
             D3D11_TEXTURE2D_DESC desc{};
@@ -34,6 +36,8 @@ public:
                 FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, &next))) return false;
             view_ = std::move(next);
             shown_ = p.key;
+            shown_preset_ = p.preset;
+            shown_rev_ = p.revision;
         }
         dl->AddImage(reinterpret_cast<ImTextureID>(view_.Get()), ImVec2(x,y), ImVec2(x+w,y+h));
         return true;

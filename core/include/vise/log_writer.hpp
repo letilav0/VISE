@@ -68,9 +68,10 @@ public:
 
     // Writes every queued line to the file from the calling thread, followed by
     // `crash_line` (without its "[ERROR] " prefix) when it is not empty. Does
-    // nothing while another thread holds the queue or no file is open. The
-    // crash handler calls it; tests call it directly.
-    void flush_queued_now(std::string_view crash_line = {}) noexcept;
+    // nothing while another thread holds the queue or no file is open. Returns
+    // false if the lines are not on the file. The crash handler calls it; tests
+    // call it directly.
+    bool flush_queued_now(std::string_view crash_line = {}) noexcept;
 
     uint64_t lines_queued() const noexcept;
     uint64_t lines_written() const noexcept;

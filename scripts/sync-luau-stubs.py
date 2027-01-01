@@ -177,6 +177,7 @@ VISE_BUILTIN_NATIVE_NAMES: frozenset[str] = frozenset(
         "VISE::_FLOW_ACTIVE_NODE",
         "VISE::_FLOW_REFRESH",
         "VISE::_FLOW_PASS_NODE",
+        "VISE::_FLOW_POST_NODE",
         "VISE::_SHOW_SUBTITLE",
         "VISE::_CLEAR_SUBTITLE",
         "VISE::_WARDROBE_ITEM_COUNT",

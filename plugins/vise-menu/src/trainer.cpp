@@ -15,6 +15,7 @@
 #include "vehicle_catalog.hpp"
 #include "vehicle_hazard_logic.hpp"
 #include "wardrobe_logic.hpp"
+#include "waypoint_tp_logic.hpp"
 #include "world_poi_catalog.hpp"
 
 #include <vise/update_reminder.hpp>
@@ -664,11 +665,19 @@ struct WeaponAttachmentItemState {
     bool done = false;
 };
 
+struct WeaponAttachmentStepResult {
+    std::vector<std::string> failed_weapons;
+    std::vector<std::string> diag_logs;
+    bool any_completed = false;
+};
+
 struct WeaponAttachmentJob {
     alignas(16) uint64_t weapon_guid[2]{};
     uint32_t weapon_key = 0u;
+    std::string display_name;
     bool reselect_when_done = false;
     uint16_t ticks_left = 90u;
+    std::size_t next_item_index = 0u;
     std::vector<WeaponAttachmentItemState> items;
 
     [[nodiscard]] bool has_guid() const noexcept {
@@ -684,6 +693,47 @@ struct WeaponAttachmentJob {
         return std::any_of(items.begin(), items.end(),
                            [](const WeaponAttachmentItemState& item) noexcept { return item.done; });
     }
+
+    [[nodiscard]] std::vector<uint32_t> active_component_hashes() const {
+        std::vector<uint32_t> hashes;
+        hashes.reserve(items.size());
+        for (const auto& item : items) {
+            if (item.spec.item_hash != 0u) {
+                hashes.push_back(item.spec.item_hash);
+            }
+        }
+        return hashes;
+    }
+
+    [[nodiscard]] std::size_t done_count() const noexcept {
+        std::size_t count = 0u;
+        for (const auto& item : items) {
+            if (item.done) {
+                ++count;
+            }
+        }
+        return count;
+    }
+};
+
+std::string resolve_weapon_display_name(uint32_t key, std::string_view hint = {}) {
+    if (!hint.empty()) {
+        return std::string(hint);
+    }
+    for (const auto& entry : kWeaponCatalog) {
+        if (entry.key == key) {
+            return entry.display;
+        }
+    }
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "0x%08X", static_cast<unsigned>(key));
+    return buf;
+}
+
+struct PendingAttachmentCancel {
+    uint32_t weapon_key = 0u;
+    uint32_t item_hash = 0u;
+    uint16_t ticks_left = 60u;
 };
 
 struct WeaponAttachmentRestorer {
@@ -695,12 +745,137 @@ struct WeaponAttachmentRestorer {
 
     vise::NativeHandle ped{};
     std::vector<WeaponAttachmentJob> pending;
+    std::vector<PendingAttachmentCancel> pending_cancels;
+    std::size_t next_job_index = 0u;
     ChildSubmitFn submit_fn = &scarlett::submit_inventory_child_item;
+
+    void clear_pending() noexcept {
+        pending.clear();
+        pending_cancels.clear();
+        next_job_index = 0u;
+        ped = {};
+    }
+
+    void clear_reselect_flags() noexcept {
+        for (auto& job : pending) {
+            job.reselect_when_done = false;
+        }
+    }
+
+    void record_pending_cancel(uint32_t weapon_key, uint32_t item_hash) {
+        if (weapon_key == 0u || item_hash == 0u) {
+            return;
+        }
+        for (auto& c : pending_cancels) {
+            if (c.weapon_key == weapon_key && c.item_hash == item_hash) {
+                c.ticks_left = 60u;
+                return;
+            }
+        }
+        pending_cancels.push_back(PendingAttachmentCancel{weapon_key, item_hash, 60u});
+    }
+
+    void clear_pending_cancel(uint32_t weapon_key, uint32_t item_hash) noexcept {
+        std::erase_if(pending_cancels, [&](const PendingAttachmentCancel& c) noexcept {
+            return c.weapon_key == weapon_key && (item_hash == 0u || c.item_hash == item_hash);
+        });
+    }
+
+    // Cancels all pending attachment jobs for weapon_key and tracks any already-submitted
+    // in-flight grants so they are unequipped if they arrive late. Returns true if any
+    // in-flight item was cancelled.
+    bool cancel_weapon(uint32_t weapon_key) {
+        bool had_submitted = false;
+        for (const auto& job : pending) {
+            if (job.weapon_key != weapon_key) {
+                continue;
+            }
+            for (const auto& st : job.items) {
+                if (st.submitted && !st.done) {
+                    record_pending_cancel(weapon_key, st.spec.item_hash);
+                    had_submitted = true;
+                }
+            }
+        }
+        std::erase_if(pending, [&](const WeaponAttachmentJob& job) noexcept {
+            return job.weapon_key == weapon_key;
+        });
+        return had_submitted;
+    }
+
+    // Removes a single attachment item (or any pending item sharing slot_hash)
+    // from an in-flight restore job without canceling unrelated attachments.
+    // Returns true if an in-flight grant for this item was cancelled.
+    bool cancel_attachment(uint32_t weapon_key, uint32_t item_hash, uint32_t slot_hash = 0u) {
+        bool had_submitted = false;
+        for (auto& job : pending) {
+            if (job.weapon_key != weapon_key) {
+                continue;
+            }
+            std::erase_if(job.items, [&](const WeaponAttachmentItemState& st) {
+                const bool match =
+                    (item_hash != 0u && st.spec.item_hash == item_hash) ||
+                    (is_specific_attachment_slot(slot_hash) && st.spec.slot_hash == slot_hash);
+                if (match && st.submitted && !st.done) {
+                    record_pending_cancel(weapon_key, st.spec.item_hash);
+                    had_submitted = true;
+                }
+                return match;
+            });
+        }
+        std::erase_if(pending, [](const WeaponAttachmentJob& job) noexcept {
+            return job.items.empty();
+        });
+        return had_submitted;
+    }
+
+    // Appends a single attachment to an existing job for weapon_key (or creates
+    // one), replacing any conflicting pending item in the same specific slot.
+    void add_attachment(vise::NativeHandle owner,
+                        uint32_t weapon_key,
+                        WeaponAttachment att,
+                        std::string_view display_name = {}) {
+        if (!owner.valid() || weapon_key == 0u || att.item_hash == 0u || att.item_hash == weapon_key) {
+            return;
+        }
+        if (att.slot_hash == kWeaponSlotIdNone) {
+            att.slot_hash = 0u;
+        }
+        if (owner != ped) {
+            const ChildSubmitFn keep_fn = submit_fn;
+            *this = {};
+            submit_fn = keep_fn;
+            ped = owner;
+        }
+        clear_pending_cancel(weapon_key, att.item_hash);
+        for (auto& existing : pending) {
+            if (existing.weapon_key != weapon_key) {
+                continue;
+            }
+            std::erase_if(existing.items, [&](const WeaponAttachmentItemState& st) {
+                const bool same_item = (st.spec.item_hash == att.item_hash);
+                const bool same_slot =
+                    !same_item && is_specific_attachment_slot(att.slot_hash) &&
+                    st.spec.slot_hash == att.slot_hash;
+                if (same_slot && st.submitted && !st.done) {
+                    record_pending_cancel(weapon_key, st.spec.item_hash);
+                }
+                return same_item || same_slot;
+            });
+            if (existing.items.size() < kMaxWeaponAttachments) {
+                existing.items.push_back(WeaponAttachmentItemState{att, false, false});
+            }
+            existing.ticks_left = 90u;
+            return;
+        }
+        request(owner, weapon_key, {att}, false, display_name);
+    }
 
     void request(vise::NativeHandle owner,
                  uint32_t weapon_key,
                  std::vector<WeaponAttachment> attachments,
-                 bool reselect_when_done = false) {
+                 bool reselect_when_done = false,
+                 std::string_view display_name = {}) {
         attachments = sanitize_weapon_attachments(weapon_key, std::move(attachments));
         if (!owner.valid() || weapon_key == 0u || attachments.empty()) {
             return;
@@ -711,8 +886,15 @@ struct WeaponAttachmentRestorer {
             submit_fn = keep_fn;
             ped = owner;
         }
+        for (const WeaponAttachment& att : attachments) {
+            clear_pending_cancel(weapon_key, att.item_hash);
+        }
+        if (reselect_when_done) {
+            clear_reselect_flags();
+        }
         WeaponAttachmentJob next{};
         next.weapon_key = weapon_key;
+        next.display_name = resolve_weapon_display_name(weapon_key, display_name);
         next.reselect_when_done = reselect_when_done;
         next.items.reserve(attachments.size());
         for (const WeaponAttachment& att : attachments) {
@@ -720,6 +902,19 @@ struct WeaponAttachmentRestorer {
         }
         for (auto& existing : pending) {
             if (existing.weapon_key == weapon_key) {
+                for (const auto& prev_item : existing.items) {
+                    if (!prev_item.submitted || prev_item.done) {
+                        continue;
+                    }
+                    const bool kept = std::any_of(
+                        attachments.begin(), attachments.end(),
+                        [&](const WeaponAttachment& a) noexcept {
+                            return a.item_hash == prev_item.spec.item_hash;
+                        });
+                    if (!kept) {
+                        record_pending_cancel(weapon_key, prev_item.spec.item_hash);
+                    }
+                }
                 existing = std::move(next);
                 return;
             }
@@ -727,43 +922,155 @@ struct WeaponAttachmentRestorer {
         pending.push_back(std::move(next));
     }
 
-    void step(const natives::Invoker& inv, vise::NativeHandle current_ped, AmmoRefills& ammo) {
-        if (pending.empty()) {
-            return;
+    WeaponAttachmentStepResult step(const natives::Invoker& inv,
+                                    vise::NativeHandle current_ped,
+                                    AmmoRefills& ammo) {
+        WeaponAttachmentStepResult result{};
+        if (pending.empty() && pending_cancels.empty()) {
+            return result;
         }
         if (!current_ped.valid() || current_ped != ped) {
             pending.clear();
+            pending_cancels.clear();
             ped = {};
-            return;
-        }
-
-        const int32_t inv_id =
-            inv.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
-        if (inv_id == -1 || inv_id == 0) {
-            for (auto& job : pending) {
-                if (job.ticks_left > 0u) {
-                    --job.ticks_left;
-                }
-            }
-            std::erase_if(pending, [](const WeaponAttachmentJob& job) { return job.ticks_left == 0u; });
-            return;
+            return result;
         }
 
         const uint32_t current = current_weapon_key(inv, ped);
-        std::size_t grants_this_tick = 0u;
+        const int32_t inv_id =
+            inv.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
 
-        for (auto& job : pending) {
+        // Shared per-tick transaction budget covering cancellation unequips,
+        // child equips (INVENTORY_EQUIP_ITEM_WITH_GUID -> 0x02ED7000), and new
+        // child grants (SubmitAddItemTx -> 0x01B111B0).
+        std::size_t tx_ops_this_tick = 0u;
+
+        // Clean up any in-flight attachment grants that arrived after the user
+        // toggled them OFF or ran Strip All before AddItemTx completed.
+        if (!pending_cancels.empty() && inv_id != -1 && inv_id != 0) {
+            for (auto& c : pending_cancels) {
+                uint64_t wguid[2]{};
+                if (scarlett::resolve_ped_weapon_guid(
+                        inv, ped, inv_id, c.weapon_key, current == c.weapon_key, wguid)) {
+                    alignas(16) uint64_t child_guid[4]{};
+                    bool worn = false;
+                    if (scarlett::find_inventory_child_guid(
+                            inv, inv_id, wguid, c.item_hash, child_guid, &worn)) {
+                        bool unequip_ok = !worn;
+                        if (worn) {
+                            if (tx_ops_this_tick >= kMaxWeaponAttachmentGrantsPerTick) {
+                                // Budget exhausted this tick; keep record and retry next tick.
+                                continue;
+                            }
+                            ++tx_ops_this_tick;
+                            const int32_t unequip_tx = scarlett::set_wardrobe_guid_equipped(
+                                inv, inv_id, child_guid, false, kWeaponAttachmentAddReason);
+                            unequip_ok = scarlett::is_valid_inventory_tx(unequip_tx);
+                        }
+                        const bool obj_removed = scarlett::remove_weapon_object_components(
+                            inv, ped, inv_id, wguid, current == c.weapon_key, {c.item_hash});
+                        if (unequip_ok || obj_removed) {
+                            result.any_completed = true;
+                        }
+                        if (unequip_ok) {
+                            c.ticks_left = 0u;
+                            continue;
+                        }
+                    }
+                }
+                if (c.ticks_left > 0u) {
+                    --c.ticks_left;
+                }
+            }
+            std::erase_if(pending_cancels, [](const PendingAttachmentCancel& c) noexcept {
+                return c.ticks_left == 0u;
+            });
+        } else if (!pending_cancels.empty()) {
+            for (auto& c : pending_cancels) {
+                if (c.ticks_left > 0u) {
+                    --c.ticks_left;
+                }
+            }
+            std::erase_if(pending_cancels, [](const PendingAttachmentCancel& c) noexcept {
+                return c.ticks_left == 0u;
+            });
+        }
+
+        if (pending.empty()) {
+            return result;
+        }
+        if (inv_id == -1 || inv_id == 0) {
+            for (auto& job : pending) {
+                if (job.ticks_left > 0u && --job.ticks_left == 0u) {
+                    const auto hashes = job.active_component_hashes();
+                    const bool obj_ok =
+                        scarlett::apply_weapon_object_components(
+                            inv, ped, inv_id, job.weapon_guid, current == job.weapon_key, hashes);
+                    if (obj_ok) {
+                        result.any_completed = true;
+                    } else {
+                        const std::string name =
+                            resolve_weapon_display_name(job.weapon_key, job.display_name);
+                        result.failed_weapons.push_back(name);
+                        char buf[160]{};
+                        std::snprintf(buf, sizeof(buf),
+                                      "[vise-menu] Attachment restore timed out: %s (0x%08X) inv_id=%d",
+                                      name.c_str(), static_cast<unsigned>(job.weapon_key),
+                                      static_cast<int>(inv_id));
+                        result.diag_logs.emplace_back(buf);
+                    }
+                }
+            }
+            std::erase_if(pending, [](const WeaponAttachmentJob& job) { return job.ticks_left == 0u; });
+            return result;
+        }
+
+        // Continue sharing tx_ops_this_tick round-robin across jobs and unfinished
+        // items so repeated invalid tx IDs cannot starve later attachments.
+        const std::size_t job_count = pending.size();
+        const std::size_t job_start = (job_count > 0u) ? (next_job_index % job_count) : 0u;
+        bool rotated_job = false;
+        bool has_deferred_reselect = false;
+        alignas(16) uint64_t deferred_reselect_guid[4]{};
+        uint32_t deferred_reselect_weapon_key = 0u;
+        std::vector<uint32_t> deferred_reselect_hashes;
+        std::string deferred_reselect_name;
+
+        for (std::size_t j_off = 0u; j_off < job_count; ++j_off) {
+            const std::size_t job_idx = (job_start + j_off) % job_count;
+            auto& job = pending[job_idx];
             if (!job.has_guid()) {
                 if (!scarlett::resolve_ped_weapon_guid(
                         inv, ped, inv_id, job.weapon_key, current == job.weapon_key, job.weapon_guid)) {
-                    if (job.ticks_left > 0u) {
-                        --job.ticks_left;
+                    if (job.ticks_left > 0u && --job.ticks_left == 0u) {
+                        const auto hashes = job.active_component_hashes();
+                        const uint32_t live_current = current_weapon_key(inv, ped);
+                        const bool obj_ok =
+                            scarlett::apply_weapon_object_components(
+                                inv, ped, inv_id, job.weapon_guid, live_current == job.weapon_key, hashes);
+                        if (obj_ok) {
+                            result.any_completed = true;
+                        } else {
+                            const std::string name =
+                                resolve_weapon_display_name(job.weapon_key, job.display_name);
+                            result.failed_weapons.push_back(name);
+                            char buf[160]{};
+                            std::snprintf(buf, sizeof(buf),
+                                          "[vise-menu] Attachment restore timed out (no weapon GUID): %s (0x%08X) inv_id=0x%X",
+                                          name.c_str(), static_cast<unsigned>(job.weapon_key),
+                                          static_cast<unsigned>(inv_id));
+                            result.diag_logs.emplace_back(buf);
+                        }
                     }
                     continue;
                 }
             }
 
-            for (auto& item : job.items) {
+            const std::size_t item_count = job.items.size();
+            const std::size_t item_start = (item_count > 0u) ? (job.next_item_index % item_count) : 0u;
+            for (std::size_t i_off = 0u; i_off < item_count; ++i_off) {
+                const std::size_t item_idx = (item_start + i_off) % item_count;
+                auto& item = job.items[item_idx];
                 if (item.done) {
                     continue;
                 }
@@ -771,49 +1078,163 @@ struct WeaponAttachmentRestorer {
                 bool worn = false;
                 if (scarlett::find_inventory_child_guid(
                         inv, inv_id, job.weapon_guid, item.spec.item_hash, child_guid, &worn)) {
-                    if (!worn) {
-                        (void)scarlett::set_wardrobe_guid_equipped(
-                            inv, inv_id, child_guid, true, kWeaponAttachmentAddReason);
+                    if (worn) {
+                        item.done = true;
+                        continue;
                     }
-                    item.done = true;
+                    if (tx_ops_this_tick >= kMaxWeaponAttachmentGrantsPerTick) {
+                        if (!rotated_job) {
+                            next_job_index = job_idx;
+                            rotated_job = true;
+                        }
+                        continue;
+                    }
+                    ++tx_ops_this_tick;
+                    job.next_item_index = (item_idx + 1u) % item_count;
+                    if (!rotated_job && tx_ops_this_tick >= kMaxWeaponAttachmentGrantsPerTick) {
+                        next_job_index = (job_idx + 1u) % job_count;
+                        rotated_job = true;
+                    }
+                    const int32_t equip_tx = scarlett::set_wardrobe_guid_equipped(
+                        inv, inv_id, child_guid, true, kWeaponAttachmentAddReason);
+                    if (scarlett::is_valid_inventory_tx(equip_tx)) {
+                        item.done = true;
+                    }
                     continue;
                 }
                 if (item.submitted) {
                     continue;
                 }
-                if (!scarlett::weapon_guid_accepts_component(
-                        inv, inv_id, job.weapon_guid, item.spec.item_hash)) {
-                    item.done = true;
+                if (tx_ops_this_tick >= kMaxWeaponAttachmentGrantsPerTick) {
+                    if (!rotated_job) {
+                        next_job_index = job_idx;
+                        rotated_job = true;
+                    }
                     continue;
                 }
-                if (grants_this_tick >= kMaxWeaponAttachmentGrantsPerTick) {
-                    continue;
-                }
-                if (submit_fn != nullptr &&
-                    submit_fn(ped, job.weapon_guid, item.spec.item_hash,
-                              item.spec.slot_hash, kWeaponAttachmentAddReason)) {
-                    item.submitted = true;
-                    ++grants_this_tick;
+                if (submit_fn != nullptr) {
+                    ++tx_ops_this_tick;
+                    job.next_item_index = (item_idx + 1u) % item_count;
+                    if (!rotated_job && tx_ops_this_tick >= kMaxWeaponAttachmentGrantsPerTick) {
+                        next_job_index = (job_idx + 1u) % job_count;
+                        rotated_job = true;
+                    }
+                    uint64_t attach_parent[2]{job.weapon_guid[0], job.weapon_guid[1]};
+                    uint32_t attach_recv_item = 0u;
+                    bool attach_is_recv = false;
+                    (void)scarlett::resolve_weapon_attach_parent_guid(
+                        inv, inv_id, job.weapon_guid, item.spec.item_hash,
+                        attach_parent, &attach_recv_item, &attach_is_recv);
+
+                    const bool ok = submit_fn(ped, attach_parent, item.spec.item_hash,
+                                              item.spec.slot_hash, kWeaponAttachmentAddReason);
+                    if (ok) {
+                        item.submitted = true;
+                        char sbuf[224]{};
+                        std::snprintf(sbuf, sizeof(sbuf),
+                                      "[vise-menu] Queued attachment 0x%08X (slot=0x%08X, parent=%s 0x%08X) for %s (0x%08X, inv_id=0x%X)",
+                                      static_cast<unsigned>(item.spec.item_hash),
+                                      static_cast<unsigned>(effective_attachment_slot(item.spec.slot_hash)),
+                                      attach_is_recv ? "recv" : "weap",
+                                      static_cast<unsigned>(attach_is_recv ? attach_recv_item : job.weapon_key),
+                                      resolve_weapon_display_name(job.weapon_key, job.display_name).c_str(),
+                                      static_cast<unsigned>(job.weapon_key),
+                                      static_cast<unsigned>(inv_id));
+                        result.diag_logs.emplace_back(sbuf);
+                    }
                 }
             }
 
             if (job.all_done()) {
-                if (job.reselect_when_done || current == job.weapon_key) {
-                    alignas(16) uint64_t aligned_guid[4]{job.weapon_guid[0], job.weapon_guid[1], 0u, 0u};
-                    inv.call<void>(natives::hash::SET_CURRENT_PED_WEAPON_BY_GUID,
-                                   ped, aligned_guid, true,
-                                   static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+                result.any_completed = true;
+                const auto hashes = job.active_component_hashes();
+                const std::string name =
+                    resolve_weapon_display_name(job.weapon_key, job.display_name);
+                if (job.reselect_when_done) {
+                    has_deferred_reselect = true;
+                    deferred_reselect_guid[0] = job.weapon_guid[0];
+                    deferred_reselect_guid[1] = job.weapon_guid[1];
+                    deferred_reselect_guid[2] = 0u;
+                    deferred_reselect_guid[3] = 0u;
+                    deferred_reselect_weapon_key = job.weapon_key;
+                    deferred_reselect_hashes = hashes;
+                    deferred_reselect_name = name;
+                } else {
+                    const uint32_t live_current = current_weapon_key(inv, ped);
+                    if (!has_deferred_reselect && live_current == job.weapon_key) {
+                        alignas(16) uint64_t aligned_guid[4]{job.weapon_guid[0], job.weapon_guid[1], 0u, 0u};
+                        inv.call<void>(natives::hash::SET_CURRENT_PED_WEAPON_BY_GUID,
+                                       ped, aligned_guid, true,
+                                       static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+                    }
+                    const uint32_t synced_current = current_weapon_key(inv, ped);
+                    const bool obj_synced = scarlett::apply_weapon_object_components(
+                        inv, ped, inv_id, job.weapon_guid, synced_current == job.weapon_key, hashes);
+                    char buf[192]{};
+                    std::snprintf(buf, sizeof(buf),
+                                  "[vise-menu] Restored %zu attachment(s) for %s (0x%08X, inv_id=0x%X, obj_sync=%d)",
+                                  hashes.size(), name.c_str(), static_cast<unsigned>(job.weapon_key),
+                                  static_cast<unsigned>(inv_id), obj_synced ? 1 : 0);
+                    result.diag_logs.emplace_back(buf);
                 }
                 ammo.request(ped, job.weapon_key);
                 job.ticks_left = 0u;
             } else if (job.ticks_left > 0u && --job.ticks_left == 0u) {
-                if (job.any_done()) {
+                const auto hashes = job.active_component_hashes();
+                const uint32_t live_current = current_weapon_key(inv, ped);
+                const bool obj_ok = scarlett::apply_weapon_object_components(
+                    inv, ped, inv_id, job.weapon_guid, live_current == job.weapon_key, hashes);
+                const std::string name =
+                    resolve_weapon_display_name(job.weapon_key, job.display_name);
+                if (obj_ok) {
+                    result.any_completed = true;
                     ammo.request(ped, job.weapon_key);
+                    char buf[192]{};
+                    std::snprintf(buf, sizeof(buf),
+                                  "[vise-menu] Restored %zu attachment(s) via weapon object fallback for %s (0x%08X, inv_id=0x%X)",
+                                  hashes.size(), name.c_str(), static_cast<unsigned>(job.weapon_key),
+                                  static_cast<unsigned>(inv_id));
+                    result.diag_logs.emplace_back(buf);
+                } else {
+                    result.failed_weapons.push_back(name);
+                    char buf[224]{};
+                    std::snprintf(buf, sizeof(buf),
+                                  "[vise-menu] Attachment restore timed out: %s (0x%08X) inv_id=0x%X done=%zu/%zu add_ready=%d",
+                                  name.c_str(), static_cast<unsigned>(job.weapon_key),
+                                  static_cast<unsigned>(inv_id), job.done_count(), job.items.size(),
+                                  scarlett::inventory_child_add_ready() ? 1 : 0);
+                    result.diag_logs.emplace_back(buf);
+                    if (job.any_done()) {
+                        ammo.request(ped, job.weapon_key);
+                    }
                 }
             }
         }
 
+        if (has_deferred_reselect) {
+            inv.call<void>(natives::hash::SET_CURRENT_PED_WEAPON_BY_GUID,
+                           ped, deferred_reselect_guid, true,
+                           static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
+            const uint32_t live_current = current_weapon_key(inv, ped);
+            const bool obj_synced = scarlett::apply_weapon_object_components(
+                inv, ped, inv_id, deferred_reselect_guid,
+                live_current == deferred_reselect_weapon_key, deferred_reselect_hashes);
+            char buf[192]{};
+            std::snprintf(buf, sizeof(buf),
+                          "[vise-menu] Restored %zu attachment(s) for %s (0x%08X, inv_id=0x%X, obj_sync=%d)",
+                          deferred_reselect_hashes.size(), deferred_reselect_name.c_str(),
+                          static_cast<unsigned>(deferred_reselect_weapon_key),
+                          static_cast<unsigned>(inv_id), obj_synced ? 1 : 0);
+            result.diag_logs.emplace_back(buf);
+        }
+
         std::erase_if(pending, [](const WeaponAttachmentJob& job) { return job.ticks_left == 0u; });
+        if (pending.empty()) {
+            next_job_index = 0u;
+        } else {
+            next_job_index %= pending.size();
+        }
+        return result;
     }
 };
 
@@ -1136,6 +1557,9 @@ struct TrainerRuntimeExt {
     float auto_drive_x = 0.0f;
     float auto_drive_y = 0.0f;
     float auto_drive_z = 0.0f;
+
+    // Script-thread-only tracker for the "Always Teleport to Waypoint" toggle.
+    waypoint_tp::Tracker auto_waypoint_tracker{};
 
     void clear_all() noexcept {
         auto keep_bg = std::move(bg_io);
@@ -1543,10 +1967,15 @@ bool parse_indexed_menu_suffix(std::string_view menu_id,
 
 Trainer::Trainer() : runtime_ext_(std::make_unique<TrainerRuntimeExt>()) {
     runtime_ext_->bg_io->bind_io_mutex(&io_mutex_);
+    hover_preview_.set_capture_worker(&preset_capture_worker_);
+    studio_capture_.set_capture_worker(&preset_capture_worker_);
+    studio_capture_.set_overlay_bridge(&global_studio_overlay_bridge());
+    studio_capture_.set_toast_callback([this](std::string msg) { notify(std::move(msg)); });
     probe_menu_toggle_kerosene_asi();
 }
 
 Trainer::~Trainer() {
+    preset_capture_worker_.shutdown();
     if (runtime_ext_ && runtime_ext_->bg_io) {
         runtime_ext_->bg_io->stop_and_flush();
     }
@@ -1647,6 +2076,7 @@ void Trainer::detach_host() {
     freecam_rot_ = {};
     freecam_vel_ = {};
     prev_freecam_ = false;
+    studio_suspended_camera_ = false;
     freecam_has_state_ = false;
     last_freecam_roll_deg_ = 0.0f;
     freecam_mouse_dragging_ = false;
@@ -1869,7 +2299,7 @@ void Trainer::on_script_tick(double dt_seconds) {
 
     const auto queue_t0 = std::chrono::steady_clock::now();
     if (inv_.ready()) {
-        if (menu_open_.load(std::memory_order_acquire) && menu_settings().lock_game_input) {
+        if (studio_capture_.active() || (menu_open_.load(std::memory_order_acquire) && menu_settings().lock_game_input)) {
             // Frame-scoped PAD actions leave the overlay's raw input readers untouched.
             static constexpr std::string_view controls[] = {
                 "INPUT_GAME_MENU_UP", "INPUT_GAME_MENU_DOWN", "INPUT_GAME_MENU_LEFT", "INPUT_GAME_MENU_RIGHT",
@@ -1878,6 +2308,8 @@ void Trainer::on_script_tick(double dt_seconds) {
                 "INPUT_FRONTEND_UP", "INPUT_FRONTEND_DOWN", "INPUT_FRONTEND_LEFT", "INPUT_FRONTEND_RIGHT",
                 "INPUT_FRONTEND_ACCEPT", "INPUT_FRONTEND_CANCEL", "INPUT_FRONTEND_X", "INPUT_FRONTEND_Y",
                 "INPUT_PHONE", "INPUT_CELLPHONE_CANCEL", "INPUT_HUD_SPECIAL", "INPUT_SPECIAL_ABILITY",
+                "INPUT_REVEAL_HUD", "INPUT_SELECT_RADAR_MODE", "INPUT_SHOW_SWITCH_CHARACTER", "INPUT_PHONE_CAMERA",
+                "INPUT_TOGGLE_HOLSTER", "INPUT_INTERACT_LOCKON",
                 "INPUT_JUMP", "INPUT_SPRINT", "INPUT_ENTER", "INPUT_VEH_EXIT", "INPUT_ATTACK", "INPUT_AIM",
                 "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY", "INPUT_RELOAD", "INPUT_OPEN_WHEEL_MENU",
                 "INPUT_CONTEXT", "INPUT_CONTEXT_Y", "INPUT_COVER", "INPUT_VEH_ATTACK", "INPUT_VEH_AIM",
@@ -1961,12 +2393,31 @@ void Trainer::on_script_tick(double dt_seconds) {
     }
 
     HoverPreviewSelection hover_selection{};
-    if (menu_open_.load(std::memory_order_acquire) && !is_menu_search_active()) {
+    std::string open_page_for_preview;
+    bool auto_capture_allowed = false;
+    bool user_hide_hud_for_studio = false;
+    bool user_freeze_time_for_studio = false;
+    {
         std::lock_guard<std::mutex> lk(state_mutex_);
-        if (settings_.live_hover_previews && menu_open_.load(std::memory_order_acquire)) {
+        user_hide_hud_for_studio = misc_.hide_hud;
+        user_freeze_time_for_studio = world_.freeze_time;
+        if (settings_.live_hover_previews && menu_open_.load(std::memory_order_acquire) &&
+            !is_menu_search_active()) {
             hover_selection = hover_preview_selection_;
+            open_page_for_preview = open_menu_page_;
+            auto_capture_allowed = settings_.picture_previews;
         }
     }
+    const bool studio_active_pre = studio_capture_.active();
+    if (studio_active_pre) {
+        hover_selection = {};
+        open_page_for_preview.clear();
+        auto_capture_allowed = false;
+    }
+    // Disable alley auto-snap by default: preset 2D previews come from the clean
+    // high-altitude Studio Photo-Booth (zero wall/alley artifacts).
+    hover_preview_.set_auto_capture_enabled(false);
+    hover_preview_.set_prewarm_vehicle_page(inv_, open_page_for_preview);
     hover_preview_.select(inv_, hover_selection);
 
     for (auto& fn : pending) {
@@ -1986,8 +2437,10 @@ void Trainer::on_script_tick(double dt_seconds) {
     }
 
     const auto ped = get_player_ped();
+    const bool studio_active_now = studio_capture_.active();
     const auto hover_kind = hover_selection.target.kind;
     const bool preview_blocked =
+        studio_active_now ||
         (hover_kind == HoverPreviewKind::Vehicle &&
          (pending_spawn_.phase != SpawnPhase::Idle || vehicle_spawn_task_.active)) ||
         (hover_kind == HoverPreviewKind::Weapon &&
@@ -1996,6 +2449,7 @@ void Trainer::on_script_tick(double dt_seconds) {
          (pending_wardrobe_op_.phase != WardrobeOpPhase::Idle || pending_live_dress_cleanup_.active ||
           pending_outfit_strip_.phase != OutfitStripPhase::Idle));
     hover_preview_.tick(inv_, ped, std::isfinite(dt) ? dt : 0.0, preview_blocked);
+    studio_capture_.tick(inv_, ped, std::isfinite(dt) ? dt : 0.0, user_hide_hud_for_studio, user_freeze_time_for_studio);
     advance_outfit_strip(ped, dt);
     {
         const auto hp = hover_preview_.debug_state();
@@ -2012,6 +2466,51 @@ void Trainer::on_script_tick(double dt_seconds) {
         const int64_t now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
         const bool dev_watch_active =
             now_ns < dev_state_requested_until_ns_.load(std::memory_order_acquire);
+        // Refresh live weapon customizer snapshot only when dirty (initial open,
+        // after toggle/strip/job-completion) or when the player switches guns.
+        // Never re-scan continuously while scrolling (avoids menu tearing/hitches).
+        const bool customizer_page_open = menu_open && open_page == "weap_customize";
+        const bool weapon_page_open = menu_open && (open_page == "weapon" || customizer_page_open);
+        if (weapon_page_open && ped.valid() && inv_.ready()) {
+            weapon_customizer_poll_timer_sec_ += safe_dt;
+            bool force_refresh = false;
+            uint32_t cached_weapon_key = 0u;
+            bool cached_has_weapon = false;
+            {
+                std::lock_guard<std::mutex> slk(state_mutex_);
+                if (weapon_customizer_refresh_delay_sec_ >= 0.0) {
+                    weapon_customizer_refresh_delay_sec_ -= safe_dt;
+                    if (weapon_customizer_refresh_delay_sec_ <= 0.0) {
+                        weapon_customizer_refresh_delay_sec_ = -1.0;
+                        force_refresh = true;
+                    }
+                }
+                if (weapon_customizer_dirty_) {
+                    force_refresh = true;
+                    weapon_customizer_dirty_ = false;
+                }
+                cached_weapon_key = weapon_customizer_.weapon_key;
+                cached_has_weapon = weapon_customizer_.has_weapon;
+            }
+            bool weapon_changed = false;
+            if (!force_refresh && weapon_customizer_poll_timer_sec_ >= 0.4) {
+                weapon_customizer_poll_timer_sec_ = 0.0;
+                const uint32_t live_key = current_weapon_key(inv_, ped);
+                const bool live_customizable = is_customizable_weapon_key(live_key);
+                weapon_changed = (live_customizable != cached_has_weapon) ||
+                                 (live_customizable && live_key != cached_weapon_key);
+            }
+            if (force_refresh || weapon_changed) {
+                weapon_customizer_poll_timer_sec_ = 0.0;
+                refresh_weapon_customizer_snapshot(ped);
+            }
+        } else {
+            weapon_customizer_poll_timer_sec_ = 0.4;
+            std::lock_guard<std::mutex> slk(state_mutex_);
+            weapon_customizer_refresh_delay_sec_ = -1.0;
+            weapon_customizer_dirty_ = true;
+        }
+
         const bool wardrobe_activity =
             pending_live_dress_cleanup_.active ||
             pending_outfit_strip_.phase != OutfitStripPhase::Idle ||
@@ -2144,6 +2643,7 @@ void Trainer::on_script_tick(double dt_seconds) {
     }
 
     advance_teleport(ped, dt);
+    poll_auto_waypoint_teleport(ped);
     if (addon_delete_until_ > 0.0) {
         const auto h = addon_handle_;
         if (!inv_.call<bool>(natives::hash::DOES_ENTITY_EXIST, h)) {
@@ -2862,7 +3362,7 @@ void Trainer::stop_first_person_unconditionally(bool is_shutdown) {
     prev_first_person_ = false;
 }
 
-void Trainer::apply_first_person_tick(vise::NativeHandle ped, double dt) {
+void Trainer::apply_first_person_tick(vise::NativeHandle ped, double dt, bool resume_from_studio) {
     fp_clock_sec_ += (std::isfinite(dt) && dt > 0.0) ? dt : 0.016;
 
     CameraState cst{};
@@ -3013,11 +3513,23 @@ void Trainer::apply_first_person_tick(vise::NativeHandle ped, double dt) {
         inv_.call<void>(natives::hash::SET_CAM_FOV, fp_cam_handle_, fov);
         last_fp_fov_ = fov;
     }
+    if (resume_from_studio) {
+        inv_.call<void>(natives::hash::SET_CAM_ACTIVE, fp_cam_handle_, true);
+        inv_.call<void>(natives::hash::RENDER_SCRIPT_CAMS,
+                        true, false, static_cast<int32_t>(0), true, false, static_cast<int32_t>(0));
+    }
     fp_using_script_cam_ = true;
     prev_first_person_ = true;
 }
 
 void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
+    if (studio_capture_.active()) {
+        studio_suspended_camera_ = true;
+        return;
+    }
+    const bool resume_from_studio = studio_suspended_camera_;
+    studio_suspended_camera_ = false;
+
     CameraState cst{};
     bool noclip_active = false;
     if (runtime_ext_->tick_cache.active) {
@@ -3037,7 +3549,7 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
             !scarlett::firstperson_native_busy()) {
             return;
         }
-        apply_first_person_tick(ped, dt);
+        apply_first_person_tick(ped, dt, resume_from_studio);
         return;
     }
 
@@ -3102,6 +3614,10 @@ void Trainer::apply_camera_tick(vise::NativeHandle ped, double dt) {
         last_freecam_blur_ = blur;
         freecam_has_state_ = true;
         prev_freecam_ = true;
+    } else if (resume_from_studio && freecam_handle_ >= 0) {
+        inv_.call<void>(natives::hash::SET_CAM_ACTIVE, freecam_handle_, true);
+        inv_.call<void>(natives::hash::RENDER_SCRIPT_CAMS,
+                        true, false, static_cast<int32_t>(0), true, false, static_cast<int32_t>(0));
     }
 
     if (cst.freeze_player && !noclip_active && !pending_tp_.active && ped.valid()) {
@@ -6237,7 +6753,25 @@ void Trainer::apply_weapon_tick(vise::NativeHandle ped, double dt) {
     }
 
     auto& ammo = ext.ammo;
-    ext.weapon_attachments.step(inv_, ped, ammo);
+    const auto att_step = ext.weapon_attachments.step(inv_, ped, ammo);
+    for (const std::string& diag : att_step.diag_logs) {
+        log(VISE_LOG_INFO, diag);
+    }
+    if (att_step.any_completed || !att_step.failed_weapons.empty()) {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        weapon_customizer_refresh_delay_sec_ =
+            std::max(weapon_customizer_refresh_delay_sec_, 0.25);
+    }
+    if (!att_step.failed_weapons.empty()) {
+        std::string names;
+        for (std::size_t i = 0u; i < att_step.failed_weapons.size(); ++i) {
+            if (i > 0u) {
+                names += ", ";
+            }
+            names += att_step.failed_weapons[i];
+        }
+        notify("Could not restore attachments for " + names);
+    }
     if (!ammo.pending.empty()) {
         const auto current = current_weapon_key(inv_, ped);
         const auto inventory = inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
@@ -7372,6 +7906,256 @@ void Trainer::advance_tracker_strip_jobs(double dt) {
         });
 }
 
+void Trainer::set_weapon_customizer_snapshot_for_test(WeaponCustomizerSnapshot snap) {
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    weapon_customizer_ = std::move(snap);
+    weapon_customizer_dirty_ = false;
+    weapon_customizer_refresh_delay_sec_ = -1.0;
+}
+
+void Trainer::refresh_weapon_customizer_snapshot(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        return;
+    }
+    WeaponCustomizerSnapshot snap = scarlett::inspect_current_weapon_customizer(inv_, ped);
+    std::lock_guard<std::mutex> lk(state_mutex_);
+    weapon_customizer_ = std::move(snap);
+}
+
+void Trainer::toggle_current_weapon_attachment(uint32_t item_hash,
+                                               uint32_t slot_hash,
+                                               bool enable,
+                                               const std::string& label,
+                                               uint32_t expected_weapon_key) {
+    if (!inv_.ready() || item_hash == 0u) {
+        notify("Natives unavailable");
+        return;
+    }
+    const auto ped = get_player_ped();
+    if (!ped.valid()) {
+        notify("Player ped unavailable");
+        return;
+    }
+
+    // Re-inspect live weapon state on the script thread before mutating so we never
+    // apply an attachment to the wrong gun if the player swapped weapons.
+    WeaponCustomizerSnapshot snap = scarlett::inspect_current_weapon_customizer(inv_, ped);
+    if (!snap.has_weapon || !is_customizable_weapon_key(snap.weapon_key)) {
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            weapon_customizer_ = std::move(snap);
+        }
+        notify("Hold a firearm to customize attachments");
+        return;
+    }
+    if (expected_weapon_key != 0u && snap.weapon_key != expected_weapon_key) {
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            weapon_customizer_ = std::move(snap);
+        }
+        notify("Weapon changed — refreshed");
+        return;
+    }
+
+    const int32_t inv_id =
+        inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+    const bool has_inv = (inv_id != -1 && inv_id != 0);
+
+    auto remove_single = [&](uint32_t rem_hash, uint32_t rem_slot) -> bool {
+        const bool cancelled_in_flight =
+            runtime_ext_->weapon_attachments.cancel_attachment(snap.weapon_key, rem_hash, rem_slot);
+        bool found_child = false;
+        int32_t unequip_tx = 0;
+        if (has_inv && snap.has_guid) {
+            alignas(16) uint64_t child_guid[4]{};
+            // find_inventory_child_guid searches both depth-1 (weapon_guid) and depth-2
+            // (slot-0x8FC3C407 receiver children where gun-shop attachments live).
+            if (scarlett::find_inventory_child_guid(
+                    inv_, inv_id, snap.weapon_guid, rem_hash, child_guid)) {
+                found_child = true;
+                unequip_tx = scarlett::set_wardrobe_guid_equipped(
+                    inv_, inv_id, child_guid, false, kWeaponAttachmentAddReason);
+            }
+        }
+        const bool obj_removed = scarlett::remove_weapon_object_components(
+            inv_, ped, inv_id, snap.weapon_guid, true, {rem_hash});
+        const bool unequip_ok = found_child && scarlett::is_valid_inventory_tx(unequip_tx);
+        char rbuf[192]{};
+        std::snprintf(rbuf, sizeof(rbuf),
+                      "[vise-menu] Remove attachment 0x%08X (slot=0x%08X): found_guid=%d unequip_tx=0x%08X obj_removed=%d",
+                      static_cast<unsigned>(rem_hash),
+                      static_cast<unsigned>(rem_slot),
+                      found_child ? 1 : 0,
+                      static_cast<unsigned>(unequip_tx),
+                      obj_removed ? 1 : 0);
+        log(VISE_LOG_INFO, rbuf);
+        return unequip_ok || obj_removed || cancelled_in_flight;
+    };
+
+    if (enable) {
+        // If an owned receiver child matching this item isn't currently worn (e.g. a unique
+        // preset variant is worn in 0x8FC3C407 while the attachment belongs to the base
+        // receiver), equip the matching receiver child first so the attachment renders.
+        if (has_inv && snap.has_guid) {
+            uint64_t attach_parent[2]{};
+            uint32_t recv_item = 0u;
+            bool is_recv = false;
+            if (scarlett::resolve_weapon_attach_parent_guid(
+                    inv_, inv_id, snap.weapon_guid, item_hash,
+                    attach_parent, &recv_item, &is_recv) &&
+                is_recv && recv_item != 0u) {
+                uint64_t recv_guid_check[2]{};
+                bool recv_worn = false;
+                if (scarlett::find_inventory_child_guid(
+                        inv_, inv_id, snap.weapon_guid, recv_item, recv_guid_check, &recv_worn) &&
+                    !recv_worn) {
+                    (void)scarlett::set_wardrobe_guid_equipped(
+                        inv_, inv_id, recv_guid_check, true, kWeaponAttachmentAddReason);
+                }
+            }
+        }
+
+        // Unequip & detach any active sibling sharing this exact attachment slot.
+        const auto conflicts = collect_conflicting_slot_mods(snap, item_hash, slot_hash);
+        for (const auto& c : conflicts) {
+            (void)remove_single(c.item_hash, c.slot_hash);
+        }
+
+        // Queue inventory grant/equip + live CWeaponObject sync via the hardened restorer.
+        runtime_ext_->weapon_attachments.add_attachment(
+            ped, snap.weapon_key, WeaponAttachment{item_hash, slot_hash}, snap.weapon_name);
+
+        // Also attempt immediate visual mount on CWeaponObject for responsive 1-click feedback.
+        (void)scarlett::apply_weapon_object_components(
+            inv_, ped, inv_id, snap.weapon_guid, true, {item_hash});
+
+        // Optimistically flip local snapshot state so the toggle pill stays ON while
+        // the async AddItemTx/equip job finishes (deferred verify runs on job completion).
+        for (auto& opt : snap.options) {
+            if (opt.item_hash == item_hash) {
+                opt.worn = true;
+                opt.mounted = true;
+            } else if (is_specific_attachment_slot(slot_hash) && opt.slot_hash == slot_hash) {
+                opt.worn = false;
+                opt.mounted = false;
+            }
+        }
+        notify("Equipped: " + label);
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            weapon_customizer_ = std::move(snap);
+        }
+        return;
+    } else {
+        if (remove_single(item_hash, slot_hash)) {
+            for (auto& opt : snap.options) {
+                if (opt.item_hash == item_hash) {
+                    opt.worn = false;
+                    opt.mounted = false;
+                }
+            }
+            notify("Removed: " + label);
+        } else {
+            notify("Could not remove: " + label);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        weapon_customizer_ = std::move(snap);
+        weapon_customizer_refresh_delay_sec_ =
+            std::max(weapon_customizer_refresh_delay_sec_, 0.35);
+    }
+}
+
+void Trainer::strip_current_weapon_attachments(uint32_t expected_weapon_key) {
+    if (!inv_.ready()) {
+        notify("Natives unavailable");
+        return;
+    }
+    const auto ped = get_player_ped();
+    if (!ped.valid()) {
+        notify("Player ped unavailable");
+        return;
+    }
+    WeaponCustomizerSnapshot snap = scarlett::inspect_current_weapon_customizer(inv_, ped);
+    if (!snap.has_weapon || !is_customizable_weapon_key(snap.weapon_key)) {
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            weapon_customizer_ = std::move(snap);
+        }
+        notify("Hold a firearm to strip attachments");
+        return;
+    }
+    if (expected_weapon_key != 0u && snap.weapon_key != expected_weapon_key) {
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            weapon_customizer_ = std::move(snap);
+        }
+        notify("Weapon changed — refreshed");
+        return;
+    }
+
+    const bool cancelled_in_flight =
+        runtime_ext_->weapon_attachments.cancel_weapon(snap.weapon_key);
+    const int32_t inv_id =
+        inv_.call<int32_t>(natives::hash::INVENTORY_GET_INVENTORY_ID_FROM_PED, ped);
+    const bool has_inv = (inv_id != -1 && inv_id != 0);
+
+    std::vector<uint32_t> to_remove;
+    std::vector<std::size_t> active_indices;
+    std::vector<bool> unequip_succeeded;
+    for (std::size_t i = 0u; i < snap.options.size(); ++i) {
+        const auto& opt = snap.options[i];
+        if (!opt.active()) {
+            continue;
+        }
+        to_remove.push_back(opt.item_hash);
+        active_indices.push_back(i);
+        bool tx_ok = false;
+        if (has_inv && snap.has_guid) {
+            alignas(16) uint64_t child_guid[4]{};
+            if (scarlett::find_inventory_child_guid(
+                    inv_, inv_id, snap.weapon_guid, opt.item_hash, child_guid)) {
+                const int32_t unequip_tx = scarlett::set_wardrobe_guid_equipped(
+                    inv_, inv_id, child_guid, false, kWeaponAttachmentAddReason);
+                tx_ok = scarlett::is_valid_inventory_tx(unequip_tx);
+            }
+        }
+        unequip_succeeded.push_back(tx_ok);
+    }
+    if (!to_remove.empty()) {
+        const bool obj_removed = scarlett::remove_weapon_object_components(
+            inv_, ped, inv_id, snap.weapon_guid, true, to_remove);
+        std::size_t removed_count = 0u;
+        for (std::size_t k = 0u; k < active_indices.size(); ++k) {
+            if (unequip_succeeded[k] || obj_removed || cancelled_in_flight) {
+                auto& opt = snap.options[active_indices[k]];
+                opt.worn = false;
+                opt.mounted = false;
+                ++removed_count;
+            }
+        }
+        if (removed_count > 0u) {
+            notify("Stripped " + std::to_string(removed_count) + " attachment(s) from " +
+                   snap.weapon_name);
+        } else {
+            notify("Could not strip attachments from " + snap.weapon_name);
+        }
+    } else if (cancelled_in_flight) {
+        notify("Cancelled pending attachments on " + snap.weapon_name);
+    } else {
+        notify("No active attachments on " + snap.weapon_name);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        weapon_customizer_ = std::move(snap);
+        weapon_customizer_refresh_delay_sec_ =
+            std::max(weapon_customizer_refresh_delay_sec_, 0.35);
+    }
+}
+
 void Trainer::set_inventory_child_submit_fn_for_test(InventoryChildSubmitFn fn) noexcept {
     if (runtime_ext_) {
         runtime_ext_->weapon_attachments.submit_fn =
@@ -7398,6 +8182,10 @@ void Trainer::begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
     }
 
     attachments = sanitize_weapon_attachments(weapon_key, std::move(attachments));
+    runtime_ext_->weapon_attachments.clear_reselect_flags();
+    if (attachments.empty()) {
+        runtime_ext_->weapon_attachments.cancel_weapon(weapon_key);
+    }
 
     const bool owned = inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON,
                                        ped, weapon_key, static_cast<int32_t>(0), false);
@@ -7405,7 +8193,8 @@ void Trainer::begin_weapon_acquire(vise::NativeHandle ped, uint32_t weapon_key,
         inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON,
                         ped, weapon_key, true, static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
         if (!attachments.empty()) {
-            runtime_ext_->weapon_attachments.request(ped, weapon_key, std::move(attachments), true);
+            runtime_ext_->weapon_attachments.request(
+                ped, weapon_key, std::move(attachments), true, display_name);
         }
         runtime_ext_->ammo.request(ped, weapon_key);
         notify((weapon_key == kCoilShocker ? "Equip requested for " : "Equipped ") + display_name);
@@ -7490,6 +8279,7 @@ bool Trainer::has_pinned_async_tasks() const noexcept {
            scarlett::async_entity_task_pinned(pending_bg_spawn_.spawn_task) ||
            scarlett::async_entity_task_pinned(pending_wardrobe_op_.give_task) ||
            hover_preview_.has_pinned_task() ||
+           studio_capture_.has_pinned_task() ||
            std::any_of(chaos_gives_.begin(), chaos_gives_.end(),
                        [](const scarlett::AsyncEntityTask& task) {
                            return scarlett::async_entity_task_pinned(task);
@@ -7602,7 +8392,8 @@ void Trainer::advance_weapon_acquire(vise::NativeHandle ped, double dt) {
                 ped,
                 pending_weapon_.weapon_key,
                 std::move(pending_weapon_.attachments),
-                pending_weapon_.reselect_after_attachments);
+                pending_weapon_.reselect_after_attachments,
+                pending_weapon_.display_name);
         }
         runtime_ext_->ammo.request(ped, pending_weapon_.weapon_key);
         const std::string name = pending_weapon_.display_name;
@@ -7638,8 +8429,13 @@ void Trainer::begin_weapon_kit(vise::NativeHandle ped, std::size_t kit_index) {
         notify("Player or natives unavailable");
         return;
     }
-    const auto& kit = kCuratedWeaponKits[kit_index];
+    if (!release_pending_weapon()) {
+        notify("Weapon request already pending");
+        return;
+    }
     pending_weapon_kit_queue_.clear();
+    runtime_ext_->weapon_attachments.clear_pending();
+    const auto& kit = kCuratedWeaponKits[kit_index];
     pending_kit_name_ = kit.name;
     pending_kit_granted_ = 0;
 
@@ -7675,6 +8471,7 @@ void Trainer::begin_weapon_loadout_preset(vise::NativeHandle ped, std::size_t pr
         notify("Weapon request already pending");
         return;
     }
+    runtime_ext_->weapon_attachments.clear_pending();
     pending_weapon_kit_queue_.clear();
     pending_kit_name_ = preset.name;
     pending_kit_granted_ = 0;
@@ -7749,6 +8546,18 @@ void Trainer::save_current_weapon_loadout(vise::NativeHandle ped) {
 
     const std::size_t count = captured.size();
     const std::size_t attachment_count = count_saved_attachments(captured);
+    for (const SavedWeaponEntry& entry : captured) {
+        for (const WeaponAttachment& att : entry.attachments) {
+            char abuf[160]{};
+            std::snprintf(abuf, sizeof(abuf),
+                          "[vise-menu] Captured attachment 0x%08X (slot=0x%08X) on %s (0x%08X)",
+                          static_cast<unsigned>(att.item_hash),
+                          static_cast<unsigned>(att.slot_hash),
+                          resolve_weapon_display_name(entry.weapon_key).c_str(),
+                          static_cast<unsigned>(entry.weapon_key));
+            log(VISE_LOG_INFO, abuf);
+        }
+    }
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
         saved_weapon_loadout_ = std::move(captured);
@@ -7804,6 +8613,7 @@ void Trainer::apply_saved_weapon_loadout(vise::NativeHandle ped) {
         notify("Weapon request already pending");
         return;
     }
+    runtime_ext_->weapon_attachments.clear_pending();
     pending_weapon_kit_queue_.clear();
     pending_kit_name_ = "Saved Loadout";
     pending_kit_granted_ = 0;
@@ -7851,7 +8661,11 @@ void Trainer::advance_weapon_kit_queue(vise::NativeHandle ped) {
                             static_cast<int32_t>(0), false, false, static_cast<int32_t>(4));
             if (!item.attachments.empty()) {
                 runtime_ext_->weapon_attachments.request(
-                    ped, item.weapon_key, std::move(item.attachments), item.reselect_after_attachments);
+                    ped,
+                    item.weapon_key,
+                    std::move(item.attachments),
+                    item.reselect_after_attachments,
+                    item.display_name);
             }
             runtime_ext_->ammo.request(ped, item.weapon_key);
             ++pending_kit_granted_;
@@ -8146,6 +8960,51 @@ void Trainer::begin_waypoint_teleport(vise::NativeHandle ped) {
         return;
     }
     begin_ground_sweep_teleport(ped, wp.x, wp.y, "waypoint", 200.0f);
+}
+
+void Trainer::poll_auto_waypoint_teleport(vise::NativeHandle ped) {
+    if (!inv_.ready() || !ped.valid()) {
+        return;
+    }
+
+    bool enabled = false;
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        enabled = teleport_.always_waypoint_tp;
+    }
+    auto& ext = *runtime_ext_;
+    if (!enabled) {
+        // Forget the last pin so switching the row on never fires for an old waypoint.
+        ext.auto_waypoint_tracker = {};
+        return;
+    }
+
+    const bool waypoint_active = inv_.call<bool>(natives::hash::IS_WAYPOINT_ACTIVE);
+    waypoint_tp::Point wp{};
+    if (waypoint_active) {
+        const vise::Vec3 coords = inv_.call<vise::Vec3>(natives::hash::GET_WAYPOINT_COORDS);
+        wp.x = coords.x;
+        wp.y = coords.y;
+        wp.z = coords.z;
+    }
+
+    const auto decision = waypoint_tp::decide(
+        ext.auto_waypoint_tracker, enabled, waypoint_active, wp, pending_tp_.active);
+    if (!decision.trigger) {
+        ext.auto_waypoint_tracker = decision.tracker;
+        return;
+    }
+
+    // A protagonist switch rejects teleports; keep the pin pending and retry
+    // silently on the next tick instead of repeating the refusal toast.
+    uint8_t raw_switch = 0u;
+    if (inv_.call<bool>(natives::hash::IS_PLAYER_SWITCH_IN_PROGRESS) ||
+        (scarlett::read_player_switch_in_progress(raw_switch) && raw_switch != 0u)) {
+        return;
+    }
+
+    ext.auto_waypoint_tracker = decision.tracker;
+    begin_waypoint_teleport(ped);
 }
 
 void Trainer::advance_teleport(vise::NativeHandle ped, double dt) {
@@ -10793,7 +11652,9 @@ void Trainer::shutdown_restore() {
     resume_game();
     unsubscribe_custom_anim_events();
     park_live_async_tasks();
+    studio_capture_.shutdown(inv_);
     hover_preview_.shutdown(inv_);
+    preset_capture_worker_.shutdown();
     if (inv_.ready()) {
         if (animal_task_held_) {
             const vise::NativeHandle animal_ped = get_player_ped();
@@ -10849,6 +11710,7 @@ void Trainer::shutdown_restore() {
         noclip_land_grace_sec_ = 0.0;
         freecam_handle_ = -1;
         prev_freecam_ = false;
+        studio_suspended_camera_ = false;
         freecam_has_state_ = false;
         freecam_frozen_ent_ = {};
         freecam_lock_has_tid_ = false;
@@ -12455,17 +13317,30 @@ void Trainer::apply_loadout_preset(const LoadoutPreset& raw_preset) {
 
         // 1. Equip saved primary weapon if owned, or acquire it safely (preserving saved attachments).
         if (preset.primary_weapon_hash != 0u) {
-            if (inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON, ped, preset.primary_weapon_hash,
-                                static_cast<int32_t>(0), false)) {
-                inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON, ped, preset.primary_weapon_hash,
-                                true, static_cast<int32_t>(0), false, false, static_cast<int32_t>(0));
-                if (!preset.primary_weapon_attachments.empty()) {
-                    runtime_ext_->weapon_attachments.request(
-                        ped, preset.primary_weapon_hash, preset.primary_weapon_attachments, true);
-                }
+            if (!release_pending_weapon()) {
+                notify("Weapon request already pending");
             } else {
-                begin_weapon_acquire(ped, preset.primary_weapon_hash, preset.name + " weapon", 250u,
-                                     preset.primary_weapon_attachments);
+                pending_weapon_kit_queue_.clear();
+                pending_kit_name_.clear();
+                pending_kit_granted_ = 0;
+                runtime_ext_->weapon_attachments.clear_pending();
+                if (inv_.call<bool>(natives::hash::HAS_PED_GOT_WEAPON, ped, preset.primary_weapon_hash,
+                                    static_cast<int32_t>(0), false)) {
+                    inv_.call<void>(natives::hash::SET_CURRENT_PED_WEAPON, ped, preset.primary_weapon_hash,
+                                    true, static_cast<int32_t>(0), false, false, static_cast<int32_t>(0));
+                    if (!preset.primary_weapon_attachments.empty()) {
+                        runtime_ext_->weapon_attachments.request(
+                            ped,
+                            preset.primary_weapon_hash,
+                            preset.primary_weapon_attachments,
+                            true,
+                            resolve_weapon_display_name(preset.primary_weapon_hash));
+                    }
+                } else {
+                    begin_weapon_acquire(ped, preset.primary_weapon_hash,
+                                         resolve_weapon_display_name(preset.primary_weapon_hash), 250u,
+                                         preset.primary_weapon_attachments);
+                }
             }
         }
 
@@ -12579,6 +13454,7 @@ MenuPage Trainer::build_page(const std::string& menu_id) {
     if (menu_id == "veh_spawn_opts")  return build_vehicle_spawn_opts_page();
     if (menu_id.rfind("veh_cat_", 0) == 0) return build_vehicle_category_page(menu_id);
     if (menu_id == "weapon")          return build_weapon_page();
+    if (menu_id == "weap_customize")  return build_weapon_customizer_page();
     if (menu_id == "weap_loadouts")   return build_weapon_loadouts_page();
     if (menu_id == "weap_give")       return build_weapon_give_page();
     if (menu_id.rfind("weap_cat_", 0) == 0) return build_weapon_category_page(menu_id);
@@ -15949,7 +16825,7 @@ MenuPage Trainer::build_vehicle_versions_page(const std::string& id) {
         std::lock_guard<std::mutex> lk(state_mutex_);
         fav_snapshot = favorites_;
     }
-    page.rows.reserve(model->count + 1);
+    page.rows.reserve(model->count + 2);
     auto stock_row = make_vehicle_spawn_row(model->model, model->display,
                                             fav_snapshot.is_favorite(model->model), 0u);
     stock_row.id = make_row_id(id, "stock");
@@ -15959,6 +16835,28 @@ MenuPage Trainer::build_vehicle_versions_page(const std::string& id) {
         page.legacy_row_aliases.emplace_back(legacy_stock_id, stock_row.id);
     }
     page.rows.push_back(std::move(stock_row));
+    std::vector<uint32_t> model_presets;
+    model_presets.reserve(model->count);
+    for (size_t i = model->first; i < model->first + model->count; ++i) {
+        model_presets.push_back(factory::versions[i].preset);
+    }
+    const std::size_t studio_done =
+        art::global_preset_preview_store().count_studio(model_presets);
+    const bool force_reshoot = (studio_done >= model->count);
+    const std::string model_name_copy(model->model);
+    auto studio_row = make_action(
+        force_reshoot ? "Re-capture Studio 2D Previews" : "Studio Capture 2D Previews",
+        "Shoots clean high-altitude studio 2D thumbnails for this vehicle with loading convergence checks (Esc/B to cancel).",
+        [this, model_name_copy, force_reshoot]() {
+            enqueue([this, model_name_copy, force_reshoot]() {
+                if (!studio_capture_.start_for_model(model_name_copy, force_reshoot)) {
+                    notify("Studio capture is already running");
+                }
+            });
+        },
+        std::to_string(studio_done) + "/" + std::to_string(model->count));
+    studio_row.id = make_row_id(id, "studio_capture");
+    page.rows.push_back(std::move(studio_row));
     for (size_t i = model->first; i < model->first + model->count; ++i) {
         const auto& version = factory::versions[i];
         const auto code = format_hash32(version.preset);
@@ -15966,8 +16864,14 @@ MenuPage Trainer::build_vehicle_versions_page(const std::string& id) {
         auto row = make_vehicle_spawn_row(model->model, version.display,
                                           fav_snapshot.is_favorite(preset_key), version.preset);
         row.id = make_row_id(id, code);
-        row.description = std::string(model->model) + ":" + code +
-                          " | Spawn this factory preset. The picture shows the base model.";
+        const auto pic_tier = art::global_preset_preview_store().tier(version.preset);
+        const char* preview_suffix =
+            pic_tier == art::PresetCaptureTier::Studio
+                ? " | Spawn this factory preset (studio 2D preview)."
+                : (pic_tier == art::PresetCaptureTier::AutoSnap
+                       ? " | Spawn this factory preset (auto-snap 2D preview)."
+                       : " | Spawn this factory preset. The picture shows the base model.");
+        row.description = std::string(model->model) + ":" + code + preview_suffix;
         page.rows.push_back(std::move(row));
     }
     return page;
@@ -15979,9 +16883,29 @@ MenuPage Trainer::build_vehicle_standout_variants_page() {
     page.searchable = true;
     page.show_preview_status = true;
     page.subtitle = "STANDOUT & NAMED VARIANTS (" + std::to_string(kVehicleVariants.size()) + ")";
-    page.rows.reserve(kVehicleVariants.size() + 1u);
+    page.rows.reserve(kVehicleVariants.size() + 2u);
     page.rows.push_back(make_search_trigger("Filter Standout Variants (/ or Ctrl+F)",
                                             "Search wrapped, police, military, taxi, and named preset variants."));
+    std::vector<uint32_t> standout_presets;
+    standout_presets.reserve(kVehicleVariants.size());
+    for (const auto& variant : kVehicleVariants) {
+        standout_presets.push_back(variant.preset_hash);
+    }
+    const std::size_t standouts_done =
+        art::global_preset_preview_store().count_studio(standout_presets);
+    auto studio_standouts_row = make_action(
+        "Studio Capture All Standouts (2D)",
+        "Captures clean 3/4 2D thumbnails for all named standout presets behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).",
+        [this]() {
+            enqueue([this]() {
+                if (!studio_capture_.start_for_standouts(false)) {
+                    notify("Studio capture is already running");
+                }
+            });
+        },
+        std::to_string(standouts_done) + "/" + std::to_string(kVehicleVariants.size()));
+    studio_standouts_row.id = make_row_id("veh_standout_variants", "studio_capture_standouts");
+    page.rows.push_back(std::move(studio_standouts_row));
     VehicleFavoritesStore fav_snapshot;
     {
         std::lock_guard<std::mutex> lk(state_mutex_);
@@ -16439,6 +17363,42 @@ MenuPage Trainer::build_vehicle_spawner_page() {
         "Custom Vehicle Presets (" + std::to_string(preset_count) + ")",
         "Save and spawn custom vehicle setups (god mode, tyres, nitrous, top speed, lights).",
         "veh_presets"));
+
+    {
+        const std::size_t total_presets = std::size(factory::versions);
+        std::vector<uint32_t> all_presets;
+        all_presets.reserve(total_presets);
+        for (const auto& v : factory::versions) {
+            all_presets.push_back(v.preset);
+        }
+        const std::size_t studio_done =
+            art::global_preset_preview_store().count_studio(all_presets);
+        const std::size_t remaining = (total_presets > studio_done) ? (total_presets - studio_done) : 0u;
+        const bool force_reshoot = (remaining == 0u);
+        const std::size_t est_min = std::max<std::size_t>(1u, (remaining * 35u + 5999u) / 6000u);
+        std::string desc;
+        if (force_reshoot) {
+            desc = "All " + std::to_string(total_presets) +
+                   " vehicle presets are already studio-captured. Press Enter to re-capture all from scratch (blocks input behind a freeze-frame curtain; Esc/B to cancel).";
+        } else {
+            desc = "Remaining: " + std::to_string(remaining) + " presets (~" + std::to_string(est_min) +
+                   " min; " + std::to_string(studio_done) +
+                   " already saved will be skipped). Captures in high-altitude studio with loading verification; blocks input behind a freeze-frame curtain; press Esc/B anytime to stop and resume later.";
+        }
+        auto capture_all_row = make_action(
+            force_reshoot ? "Re-capture All Vehicle Presets (2D)" : "Studio Capture All Vehicle Presets (2D)",
+            std::move(desc),
+            [this, force_reshoot]() {
+                enqueue([this, force_reshoot]() {
+                    if (!studio_capture_.start_for_all(force_reshoot)) {
+                        notify("Studio capture is already running");
+                    }
+                });
+            },
+            std::to_string(studio_done) + "/" + std::to_string(total_presets));
+        capture_all_row.id = make_row_id("veh_spawner", "studio_capture_all");
+        p.rows.push_back(std::move(capture_all_row));
+    }
 
     p.rows.push_back(make_section("VEHICLE CLASSES (" + std::to_string(spawn_count) + ")"));
     for (const auto& cat : kVehicleCategories) {
@@ -16914,6 +17874,22 @@ MenuPage Trainer::build_weapon_page() {
     p.rows.push_back(make_submenu("Acquire / Equip Weapon", "Acquire or equip individual verified GTA VI weapons (respects inventory slots).", "weap_give"));
 
     {
+        std::string held_badge = "None";
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            if (weapon_customizer_.has_weapon && !weapon_customizer_.weapon_name.empty()) {
+                held_badge = compact_weapon_badge(weapon_customizer_.weapon_name, 16u);
+            }
+        }
+        MenuRow cust_sub = make_submenu(
+            "Customize Weapon",
+            "Toggle attachments on your equipped firearm.",
+            "weap_customize");
+        cust_sub.right_text = std::move(held_badge);
+        p.rows.push_back(std::move(cust_sub));
+    }
+
+    {
         std::size_t saved_count = 0u;
         {
             std::lock_guard<std::mutex> lk(state_mutex_);
@@ -17198,6 +18174,14 @@ MenuPage Trainer::build_weapon_page() {
             enqueue([this]() {
                 const auto ped = get_player_ped();
                 if (ped.valid()) {
+                    if (!release_pending_weapon()) {
+                        notify("Weapon request already pending");
+                        return;
+                    }
+                    pending_weapon_kit_queue_.clear();
+                    pending_kit_name_.clear();
+                    pending_kit_granted_ = 0;
+                    runtime_ext_->weapon_attachments.clear_pending();
                     for (int32_t carry_class = 1; carry_class <= 3; ++carry_class) {
                         inv_.call<void>(natives::hash::REMOVE_ALL_PED_WEAPONS_OF_CATEGORY, ped, carry_class);
                     }
@@ -17205,6 +18189,111 @@ MenuPage Trainer::build_weapon_page() {
                 }
             });
         }));
+
+    return p;
+}
+
+MenuPage Trainer::build_weapon_customizer_page() {
+    WeaponCustomizerSnapshot snap{};
+    {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        snap = weapon_customizer_;
+    }
+
+    MenuPage p{};
+    p.id = "weap_customize";
+    p.searchable = true;
+
+    if (!snap.has_weapon || !is_customizable_weapon_key(snap.weapon_key)) {
+        p.subtitle = "CUSTOMIZE WEAPON";
+        p.rows.push_back(make_section("NO FIREARM"));
+        p.rows.push_back(make_action(
+            "Rescan Weapon",
+            "Equip a firearm, then scan compatible mods.",
+            [this]() {
+                enqueue([this]() {
+                    const auto ped = get_player_ped();
+                    if (ped.valid()) {
+                        refresh_weapon_customizer_snapshot(ped);
+                    }
+                });
+            },
+            "Scan"));
+        p.rows.push_back(make_submenu(
+            "Acquire / Equip Weapon",
+            "Equip a firearm first, then return to customize.",
+            "weap_give"));
+        return p;
+    }
+
+    const std::size_t active_count = count_active_weapon_mods(snap);
+    const uint32_t displayed_weapon_key = snap.weapon_key;
+    const std::string short_weapon = compact_weapon_badge(snap.weapon_name, 18u);
+    p.subtitle = short_weapon + " (" + std::to_string(active_count) + " ON)";
+
+    p.rows.push_back(make_search_trigger("Filter Mods (/ or Ctrl+F)",
+                                         "Search mods by name or category."));
+
+    p.rows.push_back(make_section("ACTIONS"));
+    p.rows.push_back(make_action(
+        "Strip All",
+        "Remove all active mods from " + snap.weapon_name + ".",
+        [this, displayed_weapon_key]() {
+            enqueue([this, displayed_weapon_key]() {
+                strip_current_weapon_attachments(displayed_weapon_key);
+            });
+        },
+        active_count > 0u ? (std::to_string(active_count) + " ON") : "Stock"));
+
+    p.rows.push_back(make_action(
+        "Refresh List",
+        "Re-scan mods on " + snap.weapon_name + ".",
+        [this]() {
+            enqueue([this]() {
+                const auto ped = get_player_ped();
+                if (ped.valid()) {
+                    refresh_weapon_customizer_snapshot(ped);
+                    notify("Refreshed weapon mods");
+                }
+            });
+        }));
+
+    if (snap.options.empty()) {
+        p.rows.push_back(make_section("MODS"));
+        p.rows.push_back(make_action(
+            "No Mods Available",
+            "This weapon has no customizable mod slots.",
+            {}));
+        return p;
+    }
+
+    const auto groups = group_weapon_mod_categories(snap.options);
+    for (const auto& group : groups) {
+        p.rows.push_back(make_section(group.title + " (" +
+                                      std::to_string(group.option_indices.size()) + ")"));
+        for (const std::size_t idx : group.option_indices) {
+            const auto& opt = snap.options[idx];
+            const uint32_t item_hash = opt.item_hash;
+            const uint32_t slot_hash = opt.slot_hash;
+            std::string opt_name = sanitize_weapon_mod_label(opt.name, 26u);
+            if (opt_name.empty()) {
+                opt_name = fallback_weapon_mod_item_name(item_hash, slot_hash);
+            }
+            const std::string desc =
+                "Toggle " + opt_name + " on " + snap.weapon_name +
+                ". Replaces conflicting slot parts.";
+            p.rows.push_back(make_toggle(
+                opt_name,
+                desc,
+                opt.active(),
+                [this, item_hash, slot_hash, opt_name, displayed_weapon_key](bool v) {
+                    enqueue([this, item_hash, slot_hash, v, opt_name, displayed_weapon_key]() {
+                        toggle_current_weapon_attachment(
+                            item_hash, slot_hash, v, opt_name, displayed_weapon_key);
+                    });
+                }));
+        }
+    }
 
     return p;
 }
@@ -17401,6 +18490,14 @@ MenuPage Trainer::build_teleport_page() {
         p.rows.push_back(make_action("Teleport to Waypoint", std::move(wp_desc),
             [this]() { trigger_quick_waypoint(); }, std::move(wp_badge)));
     }
+
+    p.rows.push_back(make_toggle("Always Teleport to Waypoint",
+        "Automatically teleports you the moment you place a new map waypoint.",
+        tst.always_waypoint_tp,
+        [this](bool v) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            teleport_.always_waypoint_tp = v;
+        }));
 
     p.rows.push_back(make_action("Teleport to Nearest Road",
         "Finds the closest road node via PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING (16B aligned, radians) and warps cleanly.",
@@ -21245,6 +22342,39 @@ MenuPage Trainer::build_settings_page() {
             s.picture_previews = enabled;
             set_menu_settings(s);
             maybe_auto_save_profile();
+        }));
+
+    p.rows.push_back(make_action("Studio Capture All Standouts (2D)",
+        "Captures clean 3/4 2D thumbnails for all named standout presets behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).",
+        [this]() {
+            enqueue([this]() {
+                if (!studio_capture_.start_for_standouts(false)) {
+                    notify("Studio capture is already running");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action("Studio Capture All Vehicle Presets (2D)",
+        "Batch captures clean 3/4 2D thumbnails for every vehicle preset behind a freeze-frame curtain (resumes from saved files; Esc/B to cancel).",
+        [this]() {
+            enqueue([this]() {
+                if (!studio_capture_.start_for_all(false)) {
+                    notify("Studio capture is already running");
+                }
+            });
+        }));
+
+    p.rows.push_back(make_action("Clear Cached Preset 2D Previews",
+        "Deletes locally captured auto-snap and studio 2D preset thumbnails from plugins/vise-menu-previews.",
+        [this]() {
+            enqueue([this]() {
+                if (studio_capture_.active() || preset_capture_worker_.pending_save_count() > 0u) {
+                    notify("Stop studio capture before clearing cached previews");
+                    return;
+                }
+                const std::size_t removed = art::global_preset_preview_store().clear_all();
+                notify("Cleared " + std::to_string(removed) + " cached preset 2D previews");
+            });
         }));
 
     p.rows.push_back(make_float_slider("Menu Width", "Normalized menu width (0.18 to 0.30 of screen width).",

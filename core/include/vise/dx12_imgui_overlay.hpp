@@ -603,7 +603,26 @@ public:
 
     // Queues a one-shot DX12 backbuffer readback on the next Present and waits up to
     // timeout_ms. Safe to call from any thread (e.g. DevBridge HTTP worker).
-    Dx12ScreenshotResult capture_backbuffer(uint32_t timeout_ms = 2000u) noexcept;
+    // When pre_overlay is true, captures the raw game backbuffer before the DX12
+    // ImGui overlay renders onto it.
+    Dx12ScreenshotResult capture_backbuffer(uint32_t timeout_ms = 2000u,
+                                            bool pre_overlay = false) noexcept;
+
+    // Fast cropped + scaled DX12 backbuffer readback into a small RGBA8 frame
+    // (copies only the normalized crop box into a persistent readback buffer and
+    // downscales directly from mapped memory to dst_w x dst_h).
+    Dx12ScreenshotResult capture_backbuffer_scaled(uint32_t timeout_ms,
+                                                   bool pre_overlay,
+                                                   float u0,
+                                                   float v0,
+                                                   float u1,
+                                                   float v1,
+                                                   uint32_t dst_w,
+                                                   uint32_t dst_h) noexcept;
+
+    // Cancels any pending or blocked backbuffer screenshot requests and wakes
+    // waiting capture threads immediately. Idempotent and deadlock-free.
+    void cancel_pending_screenshots(const char* reason = nullptr) noexcept;
 
     // Loads (once) and draws a texture from a path relative to the asset root.
     bool draw_image_texture(const std::string& relative_path, float x, float y,
@@ -838,7 +857,7 @@ private:
     static void release_canvas_uploads(CanvasUploads& uploads) noexcept;
     bool flush_live_canvases() noexcept;
     void release_canvas_gpu_resources() noexcept;
-    void process_pending_screenshot() noexcept;
+    void process_pending_screenshot(bool for_pre_overlay) noexcept;
     void abort_pending_screenshot(const char* reason) noexcept;
     void release_screenshot_gpu_resources() noexcept;
     void note_swapchain_color_space(int32_t color_space) noexcept;
@@ -1028,21 +1047,123 @@ private:
     uint64_t fps_window_frames_ = 0u;
 
     struct PendingScreenshot {
+        uint64_t seq = 0u;
         bool requested = false;
         bool completed = false;
+        bool pre_overlay = false;
+        bool has_crop_scale = false;
+        float crop_u0 = 0.0f;
+        float crop_v0 = 0.0f;
+        float crop_u1 = 1.0f;
+        float crop_v1 = 1.0f;
+        uint32_t dst_w = 0u;
+        uint32_t dst_h = 0u;
         Dx12ScreenshotResult result{};
     };
     std::mutex screenshot_call_mutex_{};
     std::mutex screenshot_mutex_{};
     std::condition_variable screenshot_cv_{};
     PendingScreenshot pending_screenshot_{};
+    uint64_t screenshot_seq_counter_ = 0u;
     bool screenshot_shutting_down_ = false;
     std::atomic<bool> screenshot_pending_{false};
+    std::atomic<bool> screenshot_pre_overlay_{false};
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> screenshot_allocator_;
     Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> screenshot_cmd_list_;
     Microsoft::WRL::ComPtr<ID3D12Fence> screenshot_fence_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> screenshot_readback_;
+    UINT64 screenshot_readback_bytes_ = 0u;
     HANDLE screenshot_fence_event_ = nullptr;
     UINT64 screenshot_fence_value_ = 0u;
+};
+
+// Cross-thread in-flight capture barrier that pins a published Dx12ImGuiOverlay*
+// across blocking capture_backbuffer[_scaled]() calls and drains all callers
+// before teardown uninstalls and destroys the overlay.
+struct Dx12OverlayCaptureBarrier {
+    std::mutex* mutex = nullptr;
+    std::condition_variable* cv = nullptr;
+    Dx12ImGuiOverlay** active_overlay = nullptr;
+    bool* stopping = nullptr;
+    uint32_t* in_flight_captures = nullptr;
+
+    void publish(Dx12ImGuiOverlay* overlay) const noexcept
+    {
+        if (mutex == nullptr || active_overlay == nullptr || stopping == nullptr)
+            return;
+        std::lock_guard<std::mutex> lock(*mutex);
+        *stopping = false;
+        *active_overlay = overlay;
+    }
+
+    // Atomically marks stopping, clears the published overlay pointer, wakes
+    // blocked capture threads, and waits until all in-flight captures exit.
+    void begin_teardown_and_drain(Dx12ImGuiOverlay& overlay,
+                                  const char* reason = "DX12 overlay shutting down") const noexcept
+    {
+        if (mutex == nullptr || cv == nullptr || active_overlay == nullptr ||
+            stopping == nullptr || in_flight_captures == nullptr) {
+            overlay.cancel_pending_screenshots(reason);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(*mutex);
+            *stopping = true;
+            if (*active_overlay == &overlay) {
+                *active_overlay = nullptr;
+            }
+        }
+        overlay.cancel_pending_screenshots(reason);
+        std::unique_lock<std::mutex> lock(*mutex);
+        cv->wait(lock, [this]() noexcept {
+            return *in_flight_captures == 0u;
+        });
+    }
+};
+
+class ScopedActiveOverlayCapture {
+public:
+    explicit ScopedActiveOverlayCapture(const Dx12OverlayCaptureBarrier& barrier) noexcept
+        : barrier_(barrier)
+    {
+        if (barrier_.mutex == nullptr || barrier_.cv == nullptr ||
+            barrier_.active_overlay == nullptr || barrier_.stopping == nullptr ||
+            barrier_.in_flight_captures == nullptr) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(*barrier_.mutex);
+        if (!(*barrier_.stopping) &&
+            *barrier_.active_overlay != nullptr &&
+            (*barrier_.active_overlay)->installed()) {
+            overlay_ = *barrier_.active_overlay;
+            ++(*barrier_.in_flight_captures);
+        }
+    }
+
+    ~ScopedActiveOverlayCapture() noexcept
+    {
+        if (overlay_ != nullptr) {
+            std::lock_guard<std::mutex> lock(*barrier_.mutex);
+            if (*barrier_.in_flight_captures > 0u) {
+                --(*barrier_.in_flight_captures);
+            }
+            if (*barrier_.in_flight_captures == 0u) {
+                barrier_.cv->notify_all();
+            }
+        }
+    }
+
+    ScopedActiveOverlayCapture(const ScopedActiveOverlayCapture&) = delete;
+    ScopedActiveOverlayCapture& operator=(const ScopedActiveOverlayCapture&) = delete;
+    ScopedActiveOverlayCapture(ScopedActiveOverlayCapture&&) = delete;
+    ScopedActiveOverlayCapture& operator=(ScopedActiveOverlayCapture&&) = delete;
+
+    Dx12ImGuiOverlay* get() const noexcept { return overlay_; }
+    explicit operator bool() const noexcept { return overlay_ != nullptr; }
+
+private:
+    Dx12OverlayCaptureBarrier barrier_{};
+    Dx12ImGuiOverlay* overlay_ = nullptr;
 };
 
 // Builds a public ABI 1.4 2D overlay drawing vtable backed by the active DX12 ImGui overlay.

@@ -15,6 +15,7 @@
 
 #include "package_paths.hpp"
 #include "rpf9.hpp"
+#include "stream_index.hpp"
 #include "xml_patch_engine.hpp"
 
 #include <vise/mod_package.hpp>
@@ -1358,6 +1359,654 @@ inline void psin_fragment(Psin& p, View f) {
 
 }  // namespace vc
 
+// ---- rows cloned from a stock vehicle ------------------------------------------------------
+//
+// Written for vise-vfs: a clone copies a stock vehicle's rows under a new name and builds
+// them into the register fragment (S21REG01) or walk entry that the merges above take, so
+// a package names a donor instead of shipping rows a builder made.
+
+// A value a clone's `set` gives a field: a name (an enum entry, or a key), a whole number,
+// or a colour (red, green, blue).
+struct SetValue {
+    enum class Type : std::uint8_t { Name, Number, Rgb };
+    Type type = Type::Name;
+    std::string name;
+    std::int64_t number = 0;
+    std::array<std::uint8_t, 3> rgb{};
+};
+
+// `as` gets a copy of `from`'s rows. Register only: `set` writes fields by the register's
+// own field names, and `sheets` are the vehicle's own sheets (`<as>_<sheet>`), named in
+// place of the donor's.
+struct CloneSpec {
+    std::string from;
+    std::string as;
+    std::vector<std::pair<std::string, SetValue>> set;
+    std::vector<std::string> sheets;
+};
+
+// The sheets of a model that a clone can name as the vehicle's own.
+inline constexpr std::array<std::string_view, 3> kCloneSheets{"vehicleinfostr", "hullinfo", "handlinginfo"};
+
+namespace detail {
+
+// Jenkins one-at-a-time of `s` as it is: field and enum entry names keep their case.
+[[nodiscard]] inline std::uint32_t joaat_exact(std::string_view s) noexcept {
+    std::uint32_t h = 0u;
+    for (const char ch : s) {
+        h += static_cast<std::uint8_t>(ch);
+        h += h << 10u;
+        h ^= h >> 6u;
+    }
+    h += h << 3u;
+    h ^= h >> 11u;
+    return h + (h << 15u);
+}
+
+[[nodiscard]] inline std::string ascii_lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+    }
+    return out;
+}
+
+// A model's 64-bit name key: the low half of MurmurHash3 x64-128 of its lowercase name.
+[[nodiscard]] inline std::uint64_t name64(std::string_view name) {
+    return vise_vfs::stem_hash64(ascii_lower(name));
+}
+
+// `0x` and 8 hex digits (either case): a hash given as it is.
+[[nodiscard]] inline bool parse_hash32(std::string_view s, std::uint32_t& out) noexcept {
+    out = 0u;
+    if (s.size() != 10u || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) {
+        return false;
+    }
+    for (const char c : s.substr(2u)) {
+        std::uint32_t digit = 0u;
+        if (c >= '0' && c <= '9') {
+            digit = static_cast<std::uint32_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            digit = static_cast<std::uint32_t>(c - 'a') + 10u;
+        } else if (c >= 'A' && c <= 'F') {
+            digit = static_cast<std::uint32_t>(c - 'A') + 10u;
+        } else {
+            return false;
+        }
+        out = (out << 4u) | digit;
+    }
+    return true;
+}
+
+// The hash a field or enum entry is named by: `0x` and 8 hex digits as it is, else the name's.
+[[nodiscard]] inline std::uint32_t schema_name(std::string_view name) noexcept {
+    std::uint32_t h = 0u;
+    return parse_hash32(name, h) ? h : joaat_exact(name);
+}
+
+}  // namespace detail
+
+namespace reg {
+
+// The register's rows a vehicle needs, by schema type: its group, the appearances and
+// presets of the group's family, and its model.
+inline constexpr std::uint32_t kGroup = 0x78814510u;
+inline constexpr std::uint32_t kAppearance = 0x51019114u;
+inline constexpr std::uint32_t kPreset = 0xfc1c7000u;
+inline constexpr std::uint32_t kModel = 0xe59aa857u;
+// Blocks of plain values: NUL-ended strings, 32-bit keys.
+inline constexpr std::uint32_t kStrings = 0x10u;
+inline constexpr std::uint32_t kKeys = 0x4au;
+
+namespace detail {
+
+using namespace table_merge::detail;
+
+// Field type words of the register's schema.
+inline constexpr std::uint32_t kTypeStruct = 0x05u;
+inline constexpr std::uint32_t kTypeI32 = 0x14u;
+inline constexpr std::uint32_t kTypeColour = 0x15u;
+inline constexpr std::uint32_t kTypeString = 0x42u;
+inline constexpr std::uint32_t kTypeHash = 0x4au;
+inline constexpr std::uint32_t kTypeArray = 0x5cu;
+inline constexpr std::uint32_t kTypeEnum = 0x62u;
+inline constexpr std::uint32_t kTypeHash64 = 0x54fu;
+
+// Where the fields a clone rewrites are, checked against the schema before use.
+inline constexpr std::size_t kKey = 8u;  // a group's key is its family's
+inline constexpr std::size_t kGroupModel = 24u;
+inline constexpr std::size_t kAppearanceFamily = 16u;
+inline constexpr std::size_t kAppearanceHandling = 20u;
+inline constexpr std::size_t kPresetFamily = 12u;
+inline constexpr std::size_t kPresetHandling = 16u;
+inline constexpr std::size_t kPresetModel = 24u;
+inline constexpr std::size_t kPresetParent = 124u;
+inline constexpr std::size_t kModelName = 8u;
+inline constexpr std::size_t kModelInner = 120u;
+inline constexpr std::size_t kModelHandling = 172u;
+// The model's arrays of dependency keys ({ u32 capacity, u32 count, u64 reference }): three
+// of its own, two in the structure at +120.
+inline constexpr std::array<std::size_t, 5> kDependencies{64u, 80u, 96u, 128u, 144u};
+inline constexpr std::size_t kKeyTries = 256u;
+
+struct Want {
+    std::size_t offset;
+    std::uint32_t type;  // kTypeArray: an array of kTypeHash
+};
+
+// The field of `type`'s schema at `offset` (not an array's element record, which may sit
+// at offset 0 too), when there is exactly one.
+[[nodiscard]] inline const std::array<std::uint32_t, 4>* field_at(const Schema& s, std::size_t offset) {
+    const std::array<std::uint32_t, 4>* hit = nullptr;
+    std::size_t n = 0u;
+    for (const auto& f : s.fields) {
+        if (f[0] == 0x100u || f[1] != offset || (offset == 0u && f[2] == kTypeHash)) {
+            continue;
+        }
+        hit = &f;
+        ++n;
+    }
+    return n == 1u ? hit : nullptr;
+}
+
+[[nodiscard]] inline bool has_fields(const Schemas& s, std::uint32_t type, std::initializer_list<Want> want) {
+    const auto it = s.find(type);
+    if (it == s.end()) {
+        return false;
+    }
+    for (const Want& w : want) {
+        const auto* f = field_at(it->second, w.offset);
+        if (f == nullptr) {
+            return false;
+        }
+        if (w.type == kTypeArray) {
+            const std::size_t element = (*f)[2] >> 16u;
+            if (((*f)[2] & 0xffffu) != kTypeArray || element >= it->second.fields.size() ||
+                (it->second.fields[element][2] & 0xffffu) != kTypeHash) {
+                return false;
+            }
+        } else if ((*f)[2] != w.type) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The register has the rows and fields a clone rewrites, where it rewrites them.
+inline void check_layout(const Schemas& s) {
+    const auto sized = [&s](std::uint32_t type, std::size_t size) {
+        const auto it = s.find(type);
+        return it != s.end() && it->second.size == size;
+    };
+    const auto inner = [&s]() {
+        const auto it = s.find(kModel);
+        const auto* f = it == s.end() ? nullptr : field_at(it->second, kModelInner);
+        return f != nullptr && (*f)[2] == kTypeStruct && has_fields(s, (*f)[3], {{8u, kTypeArray}, {24u, kTypeArray}});
+    };
+    const bool ok =
+        sized(kGroup, 208u) && sized(kAppearance, 144u) && sized(kPreset, 240u) && sized(kModel, 1152u) &&
+        has_fields(s, kGroup, {{kKey, kTypeHash}, {kGroupModel, kTypeHash64}}) &&
+        has_fields(s, kAppearance, {{kKey, kTypeHash}, {kAppearanceFamily, kTypeHash}, {kAppearanceHandling, kTypeHash}}) &&
+        has_fields(s, kPreset,
+                   {{kKey, kTypeHash},
+                    {kPresetFamily, kTypeHash},
+                    {kPresetHandling, kTypeHash},
+                    {kPresetModel, kTypeHash64},
+                    {kPresetParent, kTypeHash}}) &&
+        has_fields(s, kModel,
+                   {{kModelName, kTypeString}, {64u, kTypeArray}, {80u, kTypeArray}, {96u, kTypeArray},
+                    {kModelHandling, kTypeHash}}) &&
+        inner();
+    ensure(ok, "the register's vehicle rows are laid out otherwise (another game version?)");
+}
+
+// The file offset `v` (a reference: offset << 20 | block, 1-based) points at, with `n`
+// bytes there in a block of `type`.
+[[nodiscard]] inline std::size_t resolve(View d, const std::vector<Row>& r, std::uint64_t v, std::size_t n,
+                                         std::uint32_t type) {
+    const std::size_t i = static_cast<std::size_t>(v & 0xfffffu);
+    ensure(i >= 1u && i <= r.size() && ((v >> 12u) & 0xffu) == 0u, "a reference outside the blocks");
+    const Row& row = r[i - 1u];
+    ensure(row.type == type, "a reference to a block of another type");
+    const std::size_t o = static_cast<std::size_t>(v >> 20u);
+    ensure(o <= row.size && row.size - o >= n, "a reference past its block's end");
+    const std::size_t at = off(row.addr) + o;
+    need(d, at, n);
+    return at;
+}
+
+// The NUL-ended string reference `v` points at.
+[[nodiscard]] inline std::string string_at(View d, const std::vector<Row>& r, std::uint64_t v) {
+    const std::size_t at = resolve(d, r, v, 1u, kStrings);
+    const Row& row = r[static_cast<std::size_t>(v & 0xfffffu) - 1u];
+    const std::size_t end = off(row.addr) + row.size;
+    for (std::size_t i = at; i < end; ++i) {
+        if (d[i] == 0u) {
+            return std::string(d.begin() + static_cast<std::ptrdiff_t>(at), d.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
+    fail("a string with no NUL");
+}
+
+// File offsets of every row of `type` (whole rows of the schema's size).
+[[nodiscard]] inline std::vector<std::size_t> rows_of(View d, const std::vector<Row>& r, const Schemas& s,
+                                                      std::uint32_t type) {
+    const std::size_t size = s.at(type).size;
+    std::vector<std::size_t> out;
+    for (const Row& x : r) {
+        if (x.type != type) {
+            continue;
+        }
+        ensure(x.size % size == 0u, "a block of part of a row");
+        const std::size_t a = off(x.addr);
+        need(d, a, x.size);
+        for (std::size_t k = 0; k < x.size; k += size) {
+            out.push_back(a + k);
+        }
+    }
+    return out;
+}
+
+// The value of the entry named `name` of the enum `tag`.
+[[nodiscard]] inline std::uint32_t enum_value(View d, std::uint32_t tag, std::string_view name) {
+    const std::size_t t = off(u64(d, 0x30u));
+    const std::size_t n = u16(d, 0x4au);
+    std::optional<std::size_t> row;
+    for (std::size_t k = 0; k < n; ++k) {
+        if (u32(d, t + 24u * k) == tag) {
+            ensure(!row.has_value(), "an enum given twice");
+            row = t + 24u * k;
+        }
+    }
+    if (!row) {
+        fail("the field's enum is not in the register");
+    }
+    const std::size_t at = off(u64(d, *row + 8u));
+    const std::size_t count = u16(d, *row + 16u);
+    const std::uint32_t h = schema_name(name);
+    std::vector<std::uint32_t> values;
+    for (std::size_t k = 0; k < count; ++k) {
+        if (u32(d, at + 16u * k + 8u) == h) {
+            values.push_back(u32(d, at + 16u * k));
+        }
+    }
+    if (values.size() != 1u) {
+        fail("'" + std::string(name) + "' is not an entry of the field's enum");
+    }
+    return values.front();
+}
+
+// Writes the `set` values whose field `type`'s schema has into `row`; marks them used.
+// A field at one of the `managed` offsets (keys and links the clone writes) is refused.
+inline void apply_sets(View d, const Schemas& s, std::uint32_t type,
+                       const std::vector<std::pair<std::string, SetValue>>& set, Bytes& row, std::vector<bool>& used,
+                       const std::vector<std::size_t>& managed) {
+    const Schema& schema = s.at(type);
+    for (std::size_t i = 0; i < set.size(); ++i) {
+        const std::string& name = set[i].first;
+        const SetValue& value = set[i].second;
+        const std::uint32_t h = schema_name(name);
+        std::vector<const std::array<std::uint32_t, 4>*> hits;
+        for (const auto& f : schema.fields) {
+            if (f[0] == h && f[0] != 0x100u) {
+                hits.push_back(&f);
+            }
+        }
+        if (hits.empty()) {
+            continue;
+        }
+        ensure(hits.size() == 1u, "a field name given twice in the schema");
+        const auto& f = *hits.front();
+        const std::size_t at = f[1];
+        if (std::find(managed.begin(), managed.end(), at) != managed.end()) {
+            fail("field '" + name + "': the clone sets it itself");
+        }
+        const auto wrong = [&name]() { fail("field '" + name + "': not a value of its type"); };
+        switch (f[2]) {
+        case kTypeEnum:
+            if (value.type != SetValue::Type::Name) {
+                wrong();
+            }
+            put32(row, at, enum_value(d, f[3], value.name));
+            break;
+        case kTypeI32:
+            if (value.type != SetValue::Type::Number || value.number < std::numeric_limits<std::int32_t>::min() ||
+                value.number > std::numeric_limits<std::int32_t>::max()) {
+                wrong();
+            }
+            put32(row, at, static_cast<std::uint32_t>(static_cast<std::int32_t>(value.number)));
+            break;
+        case kTypeColour:
+            if (value.type != SetValue::Type::Rgb) {
+                wrong();
+            }
+            need(row, at, 3u);
+            std::copy(value.rgb.begin(), value.rgb.end(), row.begin() + static_cast<std::ptrdiff_t>(at));
+            break;
+        case kTypeHash: {
+            if (value.type != SetValue::Type::Name) {
+                wrong();
+            }
+            std::uint32_t key = 0u;
+            put32(row, at, parse_hash32(value.name, key) ? key : vc::joaat(value.name));
+            break;
+        }
+        default:
+            fail("field '" + name + "': clone sets enums, 32-bit numbers, colours and keys, not this type (0x" +
+                 hex32(f[2]) + ")");
+        }
+        used[i] = true;
+    }
+}
+
+[[nodiscard]] inline bool has_sheet(const CloneSpec& spec, std::string_view sheet) {
+    return std::find(spec.sheets.begin(), spec.sheets.end(), sheet) != spec.sheets.end();
+}
+
+}  // namespace detail
+
+// `spec.from`'s rows of the register `d` (its group, the appearances and presets of the
+// group's family, its model, with its name and dependency keys) copied for `spec.as`, as a
+// register fragment (S21REG01) that merge() adds. The copies get new keys (joaat of
+// `<as>_<donor key>`, then with `_1`, `_2`... when taken in `d` or in `reserved`, which
+// gets them), `as`'s name and model key, the vehicle's own sheets and handling id when
+// `spec.sheets` names them, and the `set` values. Whatever else the donor's rows point at
+// they share with it. `context`, when given, is the register with the packages' own
+// fragments added: its names and keys are taken too. Throws MergeError.
+[[nodiscard]] inline Bytes clone_fragment(View d, const CloneSpec& spec, std::set<std::uint32_t>& reserved,
+                                          View context = {}) {
+    using namespace detail;
+    const Schemas s = schemas(d);
+    check_layout(s);
+    const std::vector<Row> r = rows(d);
+    const std::uint64_t from_id = name64(spec.from);
+    const std::uint64_t as_id = name64(spec.as);
+    // Names and keys in `context` (the packages' own vehicles) are taken as well.
+    std::set<std::uint32_t> context_keys;
+    if (!context.empty()) {
+        const Schemas cs = schemas(context);
+        check_layout(cs);
+        const std::vector<Row> cr = rows(context);
+        for (const std::size_t g : rows_of(context, cr, cs, kGroup)) {
+            ensure(u64(context, g + kGroupModel) != as_id, "the register has a vehicle of that name already");
+            context_keys.insert(u32(context, g + kKey));
+        }
+        for (const std::size_t a : rows_of(context, cr, cs, kAppearance)) {
+            context_keys.insert(u32(context, a + kKey));
+            context_keys.insert(u32(context, a + kAppearanceFamily));
+        }
+        for (const std::size_t p : rows_of(context, cr, cs, kPreset)) {
+            context_keys.insert(u32(context, p + kKey));
+            context_keys.insert(u32(context, p + kPresetFamily));
+        }
+        for (const std::size_t m : rows_of(context, cr, cs, kModel)) {
+            ensure(ascii_lower(string_at(context, cr, u64(context, m + kModelName))) != ascii_lower(spec.as),
+                   "the register has a model of that name already");
+        }
+    }
+    const std::vector<std::size_t> groups = rows_of(d, r, s, kGroup);
+    const std::vector<std::size_t> appearances_all = rows_of(d, r, s, kAppearance);
+    const std::vector<std::size_t> presets_all = rows_of(d, r, s, kPreset);
+    const std::vector<std::size_t> models = rows_of(d, r, s, kModel);
+
+    std::vector<std::size_t> group;
+    for (const std::size_t g : groups) {
+        ensure(u64(d, g + kGroupModel) != as_id, "the register has a vehicle of that name already");
+        if (u64(d, g + kGroupModel) == from_id) {
+            group.push_back(g);
+        }
+    }
+    if (group.size() != 1u) {
+        fail(group.empty() ? "the register has no vehicle '" + spec.from + "'"
+                           : "'" + spec.from + "' has " + std::to_string(group.size()) +
+                                 " groups (only a vehicle with one can be cloned)");
+    }
+    const std::uint32_t family = u32(d, group.front() + kKey);
+    std::vector<std::size_t> appearances;
+    for (const std::size_t a : appearances_all) {
+        if (u32(d, a + kAppearanceFamily) == family) {
+            appearances.push_back(a);
+        }
+    }
+    std::vector<std::size_t> presets;
+    for (const std::size_t p : presets_all) {
+        if (u32(d, p + kPresetFamily) == family) {
+            ensure(u64(d, p + kPresetModel) == from_id, "a preset of the donor's family is of another vehicle");
+            presets.push_back(p);
+        }
+    }
+    ensure(!appearances.empty() && !presets.empty(), "the donor has no appearances or no presets");
+    std::vector<std::size_t> model;
+    const std::string from_lower = ascii_lower(spec.from);
+    for (const std::size_t m : models) {
+        const std::string name = ascii_lower(string_at(d, r, u64(d, m + kModelName)));
+        ensure(name != ascii_lower(spec.as), "the register has a model of that name already");
+        if (name == from_lower) {
+            model.push_back(m);
+        }
+    }
+    if (model.size() != 1u) {
+        fail("'" + spec.from + "' has " + std::to_string(model.size()) + " model rows (one is needed)");
+    }
+
+    // New keys for the family, the appearances and the presets.
+    std::set<std::uint32_t> taken = reserved;
+    taken.insert(context_keys.begin(), context_keys.end());
+    for (const std::size_t g : groups) {
+        taken.insert(u32(d, g + kKey));
+    }
+    for (const std::size_t a : appearances_all) {
+        taken.insert(u32(d, a + kKey));
+        taken.insert(u32(d, a + kAppearanceFamily));
+    }
+    for (const std::size_t p : presets_all) {
+        taken.insert(u32(d, p + kKey));
+        taken.insert(u32(d, p + kPresetFamily));
+    }
+    std::vector<std::uint32_t> donor_keys{family};
+    for (const std::size_t a : appearances) {
+        donor_keys.push_back(u32(d, a + kKey));
+    }
+    for (const std::size_t p : presets) {
+        donor_keys.push_back(u32(d, p + kKey));
+    }
+    std::map<std::uint32_t, std::uint32_t> ids;
+    std::set<std::uint32_t> fresh;
+    for (const std::uint32_t k : donor_keys) {
+        ensure(ids.find(k) == ids.end(), "the donor has one key on two rows");
+        std::optional<std::uint32_t> got;
+        for (std::size_t n = 0; n < kKeyTries && !got; ++n) {
+            const std::string stem = spec.as + "_" + hex64(k).substr(8u) + (n == 0u ? "" : "_" + std::to_string(n));
+            const std::uint32_t v = vc::joaat(stem);
+            if (v != 0u && taken.count(v) == 0u) {
+                got = v;
+            }
+        }
+        if (!got) {
+            fail("no free key for the donor's key 0x" + hex32(k));
+        }
+        taken.insert(*got);
+        fresh.insert(*got);
+        ids[k] = *got;
+    }
+    const auto key = [&ids](std::uint32_t k) { return ids.at(k); };
+
+    const bool own_handling = has_sheet(spec, "handlinginfo");
+    const std::uint32_t handling_from = vc::joaat(spec.from);
+    const std::uint32_t handling_as = vc::joaat(spec.as);
+    const auto handling = [&](Bytes& row, std::size_t at, const char* what) {
+        if (!own_handling) {
+            return;
+        }
+        if (u32(row, at) != handling_from) {
+            fail(std::string("the donor's ") + what + " has another handling id than '" + spec.from + "'");
+        }
+        put32(row, at, handling_as);
+    };
+    std::vector<bool> used(spec.set.size(), false);
+
+    Bytes appearance_block;
+    for (const std::size_t a : appearances) {
+        Bytes row = slice(d, a, 144u);
+        put32(row, kKey, key(u32(row, kKey)));
+        put32(row, kAppearanceFamily, key(family));
+        handling(row, kAppearanceHandling, "appearance");
+        std::vector<std::size_t> managed{kKey, kAppearanceFamily};
+        if (own_handling) {
+            managed.push_back(kAppearanceHandling);
+        }
+        apply_sets(d, s, kAppearance, spec.set, row, used, managed);
+        append(appearance_block, row);
+    }
+    Bytes preset_block;
+    for (const std::size_t p : presets) {
+        Bytes row = slice(d, p, 240u);
+        put32(row, kKey, key(u32(row, kKey)));
+        put32(row, kPresetFamily, key(family));
+        put64(row, kPresetModel, as_id);
+        if (const auto parent = ids.find(u32(row, kPresetParent)); parent != ids.end()) {
+            put32(row, kPresetParent, parent->second);
+        }
+        handling(row, kPresetHandling, "preset");
+        append(preset_block, row);
+    }
+    Bytes group_block = slice(d, group.front(), 208u);
+    put32(group_block, kKey, key(family));
+    put64(group_block, kGroupModel, as_id);
+
+    // The model's dependency keys are one run in a keys block; the copy keeps its layout.
+    Bytes model_row = slice(d, model.front(), 1152u);
+    struct Arr {
+        std::size_t field;
+        std::size_t at;
+        std::size_t block;
+    };
+    std::vector<Arr> arrays;
+    for (const std::size_t f : kDependencies) {
+        const std::size_t cap = u32(model_row, f);
+        const std::size_t n = u32(model_row, f + 4u);
+        const std::uint64_t v = u64(model_row, f + 8u);
+        if (cap == 0u && n == 0u && v == 0u) {
+            continue;
+        }
+        ensure(n <= cap, "a dependency array holds more than its capacity");
+        arrays.push_back(Arr{f, resolve(d, r, v, 4u * cap, kKeys), static_cast<std::size_t>(v & 0xfffffu)});
+    }
+    ensure(!arrays.empty(), "the donor's model has no dependency keys");
+    std::size_t lo = std::numeric_limits<std::size_t>::max();
+    std::size_t hi = 0u;
+    std::size_t words = 0u;
+    for (const Arr& a : arrays) {
+        const std::size_t cap = u32(model_row, a.field);
+        ensure(a.block == arrays.front().block, "the donor's dependency keys are in two blocks");
+        lo = std::min(lo, a.at);
+        hi = std::max(hi, a.at + 4u * cap);
+        words += cap;
+    }
+    ensure(hi - lo == 4u * words, "the donor's dependency keys are not one run");
+    Bytes keys = slice(d, lo, hi - lo);
+    for (const std::string& sheet : spec.sheets) {
+        const std::uint32_t old_key = vc::joaat(spec.from + "/" + sheet);
+        std::vector<std::size_t> at;
+        for (std::size_t i = 0; i + 4u <= keys.size(); i += 4u) {
+            if (u32(keys, i) == old_key) {
+                at.push_back(i);
+            }
+        }
+        if (at.size() != 1u) {
+            fail("the donor's model names its " + sheet + (at.empty() ? " nowhere" : " more than once"));
+        }
+        put32(keys, at.front(), vc::joaat(spec.as + "_" + sheet));
+    }
+    handling(model_row, kModelHandling, "model");
+    std::vector<std::size_t> model_managed{kModelName};
+    if (own_handling) {
+        model_managed.push_back(kModelHandling);
+    }
+    apply_sets(d, s, kModel, spec.set, model_row, used, model_managed);
+    for (std::size_t i = 0; i < used.size(); ++i) {
+        if (!used[i]) {
+            fail("set: no field '" + spec.set[i].first + "' in the model or appearance rows");
+        }
+    }
+    Bytes name(spec.as.begin(), spec.as.end());
+    name.push_back(0u);
+
+    // Blocks: 0 appearances, 1 presets, 2 group, 3 model, 4 its name, 5 its keys.
+    // References in a fragment name its blocks 1-based; merge() moves them.
+    put64(model_row, kModelName, 5u);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> fixups{{3u, static_cast<std::uint32_t>(kModelName)}};
+    for (const Arr& a : arrays) {
+        put64(model_row, a.field + 8u, 6u | (static_cast<std::uint64_t>(a.at - lo) << 20u));
+        fixups.emplace_back(3u, static_cast<std::uint32_t>(a.field + 8u));
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> records;
+    for (std::size_t i = 0; i < appearances.size(); ++i) {
+        records.emplace_back(0u, static_cast<std::uint32_t>(144u * i));
+    }
+    for (std::size_t i = 0; i < presets.size(); ++i) {
+        records.emplace_back(1u, static_cast<std::uint32_t>(240u * i));
+    }
+    records.emplace_back(2u, 0u);
+    records.emplace_back(3u, 0u);
+    const std::array<std::pair<std::uint32_t, const Bytes*>, 6> blocks{{{kAppearance, &appearance_block},
+                                                                       {kPreset, &preset_block},
+                                                                       {kGroup, &group_block},
+                                                                       {kModel, &model_row},
+                                                                       {kStrings, &name},
+                                                                       {kKeys, &keys}}};
+    Bytes f(8u, 0u);
+    std::memcpy(f.data(), "S21REG01", 8u);
+    push32(f, static_cast<std::uint32_t>(blocks.size()));
+    push32(f, static_cast<std::uint32_t>(records.size()));
+    push32(f, static_cast<std::uint32_t>(fixups.size()));
+    push32(f, 0u);
+    for (const auto& [type, data] : blocks) {
+        push32(f, type);
+        push32(f, static_cast<std::uint32_t>(data->size()));
+        append(f, *data);
+        // fragment() pads each block's data to 16 from its own start.
+        f.resize(f.size() + (16u - data->size() % 16u) % 16u, 0u);
+    }
+    for (const auto& [block, at] : records) {
+        push32(f, block);
+        push32(f, at);
+    }
+    for (const auto& [block, at] : fixups) {
+        push32(f, block);
+        push32(f, at);
+    }
+    reserved.insert(fresh.begin(), fresh.end());
+    return f;
+}
+
+// The walk list's entry of `from` (16 bytes, its 64-bit name key first) under `as`'s key.
+[[nodiscard]] inline Bytes walk_clone(View d, std::string_view from, std::string_view as) {
+    using namespace detail;
+    const std::vector<Row> b = rows(d);
+    ensure(b.size() == 2u && b[0].type == 0x100u && b[1].type == 0x2bf76252u, "not the walk list");
+    const std::size_t at = off(b[0].addr);
+    const std::uint64_t from_id = name64(from);
+    const std::uint64_t as_id = name64(as);
+    std::optional<Bytes> found;
+    for (std::size_t k = 0; k + 16u <= b[0].size; k += 16u) {
+        const std::uint64_t n = u64(d, at + k);
+        ensure(n != as_id, "the walk list has an entry of that name already");
+        if (n == from_id && !found) {
+            found = slice(d, at + k, 16u);
+        }
+    }
+    if (!found) {
+        fail("the walk list has no entry '" + std::string(from) + "'");
+    }
+    put64(*found, 0u, as_id);
+    return *found;
+}
+
+}  // namespace reg
+
 // ---- the tables vise-vfs serves --------------------------------------------------------------
 
 enum class Kind : std::uint8_t { Register, Vehicles, Models, Walk, Tints, Rig, Rims, Handling };
@@ -1489,11 +2138,19 @@ struct DiffDecl {
     std::size_t index = 0u;
 };
 
+// A clone: `spec.as` gets a copy of `spec.from`'s rows of the register or the walk list.
+struct CloneDecl {
+    Kind kind = Kind::Register;
+    CloneSpec spec;
+    std::size_t index = 0u;
+};
+
 struct Manifest {
     std::vector<std::string> vehicles;
     std::string reg;  // "register": a S21REG01 fragment; empty when absent
     std::vector<PartDecl> parts;
     std::vector<DiffDecl> diffs;
+    std::vector<CloneDecl> clones;
 };
 
 struct ParseResult {
@@ -1508,6 +2165,14 @@ struct ParseResult {
         return false;
     }
     return std::all_of(s.begin(), s.end(), [](char c) { return c > 0x20 && c < 0x7F; });
+}
+
+// A model name a clone takes or gives: 1 to 15 lowercase letters, digits or `_`, so the
+// content list can hold it too.
+[[nodiscard]] inline bool valid_model_name(std::string_view s) noexcept {
+    return !s.empty() && s.size() <= 15u && std::all_of(s.begin(), s.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    });
 }
 
 // `0x` and 16 hex digits (either case), nonzero.
@@ -1597,7 +2262,7 @@ using JsonValue = xml_patch::detail::JsonValue;
         return fail("the manifest must be a JSON object");
     }
     std::string bad;
-    if (!detail::only_keys(root, {"schema", "description", "vehicles", "register", "parts", "diffs"}, bad)) {
+    if (!detail::only_keys(root, {"schema", "description", "vehicles", "register", "parts", "diffs", "clone"}, bad)) {
         return fail("unknown key '" + bad + "'");
     }
     const JsonValue* schema = detail::field(root, "schema");
@@ -1731,8 +2396,112 @@ using JsonValue = xml_patch::detail::JsonValue;
             m.diffs.push_back(std::move(decl));
         }
     }
-    if (m.vehicles.empty() && m.reg.empty() && m.parts.empty() && m.diffs.empty()) {
-        return fail("nothing to merge: give vehicles, register, parts or diffs");
+    if (const JsonValue* clones = detail::field(root, "clone"); clones != nullptr) {
+        if (clones->type != JsonValue::Type::Array || clones->array.size() > kMaxItems) {
+            return fail("clone: must be an array of at most 256 items");
+        }
+        for (std::size_t i = 0; i < clones->array.size(); ++i) {
+            const JsonValue& item = clones->array[i];
+            const std::string where = "clone[" + std::to_string(i) + "]: ";
+            if (item.type != JsonValue::Type::Object) {
+                return fail(where + "must be an object");
+            }
+            if (!detail::only_keys(item, {"table", "from", "as", "set", "sheets", "note"}, bad)) {
+                return fail(where + "unknown key '" + bad + "'");
+            }
+            CloneDecl decl;
+            decl.index = i;
+            const JsonValue* table = detail::field(item, "table");
+            const TableInfo* info =
+                table != nullptr && table->type == JsonValue::Type::String ? find_table(table->text) : nullptr;
+            if (info == nullptr || (info->kind != Kind::Register && info->kind != Kind::Walk)) {
+                return fail(where + "table: register or walk");
+            }
+            decl.kind = info->kind;
+            for (const auto& [key, out] : {std::pair<const char*, std::string*>{"from", &decl.spec.from},
+                                           std::pair<const char*, std::string*>{"as", &decl.spec.as}}) {
+                const JsonValue* v = detail::field(item, key);
+                if (v == nullptr || v->type != JsonValue::Type::String || !valid_model_name(v->text)) {
+                    return fail(where + key + ": a model name, 1 to 15 lowercase letters, digits or _");
+                }
+                *out = v->text;
+            }
+            if (decl.spec.from == decl.spec.as) {
+                return fail(where + "as: another name than from");
+            }
+            const bool twice = std::any_of(m.clones.begin(), m.clones.end(), [&decl](const CloneDecl& c) {
+                return c.kind == decl.kind && c.spec.as == decl.spec.as;
+            });
+            if (twice) {
+                return fail(where + "as: '" + decl.spec.as + "' is cloned into this table already");
+            }
+            const JsonValue* set = detail::field(item, "set");
+            const JsonValue* sheets = detail::field(item, "sheets");
+            if (decl.kind != Kind::Register && (set != nullptr || sheets != nullptr)) {
+                return fail(where + "set, sheets: only for the register");
+            }
+            if (set != nullptr) {
+                if (set->type != JsonValue::Type::Object || set->object.size() > 64u) {
+                    return fail(where + "set: an object of at most 64 fields");
+                }
+                for (const auto& kv : set->object) {
+                    const std::string& name = kv.first;
+                    const JsonValue& value = kv.second;
+                    const std::string at = where + "set." + name + ": ";
+                    if (name.empty() || name.size() > 255u) {
+                        return fail(where + "set: a field name of 1 to 255 bytes");
+                    }
+                    const bool again = std::any_of(decl.spec.set.begin(), decl.spec.set.end(),
+                                                   [&name](const auto& x) { return x.first == name; });
+                    if (again) {
+                        return fail(at + "given twice");
+                    }
+                    SetValue v;
+                    if (value.type == JsonValue::Type::String && !value.text.empty() && value.text.size() <= 255u) {
+                        v.type = SetValue::Type::Name;
+                        v.name = value.text;
+                    } else if (value.type == JsonValue::Type::Number && value.number_is_int) {
+                        v.type = SetValue::Type::Number;
+                        v.number = value.int_value;
+                    } else if (value.type == JsonValue::Type::Array && value.array.size() == 3u &&
+                               std::all_of(value.array.begin(), value.array.end(), [](const JsonValue& c) {
+                                   return c.type == JsonValue::Type::Number && c.number_is_int && c.int_value >= 0 &&
+                                          c.int_value <= 255;
+                               })) {
+                        v.type = SetValue::Type::Rgb;
+                        for (std::size_t c = 0; c < 3u; ++c) {
+                            v.rgb[c] = static_cast<std::uint8_t>(value.array[c].int_value);
+                        }
+                    } else {
+                        return fail(at + "a name (1 to 255 bytes), a whole number or [red, green, blue]");
+                    }
+                    decl.spec.set.emplace_back(name, std::move(v));
+                }
+            }
+            if (sheets != nullptr) {
+                if (sheets->type != JsonValue::Type::Array) {
+                    return fail(where + "sheets: an array of vehicleinfostr, hullinfo, handlinginfo");
+                }
+                for (const JsonValue& sheet : sheets->array) {
+                    const bool known = sheet.type == JsonValue::Type::String &&
+                                       std::find(kCloneSheets.begin(), kCloneSheets.end(),
+                                                 std::string_view(sheet.text)) != kCloneSheets.end();
+                    if (!known || std::find(decl.spec.sheets.begin(), decl.spec.sheets.end(), sheet.text) !=
+                                      decl.spec.sheets.end()) {
+                        return fail(where + "sheets: an array of vehicleinfostr, hullinfo, handlinginfo, each once");
+                    }
+                    decl.spec.sheets.push_back(sheet.text);
+                }
+            }
+            if (const JsonValue* note = detail::field(item, "note");
+                note != nullptr && note->type != JsonValue::Type::String) {
+                return fail(where + "note: must be a string");
+            }
+            m.clones.push_back(std::move(decl));
+        }
+    }
+    if (m.vehicles.empty() && m.reg.empty() && m.parts.empty() && m.diffs.empty() && m.clones.empty()) {
+        return fail("nothing to merge: give vehicles, register, parts, diffs or clone");
     }
     result.ok = true;
     return result;
@@ -1864,6 +2633,7 @@ struct Contribution {
     Bytes bytes;
     StockRef ref;     // a diff's stock entry
     std::string ext;  // a diff's extension, as its manifest gives it
+    std::optional<CloneSpec> clone;  // a clone: its rows are built from the stock entry
 };
 
 struct Target {
@@ -1970,7 +2740,7 @@ inline std::string StockRef::describe() const {
             const std::string where = pkg.id + " register";
             if (read_item(where, m.reg, b)) {
                 target_for(*find_table(Kind::Register))
-                    .fragments.push_back(Contribution{where + " (" + m.reg + ")", pkg.id, std::move(b), {}, {}});
+                    .fragments.push_back(Contribution{where + " (" + m.reg + ")", pkg.id, std::move(b), {}, {}, {}});
             }
         }
         for (const PartDecl& part : m.parts) {
@@ -1983,9 +2753,9 @@ inline std::string StockRef::describe() const {
             Target& t = target_for(info);
             // The same part from two packages (shared rims) goes in once.
             const bool seen = std::any_of(t.parts.begin(), t.parts.end(),
-                                          [&b](const Contribution& c) { return c.bytes == b; });
+                                          [&b](const Contribution& c) { return !c.clone && c.bytes == b; });
             if (!seen) {
-                t.parts.push_back(Contribution{where + " (" + part.data + ")", pkg.id, std::move(b), {}, {}});
+                t.parts.push_back(Contribution{where + " (" + part.data + ")", pkg.id, std::move(b), {}, {}, {}});
             }
         }
         for (const DiffDecl& diff : m.diffs) {
@@ -2003,7 +2773,20 @@ inline std::string StockRef::describe() const {
             // An entry that is not a table takes its extension from its stock entry, once read.
             Target& t = info != nullptr ? target_for(*info) : targets[diff.entry];
             t.diffs.push_back(Contribution{where + " (" + diff.data + ")", pkg.id, std::move(b),
-                                           StockRef{diff.file, diff.nested, diff.entry}, diff.ext});
+                                           StockRef{diff.file, diff.nested, diff.entry}, diff.ext, {}});
+        }
+        // Clones go with the register's fragments and the walk list's parts, in package order.
+        for (const CloneDecl& clone : m.clones) {
+            const TableInfo& info = *find_table(clone.kind);
+            const std::string where = pkg.id + " clone[" + std::to_string(clone.index) + "] " + std::string(info.name) +
+                                      " " + clone.spec.from + " as " + clone.spec.as;
+            Target& t = target_for(info);
+            Contribution c{where, pkg.id, {}, {}, {}, clone.spec};
+            if (clone.kind == Kind::Register) {
+                t.fragments.push_back(std::move(c));
+            } else {
+                t.parts.push_back(std::move(c));
+            }
         }
     }
 
@@ -2119,16 +2902,64 @@ inline std::string StockRef::describe() const {
             }
         }
         if (info != nullptr && info->kind == Kind::Register && !t.fragments.empty()) {
-            std::vector<Bytes> frags;
-            std::vector<std::string> ids;
-            for (const Contribution& f : t.fragments) {
+            // The packages' own fragments are checked first; the clones are then checked
+            // against the register with them added (`context`), so a clone never takes a
+            // name or key one of them adds. The order of the merge stays the packages'.
+            std::vector<std::optional<Bytes>> checked(t.fragments.size());
+            std::vector<Bytes> own;
+            for (std::size_t i = 0; i < t.fragments.size(); ++i) {
+                const Contribution& f = t.fragments[i];
+                if (f.clone) {
+                    continue;
+                }
                 try {
                     reg::check_fragment(cur, f.bytes);
-                    frags.push_back(f.bytes);
-                    ids.push_back(f.package);
+                    checked[i] = f.bytes;
+                    own.push_back(f.bytes);
                 } catch (const std::exception& ex) {
                     ++report.skipped;
                     report.note(f.label + ": " + ex.what() + "; skipped");
+                }
+            }
+            Bytes context;
+            const bool any_clone = std::any_of(t.fragments.begin(), t.fragments.end(),
+                                               [](const Contribution& f) { return f.clone.has_value(); });
+            if (any_clone && !own.empty()) {
+                try {
+                    context = reg::merge(cur, own);
+                } catch (const std::exception&) {
+                    context.clear();  // the merge below reports it
+                }
+            }
+            // Keys and names the clones gave, so two clones never share one.
+            std::set<std::uint32_t> clone_keys;
+            std::map<std::string, std::string> clone_names;
+            for (std::size_t i = 0; i < t.fragments.size(); ++i) {
+                const Contribution& f = t.fragments[i];
+                if (!f.clone) {
+                    continue;
+                }
+                try {
+                    if (const auto it = clone_names.find(f.clone->as); it != clone_names.end()) {
+                        detail::fail("'" + f.clone->as + "' is cloned by " + it->second + " already");
+                    }
+                    std::set<std::uint32_t> keys = clone_keys;
+                    Bytes bytes = reg::clone_fragment(cur, *f.clone, keys, context);
+                    reg::check_fragment(cur, bytes);
+                    clone_keys = std::move(keys);
+                    clone_names.emplace(f.clone->as, f.package);
+                    checked[i] = std::move(bytes);
+                } catch (const std::exception& ex) {
+                    ++report.skipped;
+                    report.note(f.label + ": " + ex.what() + "; skipped");
+                }
+            }
+            std::vector<Bytes> frags;
+            std::vector<std::string> ids;
+            for (std::size_t i = 0; i < t.fragments.size(); ++i) {
+                if (checked[i]) {
+                    frags.push_back(std::move(*checked[i]));
+                    ids.push_back(t.fragments[i].package);
                 }
             }
             if (!frags.empty()) {
@@ -2201,7 +3032,33 @@ inline std::string StockRef::describe() const {
                     }
                 } else if (info->kind == Kind::Walk) {
                     std::vector<Bytes> entries;
+                    std::map<std::string, std::string> clone_names;
                     for (const Contribution& part : t.parts) {
+                        if (part.clone) {
+                            try {
+                                if (const auto it = clone_names.find(part.clone->as); it != clone_names.end()) {
+                                    detail::fail("'" + part.clone->as + "' is cloned by " + it->second + " already");
+                                }
+                                Bytes e = reg::walk_clone(cur, part.clone->from, part.clone->as);
+                                // A package's own walk entry of that name keeps it.
+                                for (const Contribution& other : t.parts) {
+                                    if (!other.clone && other.bytes.size() == 16u &&
+                                        std::memcmp(other.bytes.data(), e.data(), 8u) == 0) {
+                                        detail::fail("'" + part.clone->as + "' is in " + other.package +
+                                                     "'s walk entries already");
+                                    }
+                                }
+                                entries.push_back(std::move(e));
+                                clone_names.emplace(part.clone->as, part.package);
+                                from.push_back(part.package);
+                                ++ok;
+                            } catch (const std::exception& ex) {
+                                ++report.skipped;
+                                ++noted;
+                                report.note(part.label + ": " + ex.what() + "; skipped");
+                            }
+                            continue;
+                        }
                         if (part.bytes.size() != 16u) {
                             ++report.skipped;
                             ++noted;

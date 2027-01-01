@@ -33,6 +33,7 @@
 #include "overlay_boot_wait.hpp"
 #include "overlay_glyph_ranges.hpp"
 #include "external_hud_render.hpp"
+#include "studio_overlay_render.hpp"
 
 #include <algorithm>
 #include <array>
@@ -665,9 +666,12 @@ struct InputPoller {
         }
 
         const MenuSettings cfg = ui->settings();
+        const bool curtain_visible = global_studio_overlay_bridge().curtain_visible();
         const auto toggle_keys = menu_toggle_keys(cfg.toggle_vk);
         const bool alt_down = vk_down(VK_MENU);
-        if (toggle.poll(toggle_keys[0], toggle_keys[1], alt_down, &vk_down)) {
+        if (curtain_visible) {
+            toggle.reset();
+        } else if (toggle.poll(toggle_keys[0], toggle_keys[1], alt_down, &vk_down)) {
             last_input_was_gamepad = false;
             ui->toggle_open();
         }
@@ -679,11 +683,15 @@ struct InputPoller {
 
         if (cfg.gamepad_enabled && pad_connected) {
             const GamepadNavActions pad = gamepad.poll_snapshot(
-                pad_snap, ui->is_open(), cfg.gamepad_enabled, cfg.gamepad_combo, now_ms);
+                pad_snap, ui->is_open() || curtain_visible, cfg.gamepad_enabled, cfg.gamepad_combo, now_ms);
             if (pad.any()) {
                 last_input_was_gamepad = true;
             }
-            if (pad.toggle) {
+            if (curtain_visible) {
+                if (pad.back) {
+                    global_studio_overlay_bridge().request_cancel();
+                }
+            } else if (pad.toggle) {
                 ui->toggle_open();
             } else if (ui->is_open()) {
                 if (pad.up)        run_noexcept_action("pad.up", [&]() { ui->nav_up(); });
@@ -698,6 +706,13 @@ struct InputPoller {
             }
         } else {
             gamepad.reset_all();
+        }
+
+        if (curtain_visible) {
+            if (back.poll(vk_down(VK_ESCAPE) || vk_down(VK_BACK), now_ms, false)) {
+                global_studio_overlay_bridge().request_cancel();
+            }
+            return;
         }
 
         if (!ui->is_open()) {
@@ -1958,6 +1973,10 @@ void OverlayD3D11::thread_main() {
     D3D11State d3d{};
     art::PreviewD3D11 pictures;
     ExternalHudImagesD3D11 hud_images;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> studio_curtain_srv;
+    std::uint32_t studio_curtain_rev = 0u;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> studio_thumb_srv;
+    std::uint32_t studio_thumb_rev = 0u;
     ImGuiContext* ctx = nullptr;
     ImFont* body_font = nullptr;
     ImFont* bold_font = nullptr;
@@ -2002,6 +2021,10 @@ void OverlayD3D11::thread_main() {
         }
         pictures.reset();
         hud_images.reset();
+        studio_curtain_srv.Reset();
+        studio_curtain_rev = 0u;
+        studio_thumb_srv.Reset();
+        studio_thumb_rev = 0u;
         d3d.release();
     };
 
@@ -2170,6 +2193,7 @@ void OverlayD3D11::thread_main() {
     Clock::time_point last_hud_poll{};
     bool prev_menu_open = false;
     bool last_any_content = false;
+    BYTE last_hwnd_alpha = 0u;
 
     try {
     bool quit = false;
@@ -2202,6 +2226,7 @@ void OverlayD3D11::thread_main() {
             hwnd = nullptr;
             graphics_ready = false;
             overlay_visible = false;
+            last_hwnd_alpha = 0u;
             next_device_retry = now;
         }
 
@@ -2297,10 +2322,13 @@ void OverlayD3D11::thread_main() {
             ui_->apply_open_request(target_ready);
             (void)ui_->apply_dev_actions(game_foreground);
         });
+        const bool studio_curtain_active = global_studio_overlay_bridge().curtain_visible();
         const bool menu_open_now = ui_->is_open();
-        host_key_guard.update(menu_open_now, menu_open_now && ui_->is_filter_active(),
-                              ui_->settings().lock_game_input);
-        xinput.set_suppress_mask(gamepad_suppress_mask(menu_open_now, ui_->settings().lock_game_input));
+        const bool lock_input_now = menu_open_now || studio_curtain_active;
+        const bool lock_game_now = studio_curtain_active || ui_->settings().lock_game_input;
+        host_key_guard.update(lock_input_now, menu_open_now && !studio_curtain_active && ui_->is_filter_active(),
+                              lock_game_now);
+        xinput.set_suppress_mask(gamepad_suppress_mask(lock_input_now, lock_game_now));
         const bool hud_poll_due =
             (last_hud_poll == Clock::time_point{}) ||
             menu_open_now || prev_menu_open || last_any_content ||
@@ -2328,10 +2356,11 @@ void OverlayD3D11::thread_main() {
         } else {
             external_hud.clear();
         }
-        const bool any_content = menu_any_content || external_hud.has_commands();
+        const bool any_content = menu_any_content || external_hud.has_commands() || studio_curtain_active;
         const bool ready_for_passive =
-            graphics_ready || (now - first_target_ready_time) >= std::chrono::milliseconds(1500);
-        const bool should_show = overlay_hwnd_should_show(
+            graphics_ready || studio_curtain_active ||
+            (now - first_target_ready_time) >= std::chrono::milliseconds(1500);
+        const bool should_show = studio_curtain_active || overlay_hwnd_should_show(
             ui_->is_open(), any_content, ready_for_passive, hwnd_fallback, popup_suppressed);
 
         if (!graphics_ready) {
@@ -2368,8 +2397,9 @@ void OverlayD3D11::thread_main() {
             if (init_ok) {
                 graphics_ready = true;
                 last_overlay_rect = RECT{0, 0, 0, 0};
-                if (d3d.mode == RenderMode::HwndFallback && !ui_->is_open()) {
-                    // In HWND-fallback mode (Wine/DXVK), only render while the menu is open.
+                last_hwnd_alpha = 0u;
+                if (d3d.mode == RenderMode::HwndFallback && !ui_->is_open() && !studio_curtain_active) {
+                    // In HWND-fallback mode (Wine/DXVK), only render while the menu or curtain is open.
                     Sleep(16);
                     continue;
                 }
@@ -2390,7 +2420,7 @@ void OverlayD3D11::thread_main() {
         //   the rest of the game viewport remains completely unobstructed.
         RECT desired_rect = target_rect;
         MenuPanelBounds panel_bounds{};
-        if (d3d.mode == RenderMode::HwndFallback) {
+        if (d3d.mode == RenderMode::HwndFallback && !studio_curtain_active) {
             panel_bounds = ui_->menu_panel_bounds(static_cast<float>(target_w), static_cast<float>(target_h));
             const int px = static_cast<int>(std::floor(panel_bounds.x));
             const int py = static_cast<int>(std::floor(panel_bounds.y));
@@ -2428,7 +2458,7 @@ void OverlayD3D11::thread_main() {
         }
 
         if (rect_changed || became_visible) {
-            ensure_click_through_styles(hwnd, d3d.mode == RenderMode::DirectComposition);
+            ensure_click_through_styles(hwnd, d3d.mode == RenderMode::DirectComposition || studio_curtain_active);
             const bool want_topmost = wine_runtime || game_foreground;
             sync_overlay_topmost_style(hwnd, want_topmost);
             SetWindowPos(
@@ -2448,6 +2478,13 @@ void OverlayD3D11::thread_main() {
         } else if (foreground_changed || owner_mismatch || z_due) {
             raise_overlay_above_game(hwnd, target_hwnd, wine_runtime, game_foreground, false);
             last_z_raise = now;
+        }
+        if (d3d.mode == RenderMode::HwndFallback && hwnd && IsWindow(hwnd)) {
+            const BYTE desired_alpha = studio_curtain_active ? 255u : 244u;
+            if (desired_alpha != last_hwnd_alpha) {
+                (void)SetLayeredWindowAttributes(hwnd, 0, desired_alpha, LWA_ALPHA);
+                last_hwnd_alpha = desired_alpha;
+            }
         }
         last_game_foreground = game_foreground;
 
@@ -2541,18 +2578,81 @@ void OverlayD3D11::thread_main() {
                                               return pair->first->resolve(pair->second, id);
                                           }, &hud_image_ctx);
             }
-            ui_->render(
-                dl,
-                static_cast<float>(target_w),
-                static_cast<float>(target_h),
-                title_font,
-                body_font,
-                bold_font,
-                hud,
-                dt_sec,
-                [&](art::Picture pic, float x, float y, float w, float h) {
-                    return pictures.draw(d3d.render_device(), dl, pic, x, y, w, h);
-                });
+            const StudioOverlaySnapshot studio_snap = global_studio_overlay_bridge().snapshot();
+            if (studio_snap.curtain_visible) {
+                auto upload_rgba_srv = [&](Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& srv,
+                                           std::uint32_t& srv_rev,
+                                           std::uint32_t rev,
+                                           std::uint32_t w,
+                                           std::uint32_t h,
+                                           const std::uint32_t* rgba,
+                                           float x,
+                                           float y,
+                                           float dw,
+                                           float dh) -> bool {
+                    if (!d3d.render_device() || !rgba || w == 0u || h == 0u) {
+                        return false;
+                    }
+                    if (!srv || srv_rev != rev) {
+                        D3D11_TEXTURE2D_DESC desc{};
+                        desc.Width = w;
+                        desc.Height = h;
+                        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1u;
+                        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                        desc.Usage = D3D11_USAGE_IMMUTABLE;
+                        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                        D3D11_SUBRESOURCE_DATA init{};
+                        init.pSysMem = rgba;
+                        init.SysMemPitch = w * 4u;
+                        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+                        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> next;
+                        if (FAILED(d3d.render_device()->CreateTexture2D(&desc, &init, &tex)) ||
+                            FAILED(d3d.render_device()->CreateShaderResourceView(tex.Get(), nullptr, &next))) {
+                            return false;
+                        }
+                        srv = std::move(next);
+                        srv_rev = rev;
+                    }
+                    dl->AddImage(reinterpret_cast<ImTextureID>(srv.Get()), ImVec2(x, y), ImVec2(x + dw, y + dh));
+                    return true;
+                };
+                render_studio_capture_curtain(
+                    dl,
+                    static_cast<float>(target_w),
+                    static_cast<float>(target_h),
+                    body_font,
+                    bold_font,
+                    studio_snap,
+                    [&](std::uint32_t rev, std::uint32_t w, std::uint32_t h, const std::uint32_t* rgba,
+                        float x, float y, float dw, float dh) {
+                        return upload_rgba_srv(studio_curtain_srv, studio_curtain_rev, rev, w, h, rgba, x, y, dw, dh);
+                    },
+                    [&](std::uint32_t rev, std::uint32_t w, std::uint32_t h, const std::uint32_t* rgba,
+                        float x, float y, float dw, float dh) {
+                        return upload_rgba_srv(studio_thumb_srv, studio_thumb_rev, rev, w, h, rgba, x, y, dw, dh);
+                    });
+            } else {
+                if (studio_curtain_srv) {
+                    studio_curtain_srv.Reset();
+                    studio_curtain_rev = 0u;
+                }
+                if (studio_thumb_srv) {
+                    studio_thumb_srv.Reset();
+                    studio_thumb_rev = 0u;
+                }
+                ui_->render(
+                    dl,
+                    static_cast<float>(target_w),
+                    static_cast<float>(target_h),
+                    title_font,
+                    body_font,
+                    bold_font,
+                    hud,
+                    dt_sec,
+                    [&](art::Picture pic, float x, float y, float w, float h) {
+                        return pictures.draw(d3d.render_device(), dl, pic, x, y, w, h);
+                    });
+            }
 
             ImGui::Render();
             in_imgui_frame = false;

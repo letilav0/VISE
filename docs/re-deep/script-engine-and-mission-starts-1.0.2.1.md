@@ -61,3 +61,11 @@ The Prologue's stage-0 start plays the intro cutscene, but the game died twice 3
 A recording is a binary log: a 16-byte header, then 64 bytes per call (RVA, script key, frame, argument count, return count, thread id, five argument cells, zero past the argument count, then the first return cell). Cells are typed: an integer is `0x100000000 * tag + value`, so mask with `0xFFFFFFFF` before comparing hashes. Floats are raw bits; pointers differ between runs. Calls made from script threads carry the script and thread; about a third (14,000 of 42,000 in a 5 s recording) come from other contexts and carry only a pointer key. A start is heavy: 1.1 million calls (71 MB) for about a minute; cap every readout.
 
 Method that worked: (1) arm one launch-data capture per script involved, plus a full recording, while nothing runs (a capture armed after the event records nothing); (2) make the event happen once and dump helper scripts during it (they unload within minutes); (3) read script starts first, then one script's calls with return values, then a window of frames around the event; (4) replay from code with the captured data, the messages, the scene and the GUID, with the player near the scene. To attribute calls without script names, pause one thread and record again: pausing the Lawyer Up launcher removed 55 of 443 distinct calls.
+
+## 8. Story node events
+
+`VISE::_FLOW_POST_NODE` queues one event for the story runner's `PostNodeEvent` ([story-flow.md](../story-flow.md)).
+
+| Date | Seen | How |
+| :--- | :--- | :--- |
+| 2026-12-31 | `post D9573744 0` through ViceHook's `flowRun` (node `0xD9573744`, kind 0, port 0) in free roam. 909 nodes were active before and 908 after. The only node gone was `0xD9573744`. In a second run from the same save with the same post, the next mission was then played to the end. A save made after that post was loaded again after a restart of the game, and the mission the node had duplicated was listed once. | active node list read before and after, mission played, mission content state read and mission list seen on screen after the restart |

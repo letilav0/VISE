@@ -2451,6 +2451,57 @@
     return true;
   }
 
+  function renderDownloadDirHtml(downloadDir, defaultDownloadDir) {
+    if (downloadDir) {
+      return `<span class="path-ltr" dir="ltr">${esc(downloadDir)}</span>`;
+    }
+    const marker = "\u0000PATH\u0000";
+    const rendered = t("pref.download_dir_desc", { path: marker });
+    const idx = rendered.indexOf(marker);
+    if (idx === -1) return esc(rendered);
+    const before = rendered.slice(0, idx);
+    const after = rendered.slice(idx + marker.length);
+    return `${esc(before)}<span class="path-ltr" dir="ltr">${esc(defaultDownloadDir)}</span>${esc(after)}`;
+  }
+
+  function refreshDownloadDirRow() {
+    const dlDir = (state.data && state.data.settings && state.data.settings.download_dir) || "";
+    const defDir = (state.data && state.data.default_download_dir) || "";
+    const label = $("#pref-download-path");
+    if (label) {
+      label.innerHTML = renderDownloadDirHtml(dlDir, defDir);
+    }
+    const resetBtn = $("#pref-download-reset");
+    if (resetBtn) resetBtn.hidden = !dlDir;
+  }
+
+  async function browseDownloadFolder() {
+    const res = await callApi("set_download_dir");
+    if (!res.ok) {
+      if (!res.cancelled) showToast(res.error || t("pref.download_dir_failed"), "error");
+      return false;
+    }
+    state.data = res.state;
+    renderGlobal();
+    refreshDownloadDirRow();
+    const dlDir = res.state?.settings?.download_dir || "";
+    if (dlDir) showToast(t("pref.download_dir_updated", { path: dlDir }), "success");
+    return true;
+  }
+
+  async function resetDownloadFolder() {
+    const res = await callApi("set_download_dir", "");
+    if (!res.ok) {
+      showToast(res.error || t("pref.download_dir_failed"), "error");
+      return false;
+    }
+    state.data = res.state;
+    renderGlobal();
+    refreshDownloadDirRow();
+    showToast(t("pref.download_dir_reset"), "info");
+    return true;
+  }
+
   async function changeRunnerVisibility(method, key) {
     const result = await callApi(method, key);
     if (!result.ok) return showToast(result.error, "error");
@@ -2466,6 +2517,9 @@
     const locales = (i18n && i18n.getLocales()) || (state.data && state.data.i18n && state.data.i18n.locales) || [];
     const warnings = (i18n && i18n.getWarnings()) || [];
     const autoCheck = state.data ? Boolean(state.data.settings.auto_check_updates) : true;
+    const downloadDir = (state.data && state.data.settings && state.data.settings.download_dir) || "";
+    const defaultDownloadDir = (state.data && state.data.default_download_dir) || "";
+    const keepDownloads = state.data ? Boolean(state.data.settings.keep_downloaded_mods) : false;
     const hubUrl = (preserve && preserve.hubUrl !== undefined)
       ? preserve.hubUrl
       : ((state.data && state.data.settings.hub_url) || "https://vise.website");
@@ -2498,6 +2552,27 @@
           <div class="cfg-desc" id="pref-game-path" style="overflow-wrap:anywhere">${esc(state.data?.game_dir_valid ? state.data.game_dir : t("pref.game_folder_desc"))}</div>
         </div>
         <button type="button" class="btn-white" id="pref-game">${esc(t("common.browse"))}</button>
+      </div>
+      <div class="cfg-row">
+        <div style="min-width:0">
+          <div class="cfg-title">${esc(t("pref.download_dir"))}</div>
+          <div class="cfg-desc" id="pref-download-path" style="overflow-wrap:anywhere">${renderDownloadDirHtml(downloadDir, defaultDownloadDir)}</div>
+        </div>
+        <div class="pref-actions">
+          <button type="button" class="btn-outline btn-xs" id="pref-download-open">${esc(t("common.open"))}</button>
+          <button type="button" class="btn-outline btn-xs" id="pref-download-reset" ${downloadDir ? "" : "hidden"}>${esc(t("common.reset"))}</button>
+          <button type="button" class="btn-white" id="pref-download-browse">${esc(t("common.browse"))}</button>
+        </div>
+      </div>
+      <div class="cfg-row">
+        <div>
+          <div class="cfg-title" id="pref-keep-downloads-title">${esc(t("pref.keep_downloaded_mods"))}</div>
+          <div class="cfg-desc" id="pref-keep-downloads-desc">${esc(t("pref.keep_downloaded_mods_desc"))}</div>
+        </div>
+        <label class="geo-switch">
+          <input type="checkbox" id="pref-keep-downloads" aria-labelledby="pref-keep-downloads-title" aria-describedby="pref-keep-downloads-desc" ${keepDownloads ? "checked" : ""}>
+          <span class="geo-track"></span>
+        </label>
       </div>
       <div class="cfg-row">
         <div>
@@ -2586,6 +2661,30 @@
       btn.onclick = () => changeRunnerVisibility("restore_ignored_runner", btn.dataset.restore);
     });
     $("#pref-game").onclick = browseGameFolder;
+    $("#pref-download-browse").onclick = browseDownloadFolder;
+    $("#pref-download-reset").onclick = resetDownloadFolder;
+    $("#pref-download-open").onclick = async () => {
+      const res = await callApi("open_download_folder");
+      if (res && !res.ok && res.error) showToast(res.error, "error");
+    };
+    $("#pref-keep-downloads").onchange = async (e) => {
+      const input = e.currentTarget || e.target;
+      const prev = Boolean(state.data?.settings?.keep_downloaded_mods);
+      const next = Boolean(input.checked);
+      input.disabled = true;
+      try {
+        const res = await callApi("update_preferences", { keep_downloaded_mods: next });
+        if (res && res.ok) {
+          state.data = res.state;
+          input.checked = Boolean(state.data?.settings?.keep_downloaded_mods);
+        } else {
+          input.checked = Boolean(state.data?.settings?.keep_downloaded_mods ?? prev);
+          showToast((res && res.error) || t("common.bridge_unavailable"), "error");
+        }
+      } finally {
+        input.disabled = false;
+      }
+    };
     $("#pref-language").onchange = async (e) => {
       const selectEl = e.currentTarget;
       const prevLang = curLang;
@@ -3275,6 +3374,9 @@
         if (!res.ok) return showToast(res.error || t("profiles.collection_install_failed"), "error");
         state.selectedProfile = res.id || "";
         showToast(t("profiles.collection_installed"), "success");
+        if (Array.isArray(res.warnings) && res.warnings.length) {
+          showToast(res.warnings[0], "warn");
+        }
         const fresh = await callApi("get_state");
         if (fresh && fresh.app) state.data = fresh;
         renderGlobal();

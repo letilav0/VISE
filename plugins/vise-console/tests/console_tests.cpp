@@ -86,6 +86,7 @@ void catalogTests(const std::filesystem::path& path)
     CHECK(e.catalog.resolve("VISE::_SHOW_SUBTITLE").hash == 0x5649534553554231ull);
     CHECK(e.catalog.resolve("VISE::_WARDROBE_ADD_ITEM").hash == 0x5649534557524441ull);
     CHECK(e.catalog.resolve("VISE::_FLOW_PASS_NODE").hash == 0x5649534553544F09ull);
+    CHECK(e.catalog.resolve("VISE::_FLOW_POST_NODE").hash == 0x5649534553544F0Dull);
     CHECK(e.catalog.resolve("VISE::_GIVE_ITEM_TO_PED").hash == 0x5649534547495631ull);
     for (const auto& name : e.catalog.complete("TES"))
         CHECK(name.rfind("VISE::", 0) != 0);
@@ -103,6 +104,7 @@ void viseBuiltinTests()
         {"VISE::_SHOW_SUBTITLE", "_SHOW_SUBTITLE", 0x5649534553554231ull, "VISE::_SHOW_SUB"},
         {"VISE::_WARDROBE_ADD_ITEM", "_WARDROBE_ADD_ITEM", 0x5649534557524441ull, "VISE::_WARDROBE_ADD"},
         {"VISE::_FLOW_PASS_NODE", "_FLOW_PASS_NODE", 0x5649534553544F09ull, "VISE::_FLOW_PASS"},
+        {"VISE::_FLOW_POST_NODE", "_FLOW_POST_NODE", 0x5649534553544F0Dull, "VISE::_FLOW_POST"},
         {"VISE::_GIVE_ITEM_TO_PED", "_GIVE_ITEM_TO_PED", 0x5649534547495631ull, "VISE::_GIVE_ITEM"},
     };
 
