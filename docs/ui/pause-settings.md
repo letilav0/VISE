@@ -166,9 +166,10 @@ the full extended surface on x64):
   `VISE_SETTINGS_ROW_BOOL` (0), `VISE_SETTINGS_ROW_INT` (1), `VISE_SETTINGS_ROW_FLOAT` (2),
   `VISE_SETTINGS_ROW_LIST` (3), or `VISE_SETTINGS_ROW_ACTION` (4).
 - `settings_page_row_set_int` / `settings_page_row_set_float` / `settings_page_row_set_range`
-- `settings_page_row_set_help(ctx, row_id, help)` updates a row's description text live using one
-  reusable per-row text slot (supports native inline `~INPUT_FRONTEND_*~` Scaleform button icons
-  resolved through `CControl` from `input_icons.gfx`).
+- `settings_page_row_set_help(ctx, row_id, help)` updates a row's description in place. If the
+  row has focus, the pane shows the latest text on the next UI update without moving the selection.
+  Each row reuses up to two text slots. Native inline `~INPUT_FRONTEND_*~` Scaleform button icons
+  are resolved through `CControl` from `input_icons.gfx`.
 - `settings_page_row_poll(ctx, row_id, &int_val, &float_val, &changed)`
 - `settings_page_open(ctx, page_id)` / `settings_page_is_open(ctx, page_id, &is_open)`
 - `settings_page_get_focused_row(ctx, page_id, &row_id)` returns the currently focused `row_id` on

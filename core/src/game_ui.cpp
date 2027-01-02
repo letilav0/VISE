@@ -6896,6 +6896,7 @@ void detach_settings_widget_locked(GameUiRuntime& runtime, std::size_t slot) noe
         &call);
     row.live_widget = nullptr;
     row.live_dirty = false;
+    row.live_help_dirty = false;
 }
 
 vise_status_t settings_page_destroy_impl(GameUiRuntime& runtime, uint32_t page_id) noexcept
@@ -7620,56 +7621,34 @@ vise_status_t settings_page_row_set_help_impl(
         return ready;
 
     const std::string clean = (help && help[0] != '\0') ? sanitize_settings_text(help) : std::string{};
-    void* live_widget = nullptr;
-    uint32_t new_hash = 0u;
-    bool trigger_redraw = false;
-    {
-        std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
-        bool found = false;
-        for (auto& row : runtime.settings_page_rows) {
-            if (!row.active || row.id != row_id)
-                continue;
-            found = true;
-            if (clean.empty()) {
-                row.help_hash = 0u;
-                new_hash = 0u;
-            } else {
-                uint32_t hash = row.dynamic_help_hash;
-                if (hash == 0u) {
-                    if (runtime.settings_page_next_text_hash >= 0x4C417000u)
-                        return VISE_ERR_OUT_OF_MEMORY;
-                    hash = runtime.settings_page_next_text_hash++;
-                    row.dynamic_help_hash = hash;
-                }
-                if (TextHook::instance().set(hash, clean, nullptr, true, true) != SetResult::ok)
+    std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
+    for (auto& row : runtime.settings_page_rows) {
+        if (!row.active || row.id != row_id)
+            continue;
+        // The native field only reports a change when its text ID changes.
+        // Edits before the next screen update can share the same pending ID.
+        const bool live = row.live_widget && runtime.settings_page_active_id == row.page_id;
+        const bool rotate = live && !row.live_help_dirty;
+        uint32_t& hash = rotate ? row.spare_help_hash : row.dynamic_help_hash;
+        if (!clean.empty()) {
+            if (hash == 0u) {
+                if (runtime.settings_page_next_text_hash >= 0x4C417000u)
                     return VISE_ERR_OUT_OF_MEMORY;
-                row.help_hash = hash;
-                new_hash = hash;
+                hash = runtime.settings_page_next_text_hash++;
             }
-            if (row.live_widget && runtime.settings_page_active_id == row.page_id) {
-                live_widget = row.live_widget;
-                trigger_redraw = true;
-            }
-            break;
+            if (TextHook::instance().set(hash, clean, nullptr, true, true) != SetResult::ok)
+                return VISE_ERR_OUT_OF_MEMORY;
         }
-        if (!found)
-            return VISE_ERR_NOT_FOUND;
+        row.help_hash = clean.empty() ? 0u : hash;
+        if (rotate)
+            std::swap(row.dynamic_help_hash, row.spare_help_hash);
+        if (live) {
+            row.live_help_dirty = true;
+            runtime.settings_page_refresh_help.store(true, std::memory_order_release);
+        }
+        return VISE_OK;
     }
-    if (live_widget) {
-        struct SetHelpCall {
-            void* widget = nullptr;
-            uint32_t hash = 0u;
-        } call{live_widget, new_hash};
-        (void)invoke_guarded(
-            [](void* u) noexcept {
-                auto& c = *static_cast<SetHelpCall*>(u);
-                write_u32(c.widget, settings_row_help_offset, c.hash);
-            },
-            &call);
-    }
-    if (trigger_redraw)
-        runtime.settings_page_redraw.store(true, std::memory_order_release);
-    return VISE_OK;
+    return VISE_ERR_NOT_FOUND;
 }
 
 int32_t sp_slot_from_widget(
@@ -27455,6 +27434,7 @@ void sp_fill_rows_thunk(void* user) noexcept
         for (auto& r : rt.settings_page_rows) {
             r.live_widget = nullptr;
             r.live_dirty = false;
+            r.live_help_dirty = false;
         }
         rt.settings_page_shown_count = 0u;
 
@@ -27665,6 +27645,7 @@ void sp_fill_rows_thunk(void* user) noexcept
             if (r.active && r.page_id == rt.settings_page_active_id) {
                 r.live_widget = nullptr;
                 r.live_dirty = false;
+                r.live_help_dirty = false;
             }
         }
         rt.settings_page_shown_count = 0u;
@@ -27764,6 +27745,38 @@ bool sp_restore_slot_locked(GameUiRuntime& runtime, std::size_t slot) noexcept
     }
     if (changed && row.live_widget)
         row.live_dirty = true;
+    return changed;
+}
+
+bool sp_prepare_help_refresh(GameUiRuntime& runtime) noexcept
+{
+    bool changed = false;
+    std::lock_guard<std::mutex> guard(runtime.settings_pages_mutex);
+    for (uint32_t i = 0u; i < runtime.settings_page_shown_count; ++i) {
+        const std::size_t slot = runtime.settings_page_shown_slots[i];
+        if (slot >= runtime.settings_page_rows.size())
+            continue;
+        auto& row = runtime.settings_page_rows[slot];
+        if (!row.active || row.page_id != runtime.settings_page_active_id ||
+            !row.live_widget || !row.live_help_dirty)
+            continue;
+        row.live_help_dirty = false;
+        changed = true;
+        // Other widgets publish their help through show() during the redraw.
+        // Prewriting their field would suppress the native change notification.
+        if (row.kind != VISE_SETTINGS_ROW_ACTION)
+            continue;
+        struct SetHelpCall {
+            void* widget = nullptr;
+            uint32_t hash = 0u;
+        } call{row.live_widget, row.help_hash};
+        (void)invoke_guarded(
+            [](void* u) noexcept {
+                const auto& c = *static_cast<SetHelpCall*>(u);
+                write_u32(c.widget, settings_row_help_offset, c.hash);
+            },
+            &call);
+    }
     return changed;
 }
 
@@ -28268,6 +28281,7 @@ extern "C" void VISE_CALL game_ui_settings_update(void* screen) noexcept
         g_settings_pages_trampolines.update.load(std::memory_order_acquire));
     GameUiRuntime* const runtime = g_active_runtime.load(std::memory_order_acquire);
     const bool ours = runtime && screen && sp_is_our_active_screen(*runtime, screen);
+    bool refresh_help = false;
     if (ours) {
         if (game_ui_settings_prepare_relayout(
                 static_cast<uint8_t*>(screen) + settings_screen_rows_offset))
@@ -28278,7 +28292,9 @@ extern "C" void VISE_CALL game_ui_settings_update(void* screen) noexcept
             runtime->settings_page_redraw.exchange(false, std::memory_order_acq_rel);
         if (need_shadow)
             sp_invalidate_dirty_widget_shadows(*runtime);
-        if (need_shadow || need_redraw) {
+        if (runtime->settings_page_refresh_help.exchange(false, std::memory_order_acq_rel))
+            refresh_help = sp_prepare_help_refresh(*runtime);
+        if (need_shadow || need_redraw || refresh_help) {
             (void)invoke_guarded(
                 [](void* u) noexcept {
                     static_cast<uint8_t*>(u)[settings_screen_redraw_offset] = 1u;
@@ -28303,6 +28319,21 @@ extern "C" void VISE_CALL game_ui_settings_update(void* screen) noexcept
             runtime->settings_page_pending_tab_page_id = 0u;
             runtime->settings_page_pending_tab_index = -1;
         }
+    }
+    // As for a stock choice row, copy the selected description again after
+    // the redraw. The title normally does this only when the selection moves.
+    if (refresh_help && runtime->game.settings_details &&
+        sp_is_our_active_screen(*runtime, screen)) {
+        struct RefreshHelpCall {
+            void (*details)(void*) = nullptr;
+            void* screen = nullptr;
+        } call{runtime->game.settings_details, screen};
+        (void)invoke_guarded(
+            [](void* u) noexcept {
+                const auto& c = *static_cast<RefreshHelpCall*>(u);
+                c.details(c.screen);
+            },
+            &call);
     }
     if (pending_tab >= 0 && runtime->game.settings_tell_number) {
         struct SelectTabCall {
