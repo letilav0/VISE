@@ -31,6 +31,11 @@ extern "C" {
 #define VISE_TABLE_MERGE_TINTS_HASH 1     /* the list is built for tints_hash only */
 #define VISE_TABLE_MERGE_TINTS_ARCHIVE 2  /* ... and common.rpf rebuilt with it to tints_archive_utf8 */
 
+/* Bits of tints_archive_written in a v3 result: the rebuilt archives the helper wrote.
+ * common.rpf is tints_archive_utf8; the others are beside it, under their own name. */
+#define VISE_TABLE_MERGE_ARCHIVE_COMMON 1 /* common.rpf (tints, replace) */
+#define VISE_TABLE_MERGE_ARCHIVE_AUDIO 2  /* audio.rpf (replace) */
+
 typedef struct vise_table_merge_pkg_v1 {
     const char* package_id_utf8;
     const char* tables_dir_utf8;
@@ -117,10 +122,11 @@ typedef struct vise_table_merge_request_v3 {
     const char* entries_out_dir_utf8;
     int32_t enable_stock_entries;
     int32_t had_entries_served;
-    /* The tints list (an untyped entry of common.rpf): VISE_TABLE_MERGE_TINTS_*. With
-     * ARCHIVE, the game folder's common.rpf with the merged list in place of the stock one
-     * is written to tints_archive_utf8; the caller serves it and asks vise_core to switch
-     * the title's archive signature check off. */
+    /* The tints list (an untyped entry of common.rpf) and the untyped entries `replace`
+     * gives: VISE_TABLE_MERGE_TINTS_*. With ARCHIVE, the game folder's common.rpf with the
+     * merged list and its replaced entries in place of the stock ones is written to
+     * tints_archive_utf8, and audio.rpf with its replaced entries beside it; the caller
+     * serves them and asks vise_core to switch the title's archive signature check off. */
     int32_t tints_mode;
     const char* tints_archive_utf8;
 } vise_table_merge_request_v3;
@@ -131,9 +137,9 @@ typedef struct vise_table_merge_result_v3 {
     int32_t table_paths_served;
     int32_t published_ok;
     int32_t entries_served;
-    int32_t tints_built;           /* a merged tints list was built (HASH or ARCHIVE) */
-    int32_t tints_archive_written; /* tints_archive_utf8 holds the rebuilt common.rpf */
-    uint64_t tints_hash;           /* FNV-1a 64 of the merged list; 0 without one */
+    int32_t tints_built;           /* a merged tints list or a replaced entry was built (HASH or ARCHIVE) */
+    int32_t tints_archive_written; /* VISE_TABLE_MERGE_ARCHIVE_* bits of the archives written; 0 for none */
+    uint64_t tints_hash;           /* FNV-1a 64 of the list and the replaced entries; 0 without any */
 } vise_table_merge_result_v3;
 
 typedef int32_t (VISE_TMG_CALL *vise_table_merge_run_v1_fn)(

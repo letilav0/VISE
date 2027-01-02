@@ -296,10 +296,12 @@ struct VfsRuntime {
     // Stock entries under new keys (packages/<id>/entries/), written by the helper to
     // mods/.vise_cache/entries/addon/ and served as the next package stream root.
     bool entries_served = false;
-    // common.rpf rebuilt by the helper with the packages' tints (allow_unsigned_archives), in
+    // common.rpf rebuilt by the helper with the packages' tints and replaced entries, and
+    // audio.rpf with its replaced entries (allow_unsigned_archives), in
     // mods/.vise_cache/archives/g/ and served as the first package overrides root. Built
-    // at the initial scan only: the title keeps the archive open. Title thread only.
+    // at the initial scan only: the title keeps the archives open. Title thread only.
     std::filesystem::path archive_root{};
+    int32_t archives_served = 0;  // VISE_TABLE_MERGE_ARCHIVE_* bits
     std::uint64_t archive_tints_hash = 0u;
 #ifdef _WIN32
     HMODULE table_merge_dll = nullptr;
@@ -1392,9 +1394,31 @@ bool signature_check_off(std::string& why, std::string& where) {
 }
 #endif
 
-// Where the helper writes common.rpf rebuilt with the tints: <root>/g/common.rpf.
+// Where the helper writes common.rpf rebuilt with the tints: <root>/g/common.rpf, and the
+// other rebuilt archives beside it.
 std::filesystem::path archives_dir(const VfsRuntime& rt) {
     return rt.mods_dir / ".vise_cache" / "archives";
+}
+
+// The archives the helper rebuilds, with their VISE_TABLE_MERGE_ARCHIVE_* bit.
+struct RebuiltArchive {
+    const char* name;
+    int32_t bit;
+};
+constexpr RebuiltArchive kRebuiltArchives[] = {
+    {"common.rpf", VISE_TABLE_MERGE_ARCHIVE_COMMON},
+    {"audio.rpf", VISE_TABLE_MERGE_ARCHIVE_AUDIO},
+};
+
+// The log tag of a rebuilt archive: common.rpf keeps the tints'.
+std::string rebuilt_tag(const RebuiltArchive& a, const char* label) {
+    return std::string(a.bit == VISE_TABLE_MERGE_ARCHIVE_COMMON ? "[vise-vfs] tints (" : "[vise-vfs] audio.rpf (") +
+           label + "): ";
+}
+
+// What is not served when a rebuilt archive is not.
+std::string rebuilt_not_served(const RebuiltArchive& a) {
+    return a.bit == VISE_TABLE_MERGE_ARCHIVE_COMMON ? "the tints are not served" : "audio.rpf is not served";
 }
 
 // What the helper does with the packages' tints in this scan (VISE_TABLE_MERGE_TINTS_*):
@@ -1406,7 +1430,7 @@ int32_t tints_mode(const VfsRuntime& rt, bool initial) {
     return initial && rt.config.allow_rpf_overrides ? VISE_TABLE_MERGE_TINTS_ARCHIVE : VISE_TABLE_MERGE_TINTS_HASH;
 }
 
-// Whether mods/.vise_cache, archives or g (where the rebuilt common.rpf goes) is a link:
+// Whether mods/.vise_cache, archives or g (where the rebuilt archives go) is a link:
 // then nothing there is removed.
 bool archives_linked(const VfsRuntime& rt) {
     const std::filesystem::path g = archives_dir(rt) / "g";
@@ -1415,56 +1439,80 @@ bool archives_linked(const VfsRuntime& rt) {
            vise::mod_package::is_link_or_reparse_point(g);
 }
 
-// After the helper ran: at the initial scan, the rebuilt common.rpf's folder becomes a
-// package overrides root (confirm_tints_archive keeps it once the scan indexed it and
-// the archive signature check is off); at a Rescan, a log line when the tints changed.
-void serve_tints_archive(VfsRuntime& rt, const char* label, bool initial, bool built, bool written,
+// After the helper ran: at the initial scan, the rebuilt archives' folder becomes a package
+// overrides root (confirm_tints_archive keeps it once the scan indexed them and the
+// archive signature check is off); at a Rescan, a log line when the tints or the replaced
+// entries changed. `written` holds the VISE_TABLE_MERGE_ARCHIVE_* bits of the archives
+// the helper wrote (an older helper gives 1 for common.rpf).
+void serve_tints_archive(VfsRuntime& rt, const char* label, bool initial, bool built, int32_t written,
                          std::uint64_t hash) {
     const std::string tag = std::string("[vise-vfs] tints (") + label + "): ";
     if (!initial) {
         if (hash != rt.archive_tints_hash) {
             log_msg(rt.host, VISE_LOG_WARN,
-                    tag + "the tints changed; common.rpf is rebuilt at startup only, so they apply after a restart");
+                    tag + "the tints or the replaced entries changed; common.rpf and audio.rpf are rebuilt at "
+                          "startup only, so they apply after a restart");
         }
         return;
     }
-    const std::filesystem::path file = archives_dir(rt) / "g" / "common.rpf";
     rt.archive_root.clear();
+    rt.archives_served = 0;
     // The tints seen at startup, served or not: a Rescan warns only when they change.
     rt.archive_tints_hash = hash;
     std::error_code ec;
     // Through a link in mods/.vise_cache/archives/g or above it, nothing is removed.
     const bool linked = archives_linked(rt);
-    const auto remove_file = [&] {
-        if (!linked) {
-            std::filesystem::remove(file, ec);
+    if (built && rt.config.allow_unsigned_archives && !rt.config.allow_rpf_overrides) {
+        log_msg(rt.host, VISE_LOG_WARN,
+                tag + "allow_rpf_overrides is off, so a rebuilt common.rpf or audio.rpf cannot be served; the tints "
+                      "and the replaced entries are not served");
+    }
+    for (const RebuiltArchive& a : kRebuiltArchives) {
+        const std::filesystem::path file = archives_dir(rt) / "g" / a.name;
+        // A rebuilt archive that is not served but was written now stays on disk: its stamp
+        // lets the next start keep it instead of copying the whole archive again.
+        const auto not_served = [&](const std::string& why) {
+            log_msg(rt.host, VISE_LOG_WARN, rebuilt_tag(a, label) + why + "; " + rebuilt_not_served(a));
+        };
+        if ((written & a.bit) == 0) {
+            // The helper logged why when it could not write it. An older copy, or a partial
+            // one an interrupted write left, goes.
+            if (!linked) {
+                std::filesystem::path tmp = file;
+                tmp += ".tmp";
+                std::filesystem::remove(tmp, ec);
+                std::filesystem::remove(file, ec);
+            }
+            continue;
         }
-    };
-    const auto not_served = [&](const std::string& why) {
-        log_msg(rt.host, VISE_LOG_WARN, tag + why + "; the tints are not served");
-        remove_file();
-    };
-    if (!written) {
-        if (built && rt.config.allow_unsigned_archives && !rt.config.allow_rpf_overrides) {
-            not_served("allow_rpf_overrides is off, so a rebuilt common.rpf cannot be served");
+        // A loose mods/g/<name> (a file, not a link: the scan skips links) comes first in
+        // Layer 1, so the title would not load the rebuilt one.
+        if (const std::filesystem::path loose = rt.mods_dir / "g" / a.name;
+            std::filesystem::is_regular_file(loose, ec) && !vise::mod_package::is_link_or_reparse_point(loose)) {
+            not_served(std::string("a loose mods/g/") + a.name + " replaces it");
+            continue;
+        }
+#ifdef _WIN32
+        rt.archives_served |= a.bit;
+#else
+        not_served("the archive signature check is switched off on Windows only");
+#endif
+    }
+    if (rt.archives_served == 0) {
+        return;
+    }
+    // The folder is served whole: an archive the helper did not write now (one that could
+    // not be removed) would be served with it, stale, so then none is.
+    for (const RebuiltArchive& a : kRebuiltArchives) {
+        if ((written & a.bit) == 0 && std::filesystem::exists(archives_dir(rt) / "g" / a.name, ec)) {
+            log_msg(rt.host, VISE_LOG_WARN,
+                    tag + "mods/.vise_cache/archives/g/" + a.name +
+                        " is left from an earlier start and cannot be removed; the rebuilt archives are not served");
+            rt.archives_served = 0;
             return;
         }
-        // The helper logged why when it could not write it.
-        remove_file();
-        return;
     }
-    // A loose mods/g/common.rpf (a file, not a link: the scan skips links) comes first in
-    // Layer 1, so the title would not load the rebuilt one: the check stays on.
-    if (const std::filesystem::path loose = rt.mods_dir / "g" / "common.rpf";
-        std::filesystem::is_regular_file(loose, ec) && !vise::mod_package::is_link_or_reparse_point(loose)) {
-        not_served("a loose mods/g/common.rpf replaces it");
-        return;
-    }
-#ifdef _WIN32
     rt.archive_root = archives_dir(rt);
-#else
-    not_served("the archive signature check is switched off on Windows only");
-#endif
 }
 
 // Merges the packages' shared-table contributions into copies of the stock entries,
@@ -1551,7 +1599,7 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
         rt.tables_served = false;
         rt.table_paths_served = false;
         rt.entries_served = false;
-        serve_tints_archive(rt, label, initial, false, false, 0u);
+        serve_tints_archive(rt, label, initial, false, 0, 0u);
         return stream;
     }
 
@@ -1571,7 +1619,7 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
         rt.tables_served = false;
         rt.table_paths_served = false;
         rt.entries_served = false;
-        serve_tints_archive(rt, label, initial, false, false, 0u);
+        serve_tints_archive(rt, label, initial, false, 0, 0u);
         return stream;
     }
 
@@ -1620,7 +1668,7 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
             rt.table_paths_served = (ok != 0 && res.table_paths_served != 0);
             rt.entries_served = (ok != 0 && res.entries_served != 0);
             serve_tints_archive(rt, label, initial, ok != 0 && res.tints_built != 0,
-                                ok != 0 && res.tints_archive_written != 0, ok != 0 ? res.tints_hash : 0u);
+                                ok != 0 ? res.tints_archive_written : 0, ok != 0 ? res.tints_hash : 0u);
         } else {
             log_no_tints_helper(rt);
             vise_table_merge_request_v2 req{};
@@ -1633,7 +1681,7 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
             rt.tables_served = (ok != 0 && res.tables_served != 0);
             rt.table_paths_served = (ok != 0 && res.table_paths_served != 0);
             rt.entries_served = (ok != 0 && res.entries_served != 0);
-            serve_tints_archive(rt, label, initial, false, false, 0u);
+            serve_tints_archive(rt, label, initial, false, 0, 0u);
         }
     } else {
         if (want_entries && !rt.table_merge_v2_missing_logged) {
@@ -1663,13 +1711,13 @@ std::vector<std::filesystem::path> merge_tables(VfsRuntime& rt, const PackageVfs
         rt.tables_served = (ok != 0 && res.tables_served != 0);
         rt.table_paths_served = (ok != 0 && res.table_paths_served != 0);
         rt.entries_served = false;
-        serve_tints_archive(rt, label, initial, false, false, 0u);
+        serve_tints_archive(rt, label, initial, false, 0, 0u);
     }
 #else
     rt.tables_served = false;
     rt.table_paths_served = false;
     rt.entries_served = false;
-    serve_tints_archive(rt, label, initial, false, false, 0u);
+    serve_tints_archive(rt, label, initial, false, 0, 0u);
 #endif
 
     // The stock entries under new keys come next: before the packages' own stream folders,
@@ -2649,42 +2697,60 @@ void VISE_CALL on_tick(void* user, double /*dt_seconds*/) {
     publish_anim_catalog(*rt);
 }
 
-// After the initial scan: the rebuilt common.rpf is served only when the scan indexed it
-// as g:/common.rpf (the VFS on, max_files not reached) and the archive signature check
-// is then off. Otherwise its root is dropped, with one line; returns true when the scan
-// had indexed it, so the caller scans again without it.
+// After the initial scan: each rebuilt archive is served only when the scan indexed it as
+// g:/<name> (the VFS on, max_files not reached) and the archive signature check is then off.
+// One the scan did not index is dropped, with one line; when the check cannot be switched
+// off, the root is dropped. The files stay, for the helper's stamps to keep them next start. Returns true when an archive the scan had indexed is dropped,
+// so the caller scans again without it.
 bool confirm_tints_archive(VfsRuntime& rt, const char* label) {
     if (rt.archive_root.empty()) {
         return false;
     }
-    const std::string tag = std::string("[vise-vfs] tints (") + label + "): ";
-    const std::filesystem::path file = rt.archive_root / "g" / "common.rpf";
     std::error_code ec;
-    std::string local;
-    const bool indexed = rt.index.resolve("g:/common.rpf", local) &&
-                         std::filesystem::equivalent(file, utf8_to_path(local), ec) && !ec;
+    int32_t indexed = 0;
+    for (const RebuiltArchive& a : kRebuiltArchives) {
+        if ((rt.archives_served & a.bit) == 0) {
+            continue;
+        }
+        const std::filesystem::path file = rt.archive_root / "g" / a.name;
+        const std::string mount = std::string("g:/") + a.name;
+        std::string local;
+        if (rt.index.resolve(mount, local) && std::filesystem::equivalent(file, utf8_to_path(local), ec) && !ec) {
+            indexed |= a.bit;
+            continue;
+        }
+        log_msg(rt.host, VISE_LOG_WARN,
+                rebuilt_tag(a, label) + "the scan did not index it as " + mount +
+                    " (the VFS is off or max_files was reached); " + rebuilt_not_served(a));
+        rt.archives_served &= ~a.bit;
+    }
     std::string why;
-    if (!indexed) {
-        why = "the scan did not index it as g:/common.rpf (the VFS is off or max_files was reached)";
-    } else {
+    if (indexed != 0) {
 #ifdef _WIN32
         std::string where;
         if (signature_check_off(why, where)) {
-            log_msg(rt.host, VISE_LOG_WARN,
-                    tag + "common.rpf served as g:/common.rpf; archive signature check off in memory (" + where + ")");
+            for (const RebuiltArchive& a : kRebuiltArchives) {
+                if ((indexed & a.bit) != 0) {
+                    log_msg(rt.host, VISE_LOG_WARN,
+                            rebuilt_tag(a, label) + a.name + " served as g:/" + a.name +
+                                "; archive signature check off in memory (" + where + ")");
+                }
+            }
             return false;
         }
         why = "the archive signature check could not be switched off (" + why + ")";
 #else
         why = "the archive signature check is switched off on Windows only";
 #endif
+        for (const RebuiltArchive& a : kRebuiltArchives) {
+            if ((indexed & a.bit) != 0) {
+                log_msg(rt.host, VISE_LOG_WARN, rebuilt_tag(a, label) + why + "; " + rebuilt_not_served(a));
+            }
+        }
     }
-    log_msg(rt.host, VISE_LOG_WARN, tag + why + "; the tints are not served");
     rt.archive_root.clear();
-    if (!archives_linked(rt)) {
-        std::filesystem::remove(file, ec);
-    }
-    return indexed;
+    rt.archives_served = 0;
+    return indexed != 0;
 }
 
 bool stop_runtime(std::unique_ptr<VfsRuntime> rt, const vise_host_api_v1* host,

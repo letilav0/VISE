@@ -1,7 +1,7 @@
 #pragma once
 
-// One entry of an RPF9 archive replaced, for the opt-in tints rebuild of vise-vfs
-// (`allow_unsigned_archives`). Header-only, C++20, portable.
+// Entries of an RPF9 archive replaced, for the opt-in rebuilds of vise-vfs
+// (`allow_unsigned_archives`: common.rpf, audio.rpf). Header-only, C++20, portable.
 //
 // What the rebuilt archive looks like follows the writing half of vicerpf-core 0.2.1
 // (`src/write.rs`, `chunk_word` in `src/rpf.rs`), as bundled with s21carloader's builder:
@@ -16,7 +16,9 @@
 // is: the contents go after the archive's end, and the TOC changes only in the chunk
 // directory and in the entry's location, cipher index and chunk table. The archive's
 // signature then no longer matches, so the title loads it only with its signature check
-// off.
+// off. As only the TOC and the bytes after the end change, a rebuild holds just those in
+// memory and streams the stock bytes between them when it writes the archive (audio.rpf
+// is tens of GB).
 
 #include "rpf9.hpp"
 
@@ -24,8 +26,11 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vise_vfs::rpf9 {
@@ -153,20 +158,115 @@ struct TocLayout {
 
 }  // namespace detail
 
-// `archive` (a whole RPF9 file) with its entry `name` holding `contents`, as described
-// at the top of this file; `keys` decrypts an encrypted TOC. The entry must be an
-// ordinary file (location column 0x33F70DFAF2C50989) under a format-3 chunk table with
-// at least as many chunks as `contents` needs. The result is read back before it is
-// returned. Throws Error.
-[[nodiscard]] inline Bytes replace_entry(ExeKeys* keys, View archive, std::uint64_t name, View contents) {
+// An archive being rebuilt without its whole bytes in memory. A rebuild changes only the
+// TOC, which keeps its size and place at the start, and appends the new contents after the
+// stock archive's end: `toc` replaces the stock bytes [0, toc.size()), zero bytes pad the
+// stock archive to `tail_at`, and `tail` follows. Every other byte is the stock one.
+struct Rebuild {
+    std::uint64_t size = 0u;     // the stock archive's
+    Bytes toc;                   // in the clear, without chunk 1
+    std::uint64_t tail_at = 0u;  // the stock size aligned to 16
+    Bytes tail;                  // the new entries' stored bytes, each padded to 16
+    std::size_t entries = 0u;    // the stock TOC's entry count
+
+    [[nodiscard]] std::uint64_t rebuilt_size() const { return tail.empty() ? size : tail_at + tail.size(); }
+
+    // Reads the rebuilt archive: `stock` reads the stock one. Valid while this Rebuild lives
+    // and is not changed.
+    [[nodiscard]] Reader reader(Reader stock) const {
+        return [this, stock = std::move(stock)](std::uint64_t offset, std::size_t len) {
+            detail::ensure(offset <= rebuilt_size() && len <= rebuilt_size() - offset, "read past the rebuilt archive");
+            Bytes out;
+            out.reserve(len);
+            std::uint64_t at = offset;
+            const std::uint64_t end = offset + len;
+            while (at < end) {
+                if (at < toc.size()) {
+                    const std::uint64_t n = std::min<std::uint64_t>(end, toc.size()) - at;
+                    out.insert(out.end(), toc.begin() + static_cast<std::ptrdiff_t>(at),
+                               toc.begin() + static_cast<std::ptrdiff_t>(at + n));
+                    at += n;
+                } else if (at < size) {
+                    const std::uint64_t n = std::min(end, size) - at;
+                    const Bytes b = stock(at, static_cast<std::size_t>(n));
+                    detail::ensure(b.size() == n, "short read of the stock archive");
+                    out.insert(out.end(), b.begin(), b.end());
+                    at += n;
+                } else if (at < tail_at) {
+                    const std::uint64_t n = std::min(end, tail_at) - at;
+                    out.insert(out.end(), static_cast<std::size_t>(n), std::uint8_t{0});
+                    at += n;
+                } else {
+                    const std::uint64_t from = at - tail_at;
+                    const std::uint64_t n = end - at;
+                    out.insert(out.end(), tail.begin() + static_cast<std::ptrdiff_t>(from),
+                               tail.begin() + static_cast<std::ptrdiff_t>(from + n));
+                    at += n;
+                }
+            }
+            return out;
+        };
+    }
+};
+
+// Starts rebuilding the archive `stock` reads (`size` bytes): its TOC decrypted (`keys`
+// decrypts an encrypted one) and its chunk directory without chunk 1. The chunks' data
+// stays where it is: the directory gets shorter by `shift` bytes and the chunk data starts
+// that much earlier, with as many zero bytes ahead of it, so every section after keeps its
+// place. Throws Error.
+[[nodiscard]] inline Rebuild begin_rebuild(ExeKeys* keys, const Reader& stock, std::uint64_t size) {
     using namespace detail;
-    ensure(archive.size() >= 0x40u && std::memcmp(archive.data(), "9FPR", 4u) == 0, "not an RPF9 archive");
+    ensure(size >= 0x40u, "not an RPF9 archive");
+    const Bytes head = stock(0u, 0x40u);
+    ensure(head.size() == 0x40u && std::memcmp(head.data(), "9FPR", 4u) == 0, "not an RPF9 archive");
     Header h;
-    std::memcpy(h.raw.data(), archive.data(), 0x40u);
+    std::memcpy(h.raw.data(), head.data(), 0x40u);
     const std::size_t toc_size = h.toc_size();
-    ensure(toc_size >= 0x40u && toc_size <= archive.size(), "implausible TOC size");
-    Bytes toc(archive.begin(), archive.begin() + static_cast<std::ptrdiff_t>(toc_size));
-    decrypt_toc(keys, h, toc);
+    ensure(toc_size >= 0x40u && toc_size < (1u << 28u) && toc_size <= size, "implausible TOC size");
+    Rebuild r;
+    r.size = size;
+    r.tail_at = (size + 15u) / 16u * 16u;
+    r.toc = stock(0u, toc_size);
+    ensure(r.toc.size() == toc_size, "short read of the TOC");
+    decrypt_toc(keys, h, r.toc);
+    r.entries = parse_toc(h, r.toc).size();
+
+    Bytes& toc = r.toc;
+    const std::size_t n0 = h.chunk_dir_len();
+    std::vector<std::array<std::uint8_t, 8>> kept;
+    for (std::size_t i = 0; i < n0; ++i) {
+        need(toc, 0x40u + i * 8u, 8u);
+        if (rd16(toc, 0x40u + i * 8u) == 1u) {
+            continue;
+        }
+        std::array<std::uint8_t, 8> d{};
+        std::memcpy(d.data(), toc.data() + 0x40u + i * 8u, 8u);
+        kept.push_back(d);
+    }
+    const std::size_t shift = align(n0 * 8u, 16u) - align(kept.size() * 8u, 16u);
+    need(toc, 0x40u, align(n0 * 8u, 16u));
+    std::fill(toc.begin() + 0x40, toc.begin() + static_cast<std::ptrdiff_t>(0x40u + align(n0 * 8u, 16u)),
+              std::uint8_t{0});
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        std::memcpy(toc.data() + 0x40u + i * 8u, kept[i].data(), 8u);
+        wr32(toc, 0x40u + i * 8u + 4u, shifted_offset(rd32(kept[i], 4u), shift));
+    }
+    wr32(toc, 0x0Cu, 0u);
+    wr16(toc, 0x1Au, static_cast<std::uint16_t>(kept.size()));
+    wr32(toc, 0x1Cu, shifted_offset(h.chunk_data_len(), shift));
+    toc[0x2Eu] = 0u;
+    return r;
+}
+
+// Entry `name` of the archive `r` rebuilds holds `contents`, as described at the top of
+// this file. The entry must be an ordinary file (location column 0x33F70DFAF2C50989) under
+// a format-3 chunk table with at least as many chunks as `contents` needs. Throws Error and
+// leaves `r` unchanged when it cannot.
+inline void rebuild_entry(Rebuild& r, std::uint64_t name, View contents) {
+    using namespace detail;
+    Header h;
+    std::memcpy(h.raw.data(), r.toc.data(), 0x40u);
+    Bytes toc = r.toc;
     const std::vector<Entry> entries = parse_toc(h, toc);
     std::optional<std::size_t> pick;
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -203,8 +303,9 @@ struct TocLayout {
     const std::size_t table = *co + rd32(toc, *co);
     need(toc, table, n_old * 8u);
 
-    // The new stored bytes: 64 KiB chunks as they are, each padded to 16.
-    const std::uint64_t at = align(archive.size(), 16u);
+    // The new stored bytes: 64 KiB chunks as they are, each padded to 16, after the stored
+    // bytes of the entries replaced before.
+    const std::uint64_t at = r.tail_at + r.tail.size();
     Bytes data;
     data.reserve(align(contents.size(), 16u) + n_new * 16u);
     std::vector<std::uint64_t> words;
@@ -232,51 +333,73 @@ struct TocLayout {
     if (const auto cipher = l.column(kColCipher)) {
         l.set_index(toc, e, *cipher, l.null);
     }
+    r.toc = std::move(toc);
+    r.tail.insert(r.tail.end(), data.begin(), data.end());
+}
 
-    // The chunk directory without chunk 1. The chunks' data stays where it is: the
-    // directory gets shorter by `shift` bytes and the chunk data starts that much
-    // earlier, with as many zero bytes ahead of it, so every section after keeps its place.
-    const std::size_t n0 = h.chunk_dir_len();
-    std::vector<std::array<std::uint8_t, 8>> kept;
-    for (std::size_t i = 0; i < n0; ++i) {
-        need(toc, 0x40u + i * 8u, 8u);
-        if (rd16(toc, 0x40u + i * 8u) == 1u) {
-            continue;
+// Reads the rebuilt archive back through `stock`: its TOC parses in the clear, it lists the
+// stock number of entries, and each of `replaced` (name, contents) gives its contents.
+// Reads only the TOC and those entries. Throws Error.
+inline void check_rebuild(const Rebuild& r, const Reader& stock,
+                          const std::vector<std::pair<std::uint64_t, View>>& replaced) {
+    using namespace detail;
+    const Archive back = Archive::open(nullptr, r.reader(stock), 0u, r.rebuilt_size(), "rebuilt");
+    ensure(back.entries().size() == r.entries, "the rebuilt archive lists another number of entries");
+    for (const auto& [name, contents] : replaced) {
+        const Entry* got = back.find(name);
+        if (got == nullptr || back.read(nullptr, *got, contents.size()) != Bytes(contents.begin(), contents.end())) {
+            fail("the rebuilt entry " + hex64(name) + " reads back different");
         }
-        std::array<std::uint8_t, 8> d{};
-        std::memcpy(d.data(), toc.data() + 0x40u + i * 8u, 8u);
-        kept.push_back(d);
     }
-    const std::size_t shift = align(n0 * 8u, 16u) - align(kept.size() * 8u, 16u);
-    need(toc, 0x40u, align(n0 * 8u, 16u));
-    std::fill(toc.begin() + 0x40, toc.begin() + static_cast<std::ptrdiff_t>(0x40u + align(n0 * 8u, 16u)),
-              std::uint8_t{0});
-    for (std::size_t i = 0; i < kept.size(); ++i) {
-        std::memcpy(toc.data() + 0x40u + i * 8u, kept[i].data(), 8u);
-        wr32(toc, 0x40u + i * 8u + 4u, shifted_offset(rd32(kept[i], 4u), shift));
+}
+
+// Writes the rebuilt archive to `out`: the TOC, the stock bytes after it streamed from
+// `stock` in blocks of `block` bytes, the padding and the appended bytes. `stock` must
+// still have the size the rebuild started from. Throws Error.
+inline void write_rebuild(const Rebuild& r, const std::filesystem::path& stock, const std::filesystem::path& out,
+                          std::size_t block = std::size_t{8} << 20u) {
+    using namespace detail;
+    ensure(block > 0u, "no block size");
+    std::error_code ec;
+    const auto now = std::filesystem::file_size(stock, ec);
+    ensure(!ec && now == r.size, "the stock archive changed size");
+    std::ifstream in(stock, std::ios::binary);
+    ensure(static_cast<bool>(in), "cannot open the stock archive");
+    std::ofstream o(out, std::ios::binary | std::ios::trunc);
+    ensure(static_cast<bool>(o), "cannot create the rebuilt archive");
+    o.write(reinterpret_cast<const char*>(r.toc.data()), static_cast<std::streamsize>(r.toc.size()));
+    in.seekg(static_cast<std::streamoff>(r.toc.size()));
+    Bytes buf(block);
+    std::uint64_t left = r.size - r.toc.size();
+    while (left > 0u && o) {
+        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(left, block));
+        if (!in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(n))) {
+            fail("cannot read the stock archive");
+        }
+        o.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(n));
+        left -= n;
     }
-    wr32(toc, 0x0Cu, 0u);
-    wr16(toc, 0x1Au, static_cast<std::uint16_t>(kept.size()));
-    wr32(toc, 0x1Cu, shifted_offset(h.chunk_data_len(), shift));
-    toc[0x2Eu] = 0u;
+    if (!r.tail.empty()) {
+        const Bytes pad(static_cast<std::size_t>(r.tail_at - r.size), std::uint8_t{0});
+        o.write(reinterpret_cast<const char*>(pad.data()), static_cast<std::streamsize>(pad.size()));
+        o.write(reinterpret_cast<const char*>(r.tail.data()), static_cast<std::streamsize>(r.tail.size()));
+    }
+    o.close();
+    ensure(static_cast<bool>(o), "cannot write the rebuilt archive");
+}
 
-    Bytes out(archive.begin(), archive.end());
-    std::copy(toc.begin(), toc.end(), out.begin());
-    out.resize(static_cast<std::size_t>(at), 0u);
-    out.insert(out.end(), data.begin(), data.end());
-
-    // Read back: the TOC parses in the clear and the entry gives the contents.
-    const auto source = [&out](std::uint64_t offset, std::size_t len) {
-        ensure(offset <= out.size() && len <= out.size() - offset, "read past the rebuilt archive");
-        return Bytes(out.begin() + static_cast<std::ptrdiff_t>(offset),
-                     out.begin() + static_cast<std::ptrdiff_t>(offset + len));
+// `archive` (a whole RPF9 file in memory) with its entry `name` holding `contents`: the
+// rebuild above, read back, as one archive. `keys` decrypts an encrypted TOC. Throws Error.
+[[nodiscard]] inline Bytes replace_entry(ExeKeys* keys, View archive, std::uint64_t name, View contents) {
+    const Reader source = [archive](std::uint64_t offset, std::size_t len) {
+        detail::ensure(offset <= archive.size() && len <= archive.size() - offset, "read past the archive");
+        return Bytes(archive.begin() + static_cast<std::ptrdiff_t>(offset),
+                     archive.begin() + static_cast<std::ptrdiff_t>(offset + len));
     };
-    const Archive back = Archive::open(nullptr, source, 0u, out.size(), "rebuilt");
-    ensure(back.entries().size() == entries.size(), "the rebuilt archive lists another number of entries");
-    const Entry* got = back.find(name);
-    ensure(got != nullptr && back.read(nullptr, *got, contents.size()) == Bytes(contents.begin(), contents.end()),
-           "the rebuilt entry reads back different");
-    return out;
+    Rebuild r = begin_rebuild(keys, source, archive.size());
+    rebuild_entry(r, name, contents);
+    check_rebuild(r, source, {{name, contents}});
+    return r.reader(source)(0u, static_cast<std::size_t>(r.rebuilt_size()));
 }
 
 }  // namespace vise_vfs::rpf9

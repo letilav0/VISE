@@ -3174,6 +3174,31 @@ struct DiffDecl {
     std::size_t index = 0u;
 };
 
+// The archives of the game folder whose untyped entries `replace` takes: vise-vfs rebuilds
+// them (allow_unsigned_archives), common.rpf with the tints.
+inline constexpr std::array<std::string_view, 2> kReplaceArchives{"common.rpf", "audio.rpf"};
+
+// `name` as one of kReplaceArchives (compared without case), or empty.
+[[nodiscard]] inline std::string_view replace_archive(std::string_view name) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    for (const std::string_view a : kReplaceArchives) {
+        if (std::equal(name.begin(), name.end(), a.begin(), a.end(),
+                       [&lower](char x, char y) { return lower(x) == y; })) {
+            return a;
+        }
+    }
+    return {};
+}
+
+// An untyped entry of common.rpf or audio.rpf replaced whole, served only in that archive
+// rebuilt (allow_unsigned_archives), as the tints are.
+struct ReplaceDecl {
+    std::uint64_t entry = 0u;
+    std::string file;  // one of kReplaceArchives
+    std::string data;
+    std::size_t index = 0u;
+};
+
 // A clone: `spec.as` gets a copy of `spec.from`'s rows of the register or the walk list.
 struct CloneDecl {
     Kind kind = Kind::Register;
@@ -3187,6 +3212,7 @@ struct Manifest {
     std::vector<PartDecl> parts;
     std::vector<DiffDecl> diffs;
     std::vector<CloneDecl> clones;
+    std::vector<ReplaceDecl> replaces;
 };
 
 struct ParseResult {
@@ -3298,7 +3324,9 @@ using JsonValue = xml_patch::detail::JsonValue;
         return fail("the manifest must be a JSON object");
     }
     std::string bad;
-    if (!detail::only_keys(root, {"schema", "description", "vehicles", "register", "parts", "diffs", "clone"}, bad)) {
+    if (!detail::only_keys(root,
+                           {"schema", "description", "vehicles", "register", "parts", "diffs", "clone", "replace"},
+                           bad)) {
         return fail("unknown key '" + bad + "'");
     }
     const JsonValue* schema = detail::field(root, "schema");
@@ -3586,8 +3614,58 @@ using JsonValue = xml_patch::detail::JsonValue;
             m.clones.push_back(std::move(decl));
         }
     }
-    if (m.vehicles.empty() && m.reg.empty() && m.parts.empty() && m.diffs.empty() && m.clones.empty()) {
-        return fail("nothing to merge: give vehicles, register, parts, diffs or clone");
+    if (const JsonValue* replaces = detail::field(root, "replace"); replaces != nullptr) {
+        if (replaces->type != JsonValue::Type::Array || replaces->array.size() > kMaxItems) {
+            return fail("replace: must be an array of at most 256 items");
+        }
+        for (std::size_t i = 0; i < replaces->array.size(); ++i) {
+            const JsonValue& item = replaces->array[i];
+            const std::string where = "replace[" + std::to_string(i) + "]: ";
+            if (item.type != JsonValue::Type::Object) {
+                return fail(where + "must be an object");
+            }
+            if (!detail::only_keys(item, {"entry", "file", "data", "note"}, bad)) {
+                return fail(where + "unknown key '" + bad + "'");
+            }
+            ReplaceDecl decl;
+            decl.index = i;
+            const JsonValue* entry = detail::field(item, "entry");
+            if (entry == nullptr || entry->type != JsonValue::Type::String ||
+                !parse_entry_number(entry->text, decl.entry)) {
+                return fail(where + "entry: must be \"0x\" and 16 hex digits");
+            }
+            const JsonValue* file = detail::field(item, "file");
+            std::string file_name;
+            if (file == nullptr || file->type != JsonValue::Type::String ||
+                !normalize_relative(file->text, file_name, error) || replace_archive(file_name).empty()) {
+                return fail(where + "file: must be \"common.rpf\" or \"audio.rpf\"");
+            }
+            decl.file = std::string(replace_archive(file_name));
+            const TableInfo& tints = *find_table(Kind::Tints);
+            if (decl.file == tints.archive && decl.entry == tints.entry) {
+                return fail(where + "entry: the tints list takes tints parts and diffs");
+            }
+            const auto same = [&decl](const ReplaceDecl& r) { return r.entry == decl.entry && r.file == decl.file; };
+            if (std::any_of(m.replaces.begin(), m.replaces.end(), same)) {
+                return fail(where + "entry: replaced twice");
+            }
+            const JsonValue* data = detail::field(item, "data");
+            if (data == nullptr || data->type != JsonValue::Type::String ||
+                !normalize_relative(data->text, decl.data, error)) {
+                return fail(where + "data: " + (data == nullptr || data->type != JsonValue::Type::String
+                                                    ? std::string("must be a string")
+                                                    : error));
+            }
+            if (const JsonValue* note = detail::field(item, "note");
+                note != nullptr && note->type != JsonValue::Type::String) {
+                return fail(where + "note: must be a string");
+            }
+            m.replaces.push_back(std::move(decl));
+        }
+    }
+    if (m.vehicles.empty() && m.reg.empty() && m.parts.empty() && m.diffs.empty() && m.clones.empty() &&
+        m.replaces.empty()) {
+        return fail("nothing to merge: give vehicles, register, parts, diffs, clone or replace");
     }
     result.ok = true;
     return result;
@@ -3653,6 +3731,16 @@ struct TintsBuild {
     std::string packages;  // "aaa, bbb"
 };
 
+// An untyped entry of common.rpf or audio.rpf a package replaces whole (`replace`), for
+// that archive rebuilt.
+struct ReplacedEntry {
+    std::uint64_t entry = 0u;
+    std::string file;  // one of kReplaceArchives
+    Bytes bytes;
+    std::string package;
+    std::string label;  // "<id> replace[0] audio.rpf/0x... (<data>)"
+};
+
 struct LoadReport {
     std::size_t manifests = 0u;
     std::size_t bad_manifests = 0u;
@@ -3663,6 +3751,7 @@ struct LoadReport {
     std::vector<std::string> built;     // one per merged entry
     std::size_t dropped_messages = 0u;
     std::optional<TintsBuild> tints;    // only when load() is asked to build it
+    std::vector<ReplacedEntry> replaced;  // likewise: the entries `replace` gives, checked
 
     void note(std::string message) {
         if (messages.size() < kMaxMessages) {
@@ -3787,12 +3876,15 @@ inline std::string StockRef::describe() const {
 // does not fit its stock entry is skipped alone, with one message. An entry with nothing
 // left to change is not served.
 // With `build_tints`, the tints list (an untyped entry of common.rpf that no stream root
-// can serve) is built too and given in `report.tints`, not in the result.
+// can serve) is built too and given in `report.tints`, not in the result, and the untyped
+// entries of common.rpf and audio.rpf the packages `replace` are checked and given in
+// `report.replaced` (the earlier package's of an entry two give); without it they are skipped.
 [[nodiscard]] inline std::vector<BuiltEntry> load(const std::vector<PackageTables>& packages,
                                                   const StockReader& stock_reader, LoadReport& report,
                                                   bool build_tints = false) {
     using namespace detail;
     std::map<std::uint64_t, Target> targets;
+    std::vector<ReplacedEntry> replacing;
     const auto target_for = [&targets](const TableInfo& t) -> Target& {
         Target& x = targets[t.entry];
         x.ext = "zmt";
@@ -3885,6 +3977,22 @@ inline std::string StockRef::describe() const {
                 t.fragments.push_back(std::move(c));
             } else {
                 t.parts.push_back(std::move(c));
+            }
+        }
+        // An entry two packages replace stays the earlier package's.
+        for (const ReplaceDecl& r : m.replaces) {
+            const std::string where =
+                pkg.id + " replace[" + std::to_string(r.index) + "] " + r.file + "/0x" + hex64(r.entry);
+            const auto same = [&r](const ReplacedEntry& x) { return x.entry == r.entry && x.file == r.file; };
+            if (const auto it = std::find_if(replacing.begin(), replacing.end(), same); it != replacing.end()) {
+                ++report.skipped;
+                report.note(where + ": replaced by " + it->package + " already; skipped");
+                continue;
+            }
+            Bytes b;
+            if (read_item(where, r.data, b)) {
+                replacing.push_back(
+                    ReplacedEntry{r.entry, r.file, std::move(b), pkg.id, where + " (" + r.data + ")"});
             }
         }
     }
@@ -4294,6 +4402,35 @@ inline std::string StockRef::describe() const {
             report.applied -= used;
             report.note(label + ": " + ex.what() + "; skipped");
         }
+    }
+    // Untyped entries of common.rpf and audio.rpf replaced whole: like the tints, only in that
+    // archive rebuilt.
+    for (ReplacedEntry& r : replacing) {
+        const auto skip = [&report, &r](const std::string& why) {
+            ++report.skipped;
+            report.note(r.label + ": " + why + "; skipped");
+        };
+        if (!build_tints) {
+            skip("an untyped entry of " + r.file + ", not a streaming entry; vise-vfs replaces it only in a rebuilt " +
+                 r.file + " (allow_unsigned_archives)");
+            continue;
+        }
+        Bytes own;
+        std::string why;
+        std::string own_ext;
+        if (!stock_reader || !stock_reader(StockRef{r.file, 0u, r.entry}, own, own_ext, why)) {
+            skip("cannot read the stock entry from " + r.file + " (" +
+                 (why.empty() ? std::string("no title archives") : why) + ")");
+            continue;
+        }
+        if (!own_ext.empty()) {
+            skip("the stock entry is a ." + own_ext + " entry, which stream/ replaces by its number");
+            continue;
+        }
+        ++report.applied;
+        report.built.push_back(r.label + ": " + std::to_string(own.size()) + " -> " + std::to_string(r.bytes.size()) +
+                               " bytes, in the rebuilt " + r.file);
+        report.replaced.push_back(std::move(r));
     }
     report.entries = built.size();
     return built;

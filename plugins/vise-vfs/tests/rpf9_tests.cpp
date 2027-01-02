@@ -845,6 +845,64 @@ void test_title() {
         nested_ok = d != nullptr && in.read(nullptr, *d, 1u << 20u) == dynamic_text();
     }
     check(nested_ok, "a nested archive reads as before");
+    // Another entry replaced in the rebuilt archive (its TOC in the clear, without chunk 1), as
+    // vise-vfs does for the entries `replace` gives after the tints.
+    const Bytes again = text("<data>\n<Item>newer</Item>\n<Item>longer</Item>\n</data>\n");
+    const Bytes twice = rpf::replace_entry(nullptr, rebuilt, kCtr, again);
+    const rpf::Reader from_twice = [&twice](std::uint64_t o, std::size_t l) {
+        if (o > twice.size() || twice.size() - o < l) {
+            throw rpf::Error("short");
+        }
+        return Bytes(twice.begin() + static_cast<std::ptrdiff_t>(o),
+                     twice.begin() + static_cast<std::ptrdiff_t>(o + l));
+    };
+    const rpf::Archive back2 = rpf::Archive::open(nullptr, from_twice, 0u, twice.size(), "rebuilt twice");
+    const rpf::Entry* got2 = back2.find(kCtr);
+    const rpf::Entry* twin2 = back2.find(kTwin);
+    check(twice.size() > rebuilt.size() && twice[0x2Eu] == 0u && rpf::detail::rd16(twice, 0x1Au) == 1u &&
+              got2 != nullptr && back2.read(nullptr, *got2, 1u << 20u) == again && twin2 != nullptr &&
+              back2.read(nullptr, *twin2, 1u << 20u) == text("type eleven"),
+          "a rebuilt archive takes another replacement, with no keys");
+    // The same rebuild streamed, as vise-vfs rebuilds common.rpf and audio.rpf: only the TOC
+    // and the new chunks in memory, the stock bytes copied from the file when it is written.
+    {
+        const std::filesystem::path stock = root / "outer.rpf";
+        const rpf::Reader from_stock = rpf::file_reader(stock);
+        rpf::Rebuild r = rpf::begin_rebuild(&wkeys, from_stock, outer.size());
+        check(r.size == outer.size() && r.tail_at % 16u == 0u && r.tail_at >= outer.size() &&
+                  r.toc.size() == outer_toc && r.toc[0x2Eu] == 0u && rpf::detail::rd16(r.toc, 0x1Au) == 1u &&
+                  r.rebuilt_size() == outer.size(),
+              "a rebuild starts with the TOC in the clear, without chunk 1, and nothing after the end");
+        const Bytes toc_before = r.toc;
+        check(throws([&] { rpf::rebuild_entry(r, 0x77u, fresh); }) &&
+                  throws([&] { rpf::rebuild_entry(r, kTwin, fresh); }) &&
+                  throws([&] { rpf::rebuild_entry(r, kCtr, Bytes(0x10001u, std::uint8_t{0x78})); }) &&
+                  r.toc == toc_before && r.tail.empty(),
+              "an entry the rebuild refuses leaves it unchanged");
+        rpf::rebuild_entry(r, kCtr, fresh);
+        rpf::check_rebuild(r, from_stock, {{kCtr, fresh}});
+        const std::filesystem::path out = root.parent_path() / "streamed.rpf";
+        // Blocks of 7 bytes: every block edge falls inside the copied bytes.
+        rpf::write_rebuild(r, stock, out, 7u);
+        std::error_code size_ec;
+        const auto out_size = std::filesystem::file_size(out, size_ec);
+        check(!size_ec && out_size == r.rebuilt_size() &&
+                  rpf::file_reader(out)(0u, static_cast<std::size_t>(out_size)) == rebuilt,
+              "the streamed rebuild writes what the in-memory one gives");
+        check(r.reader(from_stock)(0u, static_cast<std::size_t>(r.rebuilt_size())) == rebuilt,
+              "the rebuild reads as the archive it writes");
+        rpf::rebuild_entry(r, kCtr, again);
+        check(r.tail.size() == rpf::detail::align(fresh.size(), 16u) + rpf::detail::align(again.size(), 16u),
+              "a second entry's chunks go after the first's");
+        rpf::check_rebuild(r, from_stock, {{kCtr, again}});
+        check(throws([&] { rpf::check_rebuild(r, from_stock, {{kCtr, fresh}}); }),
+              "a read-back that gives other contents refused");
+        const std::filesystem::path shorter = root.parent_path() / "shorter.rpf";
+        write_file(shorter, Bytes(outer.begin(), outer.end() - 16));
+        check(throws([&] { rpf::write_rebuild(r, shorter, out); }), "a stock archive of another size refused");
+        std::filesystem::remove(out, size_ec);
+        std::filesystem::remove(shorter, size_ec);
+    }
     check(throws([&] { (void)rpf::replace_entry(&wkeys, outer, kCtr, Bytes(0x10001u, std::uint8_t{0x78})); }),
           "contents that need more chunks refused");
     check(throws([] { (void)rpf::detail::shifted_offset(0xFFFFFFF0u, 16u); }), "chunk offset overflow");

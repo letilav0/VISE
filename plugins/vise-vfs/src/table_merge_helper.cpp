@@ -6,14 +6,17 @@
 
 #include <vise/mod_package.hpp>
 
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -73,7 +76,7 @@ struct Outcome {
     bool published_ok = false;
     bool entries_served = false;
     bool tints_built = false;
-    bool tints_archive_written = false;
+    int32_t archives_written = 0;  // VISE_TABLE_MERGE_ARCHIVE_* bits
     std::uint64_t tints_hash = 0u;
 };
 
@@ -214,72 +217,227 @@ bool serve_stock_entries(const Run& run, CachedStockState& state, std::unique_pt
     return !built.empty();
 }
 
-// FNV-1a (64-bit) of `d`: whether a Rescan's tints differ from the ones served.
-std::uint64_t fnv64(const std::vector<std::uint8_t>& d) noexcept {
-    std::uint64_t h = 0xcbf29ce484222325ull;
+// FNV-1a (64-bit) of `d`, from `h`: whether a Rescan's tints differ from the ones served.
+std::uint64_t fnv64(const std::vector<std::uint8_t>& d, std::uint64_t h = 0xcbf29ce484222325ull) noexcept {
     for (const std::uint8_t b : d) {
         h = (h ^ b) * 0x100000001b3ull;
     }
     return h;
 }
 
-// The game folder's common.rpf with `tints` in place of its list (rpf9_write.hpp), written
-// to run.tints_archive. Returns false, with one log line, when it is not written.
-bool write_tints_archive(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>& title,
-                         const tmg::TintsBuild& tints) {
-    namespace rpf = vise_vfs::rpf9;
-    const std::string tag = std::string("[vise-vfs] tints (") + run.label + "): ";
+// What goes in the rebuilt archives, hashed: the tints list, then each replaced entry's
+// archive, key and bytes. With the tints alone it is their list's hash, as before `replace`.
+std::uint64_t rebuild_hash(const tmg::LoadReport& report) {
+    std::uint64_t h = report.tints ? fnv64(report.tints->bytes) : fnv64({});
+    for (const tmg::ReplacedEntry& r : report.replaced) {
+        std::vector<std::uint8_t> key(r.file.begin(), r.file.end());
+        for (std::size_t i = 0; i < 8u; ++i) {
+            key.push_back(static_cast<std::uint8_t>(r.entry >> (8u * i)));
+        }
+        h = fnv64(r.bytes, fnv64(key, h));
+    }
+    return h;
+}
+
+// The archives of the game folder vise-vfs rebuilds (tmg::kReplaceArchives), with their bit
+// in vise_table_merge_result_v3.tints_archive_written.
+struct RebuiltArchive {
+    std::string_view name;
+    int32_t bit;
+};
+constexpr std::array<RebuiltArchive, 2> kRebuiltArchives{{
+    {"common.rpf", VISE_TABLE_MERGE_ARCHIVE_COMMON},
+    {"audio.rpf", VISE_TABLE_MERGE_ARCHIVE_AUDIO},
+}};
+
+// Where a rebuilt archive goes: common.rpf is run.tints_archive, the others are beside it.
+std::filesystem::path rebuilt_path(const Run& run, std::string_view name) {
+    return name == "common.rpf" ? run.tints_archive : run.tints_archive.parent_path() / std::string(name);
+}
+
+// The stamp of a rebuilt archive, in mods/.vise_cache/archive-stamps/ (outside the folder
+// served as g:/): what it was built from, so a later start can keep it.
+std::filesystem::path stamps_dir(const Run& run) {
+    return run.tints_archive.parent_path().parent_path().parent_path() / "archive-stamps";
+}
+
+std::filesystem::path stamp_path(const Run& run, std::string_view name) {
+    return stamps_dir(run) / std::string(name);
+}
+
+// mods/.vise_cache, archives, g and archive-stamps: through a link, nothing is written nor
+// removed.
+bool archives_linked(const Run& run) {
     const std::filesystem::path& file = run.tints_archive;
+    return vise::mod_package::is_link_or_reparse_point(file.parent_path().parent_path().parent_path()) ||
+           vise::mod_package::is_link_or_reparse_point(file.parent_path().parent_path()) ||
+           vise::mod_package::is_link_or_reparse_point(file.parent_path()) ||
+           vise::mod_package::is_link_or_reparse_point(stamps_dir(run));
+}
+
+// Removes a rebuilt archive that is no longer written, a partial copy of it left by an
+// interrupted write, and its stamp.
+void remove_rebuilt(const Run& run, std::string_view name) {
     std::error_code ec;
-    // mods/.vise_cache, archives and g: through a link, nothing is written nor removed.
-    if (vise::mod_package::is_link_or_reparse_point(file.parent_path().parent_path().parent_path()) ||
-        vise::mod_package::is_link_or_reparse_point(file.parent_path().parent_path()) ||
-        vise::mod_package::is_link_or_reparse_point(file.parent_path())) {
-        emit_log(run, 1, tag + "mods/.vise_cache/archives/g or a folder above it is a link; the tints are not served");
+    std::filesystem::path tmp = rebuilt_path(run, name);
+    tmp += ".tmp";
+    std::filesystem::remove(tmp, ec);
+    std::filesystem::remove(rebuilt_path(run, name), ec);
+    std::filesystem::remove(stamp_path(run, name), ec);
+}
+
+// The log tag and the "not served" words of a rebuilt archive: common.rpf keeps the tints'.
+std::string rebuilt_tag(const Run& run, std::string_view name) {
+    return name == "common.rpf" ? std::string("[vise-vfs] tints (") + run.label + "): "
+                                : "[vise-vfs] " + std::string(name) + " (" + run.label + "): ";
+}
+
+// The game folder's `name` with `tints` (common.rpf's list, or null) and `entries` in place of
+// the stock entries, one after the other (rpf9_write.hpp), written beside run.tints_archive.
+// Only the TOC and the new entries are held in memory; the stock bytes are streamed. A
+// replaced entry that does not go in is skipped with one log line. When the file there has
+// the stamp this rebuild would give (same stock archive size and time, same TOC and new
+// bytes), it is kept as it is. Returns false, with one log line, when it is not written.
+bool write_archive(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>& title, std::string_view name,
+                   const tmg::TintsBuild* tints, const std::vector<const tmg::ReplacedEntry*>& entries) {
+    namespace rpf = vise_vfs::rpf9;
+    const std::string tag = rebuilt_tag(run, name);
+    const std::string not_served =
+        name == "common.rpf" ? "the tints are not served" : std::string(name) + " is not served";
+    const std::filesystem::path file = rebuilt_path(run, name);
+    const std::filesystem::path stamp = stamp_path(run, name);
+    const std::string shown = "mods/.vise_cache/archives/g/" + std::string(name);
+    std::error_code ec;
+    if (archives_linked(run)) {
+        emit_log(run, 1,
+                 tag + "mods/.vise_cache/archives/g, archive-stamps or a folder above them is a link; " + not_served);
         return false;
     }
     const auto not_written = [&](const std::string& why) {
-        emit_log(run, 1, tag + why + "; the tints are not served");
-        std::filesystem::remove(file, ec);
+        emit_log(run, 1, tag + why + "; " + not_served);
+        remove_rebuilt(run, name);
         return false;
     };
-    const tmg::TableInfo& info = *tmg::find_table(tmg::Kind::Tints);
-    std::vector<std::uint8_t> rebuilt;
+    const std::filesystem::path stock = run.title_root / std::string(name);
+    rpf::Rebuild r;
+    std::vector<std::string> replaced_from;
     try {
         if (!title) {
             title = std::make_unique<rpf::Title>(run.title_root);
         }
-        const std::filesystem::path stock = run.title_root / std::string(info.archive);
         const auto size = std::filesystem::file_size(stock, ec);
-        if (ec || size > (std::uint64_t{256} << 20u)) {
-            throw rpf::Error("no common.rpf of at most 256 MiB in the game folder");
+        if (ec) {
+            throw rpf::Error("no " + std::string(name) + " in the game folder");
         }
-        const std::vector<std::uint8_t> whole = rpf::file_reader(stock)(0u, static_cast<std::size_t>(size));
-        rebuilt = rpf::replace_entry(&title->exe_keys(), whole, info.entry, tints.bytes);
+        const rpf::Reader reader = rpf::file_reader(stock);
+        r = rpf::begin_rebuild(&title->exe_keys(), reader, size);
+        std::vector<std::pair<std::uint64_t, rpf::View>> check;
+        if (tints != nullptr) {
+            const tmg::TableInfo& info = *tmg::find_table(tmg::Kind::Tints);
+            rpf::rebuild_entry(r, info.entry, tints->bytes);
+            check.emplace_back(info.entry, tints->bytes);
+        }
+        for (const tmg::ReplacedEntry* e : entries) {
+            try {
+                rpf::rebuild_entry(r, e->entry, e->bytes);
+                check.emplace_back(e->entry, e->bytes);
+                replaced_from.push_back(e->package);
+            } catch (const std::exception& ex) {
+                emit_log(run, 1, tag + e->label + ": not replaced in " + std::string(name) + " (" + ex.what() +
+                                     "); skipped");
+            }
+        }
+        if (check.empty()) {
+            return not_written("no entry went in " + std::string(name));
+        }
+        rpf::check_rebuild(r, reader, check);
     } catch (const std::exception& ex) {
-        return not_written(std::string("cannot rebuild common.rpf (") + ex.what() + ")");
+        return not_written("cannot rebuild " + std::string(name) + " (" + ex.what() + ")");
     }
+
+    std::string with;
+    if (tints != nullptr) {
+        with = "the tints of " + tints->packages;
+    }
+    if (!replaced_from.empty()) {
+        with += (with.empty() ? "" : " and ") + std::to_string(replaced_from.size()) + " replaced entr" +
+                (replaced_from.size() == 1u ? "y" : "ies") + " of " + tmg::detail::join_packages(replaced_from);
+    }
+    const auto when = std::filesystem::last_write_time(stock, ec);
+    const std::string want = "vise-rebuilt 1\n" + std::to_string(r.size) + "\n" +
+                             (ec ? std::string("-") : std::to_string(static_cast<long long>(when.time_since_epoch().count()))) + "\n" +
+                             tmg::detail::hex64(fnv64(r.tail, fnv64(r.toc))) + "\n" +
+                             std::to_string(r.rebuilt_size()) + "\n";
+    {
+        std::ifstream in(stamp, std::ios::binary);
+        const std::string have((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto now = std::filesystem::file_size(file, ec);
+        if (!ec && now == r.rebuilt_size() && have == want && !vise::mod_package::is_link_or_reparse_point(file)) {
+            emit_log(run, 0,
+                     tag + std::string(name) + " rebuilt with " + with + ", kept from an earlier start (" +
+                         std::to_string(now) + " bytes)");
+            return true;
+        }
+    }
+    // Written again: the old copy goes first, so its room counts as free.
+    remove_rebuilt(run, name);
     std::filesystem::create_directories(file.parent_path(), ec);
+    if (const auto room = std::filesystem::space(file.parent_path(), ec); !ec && room.available < r.rebuilt_size()) {
+        return not_written("not enough free space for " + shown + " (" + std::to_string(r.rebuilt_size()) +
+                           " bytes needed, " + std::to_string(room.available) + " free)");
+    }
     std::filesystem::path tmp = file;
     tmp += ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        out.write(reinterpret_cast<const char*>(rebuilt.data()), static_cast<std::streamsize>(rebuilt.size()));
-        out.close();
-        if (!out) {
-            std::filesystem::remove(tmp, ec);
-            return not_written("cannot write mods/.vise_cache/archives/g/common.rpf");
-        }
+    try {
+        rpf::write_rebuild(r, stock, tmp);
+    } catch (const std::exception& ex) {
+        std::filesystem::remove(tmp, ec);
+        return not_written("cannot write " + shown + " (" + ex.what() + ")");
     }
     std::filesystem::rename(tmp, file, ec);
     if (ec) {
         std::filesystem::remove(tmp, ec);
-        return not_written("cannot write mods/.vise_cache/archives/g/common.rpf");
+        return not_written("cannot write " + shown);
+    }
+    // Without its stamp, the next start writes it again.
+    std::filesystem::create_directories(stamp.parent_path(), ec);
+    {
+        std::ofstream out(stamp, std::ios::binary | std::ios::trunc);
+        out.write(want.data(), static_cast<std::streamsize>(want.size()));
+        out.close();
+        if (!out) {
+            std::filesystem::remove(stamp, ec);
+        }
     }
     emit_log(run, 0,
-             tag + "common.rpf rebuilt with the tints of " + tints.packages + " (" + std::to_string(rebuilt.size()) +
-                 " bytes)");
+             tag + std::string(name) + " rebuilt with " + with + " (" + std::to_string(r.rebuilt_size()) + " bytes)");
     return true;
+}
+
+// Every rebuilt archive of this run (ARCHIVE mode): the ones with tints or replaced entries
+// written, the others removed. Returns the VISE_TABLE_MERGE_ARCHIVE_* bits of those written.
+int32_t write_archives(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>& title,
+                       const tmg::LoadReport& report) {
+    int32_t written = 0;
+    for (const RebuiltArchive& a : kRebuiltArchives) {
+        const tmg::TintsBuild* tints = (a.name == "common.rpf" && report.tints) ? &*report.tints : nullptr;
+        std::vector<const tmg::ReplacedEntry*> entries;
+        for (const tmg::ReplacedEntry& r : report.replaced) {
+            if (r.file == a.name) {
+                entries.push_back(&r);
+            }
+        }
+        if (tints == nullptr && entries.empty()) {
+            if (!archives_linked(run)) {
+                remove_rebuilt(run, a.name);
+            }
+            continue;
+        }
+        if (write_archive(run, title, a.name, tints, entries)) {
+            written |= a.bit;
+        }
+    }
+    return written;
 }
 
 Outcome run_merge(const Run& run, bool with_entries) {
@@ -358,12 +516,14 @@ Outcome run_merge(const Run& run, bool with_entries) {
     if (with_entries && !run.entries_out_dir.empty()) {
         out.entries_served = serve_stock_entries(run, state, title, out.published_ok);
     }
-    if (report.tints) {
+    // The tints and common.rpf's replaced entries go in one rebuilt common.rpf, audio.rpf's
+    // in a rebuilt audio.rpf.
+    if (report.tints || !report.replaced.empty()) {
         out.tints_built = true;
-        out.tints_hash = fnv64(report.tints->bytes);
-        if (run.tints_mode == VISE_TABLE_MERGE_TINTS_ARCHIVE && !run.tints_archive.empty()) {
-            out.tints_archive_written = write_tints_archive(run, title, *report.tints);
-        }
+        out.tints_hash = rebuild_hash(report);
+    }
+    if (run.tints_mode == VISE_TABLE_MERGE_TINTS_ARCHIVE && !run.tints_archive.empty()) {
+        out.archives_written = write_archives(run, title, report);
     }
     return out;
 }
@@ -460,7 +620,7 @@ extern "C" VISE_TMG_API int32_t VISE_TMG_CALL vise_table_merge_run_v3(
     out_result->published_ok = out.published_ok ? 1 : 0;
     out_result->entries_served = out.entries_served ? 1 : 0;
     out_result->tints_built = out.tints_built ? 1 : 0;
-    out_result->tints_archive_written = out.tints_archive_written ? 1 : 0;
+    out_result->tints_archive_written = out.archives_written;
     out_result->tints_hash = out.tints_hash;
     return 1;
 }
