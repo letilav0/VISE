@@ -2,7 +2,7 @@
 
 The public interface is `sdk/include/vise.h`. `vise.hpp` is a header-only C++20 wrapper over the same types. Nothing in the wrapper crosses a DLL boundary as a C++ object: no STL containers, no exceptions, no vtables of our own.
 
-Current version: **1.12** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 12`). ABI 1.12 is strictly append-only and remains backward compatible with compiled ABI 1.0–1.11 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
+Current version: **1.13** (`VISE_ABI_MAJOR = 1`, `VISE_ABI_MINOR = 13`). ABI 1.13 is strictly append-only and remains backward compatible with compiled ABI 1.0–1.12 plugins. The CMake SDK package version follows the project release. See the [offline release checklist](offline-release-checklist.md) for the package and export checks, and [Natives & Interface Invocation (ABI 1.1)](natives-abi-1.1.md) for the full native dispatch contract.
 
 ## Game UI bridge
 
@@ -48,7 +48,7 @@ VISE_PLUGIN_START_EARLY(const vise_target_image_info_v1 *image);
 VISE calls it once, as soon as it has found the game in memory. That is seconds before
 `vise_plugin_init`, which still runs as usual. There is no host table yet, so the plugin
 cannot log or register anything, and it must keep what it needs until init. It can read VISE's folders,
-release and features through the core's `vise_core_get_host_info_v1` export (ABI 1.12, see Host API). The game does
+release and features through the core's `vise_core_get_host_info_v1` export (ABI 1.12; `vfs_packages_dir` from 1.13, see Host API). The game does
 not wait for the call, so keep it short. `image` is valid during the call only. VISE skips
 it for plugins in package folders, for plugins that import `ViceHook.dll` (also through another DLL), and when
 `enable_plugin_watch` is on, because plugins then run from copies. An older VISE ignores the
@@ -142,7 +142,7 @@ ABI 1.11 appends a game-native backdrop artwork helper directly after `destroy_c
 
 ABI 1.12 appends `host_info` directly after `read_log` on `vise_host_api_v1` (`"host_info"` capability), so a plugin learns where VISE keeps its files, which VISE it runs under and what that VISE supports, without reading `vise.ini` or `vise-bundle.json` itself:
 
-- `host_info(ctx, out_info)` fills a size-tagged `vise_host_info_v1` (set `size` to `sizeof(vise_host_info_v1)`; a smaller size is `VISE_ERR_INVALID_ARG`). Safe from any thread, including `vise_plugin_init`. Returns `VISE_ERR_UNAVAILABLE` after the plugin stopped or when the host has no such information (the offline test host unless it is given some).
+- `host_info(ctx, out_info)` fills a size-tagged `vise_host_info_v1` (set `size` to `sizeof(vise_host_info_v1)`). The host fills the fields that fit in `size` and sets `size` to what it filled; a size below the ABI 1.12 struct (`VISE_HOST_INFO_V1_V112_SIZE`) is `VISE_ERR_INVALID_ARG`. Safe from any thread, including `vise_plugin_init`. Returns `VISE_ERR_UNAVAILABLE` after the plugin stopped or when the host has no such information (the offline test host unless it is given some).
 
 | Field | Meaning |
 | --- | --- |
@@ -154,8 +154,11 @@ ABI 1.12 appends `host_info` directly after `read_log` on `vise_host_api_v1` (`"
 | `packages_dir` | The package root VISE scans for `packages/<id>/` (on Windows beside the scripts folder, see [launcher integration](launcher-integration.md)) |
 | `mods_dir` | The loose runner mods folder (`mods/`) |
 | `features`, `feature_count` | The `features` list of the installed `vise-bundle.json` (such as `"packages"`); `features` is `NULL` when the count is `0` |
+| `vfs_packages_dir` | ABI 1.13, present when `size >= VISE_HOST_INFO_V1_VFS_SIZE`: the package root vise-vfs reads `packages/<id>/` files from. It is `packages_dir` in the `[vfs]` section of `vise-vfs.ini` (the one in the runner root, else the one in the plugins folder), relative to the runner root, `packages` when unset. It can differ from `packages_dir` even without a `vise-vfs.ini`: on Windows the core's root follows `scripts_dir` (`scripts_dir=custom/scripts` gives `<runner>/custom/packages`), vise-vfs's does not. Empty when `packages_dir` in `vise-vfs.ini` is not a usable path. A plugin that writes a package for vise-vfs to serve (`overrides/`, `stream/`, `ranges/`, `entries/`, `labels/`, ...) writes it here |
 
 Every view is UTF-8, not NUL-terminated, and stays valid for the life of the host session. Folders are absolute and have no trailing separator. A value the host does not know is an empty view. `vise_plugin_start_early` has no host table, so the core also exports `vise_core_get_host_info_v1(vise_host_info_v1 *out_info)` (`core/include/vise/core_runtime.h`; find it with `GetProcAddress(GetModuleHandleW(L"vise_core.dll"), ...)`, or `dlsym` in `libvise_core.so`). It returns the same information from just before the early plugins start, and its views stay valid for the life of the process. In C++, `vise::Host::host_info()` fills the size for you and `vise::Host::has_feature("packages")` checks the list (false on hosts older than 1.12).
+
+ABI 1.13 appends `vfs_packages_dir` to `vise_host_info_v1` (x64 offset 168, struct size 184); `vise_host_api_v1` is unchanged. A plugin built against 1.12 passes the 1.12 size (168) and gets the 1.12 fields as before. A plugin built against 1.13 on a 1.12 host gets `size == VISE_HOST_INFO_V1_V112_SIZE` back, so it checks `info.size >= VISE_HOST_INFO_V1_VFS_SIZE` before it reads `vfs_packages_dir`. The core works the folder out with the same code vise-vfs uses (`vise_vfs::packages_dir_for` in `plugins/vise-vfs/src/vfs_config.hpp`), so the two cannot disagree.
 
 Arguments and return values cross `invoke_native` and `invoke_interface` through the fixed-capacity, allocation-free `vise_native_ctx_v1` struct (`size`, `arg_count` up to `VISE_NATIVE_MAX_ARGS = 16`, `return_count` up to `VISE_NATIVE_MAX_RETURNS = 4`, `flags = 0`, `args[16]`, `returns[4]`). Each 64-bit slot matches an 8-byte RAGE script stack cell (16-byte entity handles and 3D vectors span 2 consecutive slots). Plugins must check `query_capability("natives")` before calling native APIs and may call `invoke_native` / `invoke_interface` only on the active script thread (`VISE_ERR_UNAVAILABLE` during init, overlay UI dispatch, and shutdown). See [docs/natives-abi-1.1.md](natives-abi-1.1.md) for slot encoding rules and error codes.
 

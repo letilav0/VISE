@@ -1018,7 +1018,7 @@ struct EventHost {
     {
         api.ctx = this;
         api.abi_major = 1;
-        api.abi_minor = 12;
+        api.abi_minor = VISE_ABI_MINOR;
         api.size = sizeof(api);
         api.register_key = [](void* p, vise_key_fn fn, void*, vise_handle_t* h) {
             static_cast<EventHost*>(p)->key = fn;

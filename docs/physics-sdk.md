@@ -6,7 +6,7 @@ This guide documents VISE's supported single-player physics observation and excl
 
 | Layer | Minimum Version | Header / Surface | Notes |
 | :--- | :--- | :--- | :--- |
-| Public C ABI | `VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR >= 1` (`1.12` current) | [`sdk/include/vise.h`](../sdk/include/vise.h) | Native invocation (`invoke_native`) and script tick callbacks (`register_tick`) |
+| Public C ABI | `VISE_ABI_MAJOR == 1`, `VISE_ABI_MINOR >= 1` (`1.13` current) | [`sdk/include/vise.h`](../sdk/include/vise.h) | Native invocation (`invoke_native`) and script tick callbacks (`register_tick`) |
 | C++20 Game SDK | VISE 1.4.0+ | [`sdk/include/vise_game.hpp`](../sdk/include/vise_game.hpp) | `vise::game::Physics`, `vise::game::PhysicsSnapshot`, `vise::game::PropControlLease` |
 | Luau Runtime | VISE 1.4.0+ (`vise-luau.asi`) | `vise.physics` | Script-tick snapshot, forces/velocities, and cross-script exclusive leases with hot-reload/unload cleanup |
 

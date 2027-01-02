@@ -344,4 +344,31 @@ inline VfsConfig load_config_file(const std::filesystem::path& path, bool* out_f
     return parse_config_text(content);
 }
 
+// A folder setting of vise-vfs.ini (UTF-8): absolute as given, else under base_dir.
+inline std::filesystem::path resolve_config_dir(const std::filesystem::path& base_dir,
+                                                std::string_view utf8) {
+    const std::filesystem::path value(
+        std::u8string_view(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+    return value.is_absolute() ? value : (base_dir / value);
+}
+
+// The vise-vfs.ini vise-vfs reads: the one in base_dir (the runner root), else the one in
+// plugin_dir (vise-vfs's own folder); the defaults when neither exists.
+inline VfsConfig load_runner_config(const std::filesystem::path& base_dir,
+                                    const std::filesystem::path& plugin_dir) {
+    bool found = false;
+    VfsConfig cfg = load_config_file(base_dir / "vise-vfs.ini", &found);
+    if (!found) {
+        cfg = load_config_file(plugin_dir / "vise-vfs.ini", &found);
+    }
+    return cfg;
+}
+
+// The package root vise-vfs reads packages/<id>/ from. The core reports it as
+// vfs_packages_dir in host_info (ABI 1.13), so both must use this.
+inline std::filesystem::path packages_dir_for(const std::filesystem::path& base_dir,
+                                              const std::filesystem::path& plugin_dir) {
+    return resolve_config_dir(base_dir, load_runner_config(base_dir, plugin_dir).packages_dir);
+}
+
 } // namespace vise_vfs

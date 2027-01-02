@@ -211,6 +211,51 @@ max_files = 1024
     check(!meta_off.log_meta_paths, "log_meta_paths parses false and ignores other sections");
 }
 
+// The lookup vise-vfs and the core's host_info (vfs_packages_dir, ABI 1.13) share.
+void test_runner_config_lookup() {
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / "vise_vfs_unit_runner_config";
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    const fs::path base = tmp / "runner";
+    const fs::path plugins = base / "plugins";
+    fs::create_directories(plugins, ec);
+    const auto write = [](const fs::path& path, const char* text) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+
+    // No vise-vfs.ini: the defaults, under the runner root.
+    check(vise_vfs::packages_dir_for(base, plugins) == base / "packages",
+          "runner config: packages_dir defaults to <root>/packages");
+    check(vise_vfs::load_runner_config(base, plugins).mods_dir == "mods",
+          "runner config: defaults without vise-vfs.ini");
+
+    // Only plugins/vise-vfs.ini: read, still relative to the runner root.
+    write(plugins / "vise-vfs.ini", "[vfs]\npackages_dir = from-plugins\n");
+    check(vise_vfs::packages_dir_for(base, plugins) == base / "from-plugins",
+          "runner config: plugins/vise-vfs.ini is read when the root has none");
+
+    // The runner root's vise-vfs.ini wins over the plugins folder's.
+    write(base / "vise-vfs.ini", "[vfs]\npackages_dir = \"pkgs/live\"\nmods_dir = loose\n");
+    check(vise_vfs::packages_dir_for(base, plugins) == base / "pkgs/live",
+          "runner config: the runner root's vise-vfs.ini wins");
+    check(vise_vfs::resolve_config_dir(base, vise_vfs::load_runner_config(base, plugins).mods_dir) ==
+              base / "loose",
+          "runner config: other folder settings resolve the same way");
+
+    // An absolute setting is kept as it is; an empty one keeps the default.
+    const fs::path absolute = tmp / "elsewhere";
+    write(base / "vise-vfs.ini", ("[vfs]\npackages_dir = \"" + absolute.generic_string() + "\"\n").c_str());
+    check(vise_vfs::packages_dir_for(base, plugins) == absolute,
+          "runner config: an absolute packages_dir is used as it is");
+    write(base / "vise-vfs.ini", "[vfs]\npackages_dir = \"\"\n");
+    check(vise_vfs::packages_dir_for(base, plugins) == base / "packages",
+          "runner config: an empty packages_dir keeps the default");
+
+    fs::remove_all(tmp, ec);
+}
+
 void test_meta_trace_path_filter() {
     check(vise_vfs::is_meta_trace_path("common:/data/handling.meta"), "keep .meta");
     check(vise_vfs::is_meta_trace_path("COMMON:\\DATA\\Levels\\dlclist.xml"), "keep .xml");
@@ -6192,6 +6237,7 @@ int main() {
     test_provider_session();
     test_path_normalization();
     test_config_parser();
+    test_runner_config_lookup();
     test_meta_trace_path_filter();
     test_xml_patch_store_and_layer1_skips();
     test_xml_patch_store_skips_disabled_presets();

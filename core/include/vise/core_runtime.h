@@ -279,7 +279,8 @@ VISE_CORE_API int VISE_CALL vise_core_set_language_v1(const char* code);
  * vise_plugin_start_early, which has no host table: available from just before
  * that call (the game image matched) and for the rest of the process. Views
  * stay valid for the life of the process. out_info->size must be at least
- * sizeof(vise_host_info_v1). Returns VISE_OK, VISE_ERR_INVALID_ARG, or
+ * VISE_HOST_INFO_V1_V112_SIZE; the host fills what fits (vfs_packages_dir
+ * from ABI 1.13) and sets size to what it filled. Returns VISE_OK, VISE_ERR_INVALID_ARG, or
  * VISE_ERR_UNAVAILABLE before the image matched. Safe from any thread. */
 VISE_CORE_API vise_status_t VISE_CALL vise_core_get_host_info_v1(vise_host_info_v1* out_info);
 

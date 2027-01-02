@@ -552,7 +552,9 @@ public:
     }
 
     /* ABI 1.12: VISE's folders, version and feature list. VISE_ERR_NOT_SUPPORTED
-     * on hosts older than 1.12. */
+     * on hosts older than 1.12. A size of 0 is set to sizeof(*out_info); check
+     * out_info->size >= VISE_HOST_INFO_V1_VFS_SIZE before reading
+     * vfs_packages_dir (ABI 1.13; a 1.12 host fills the 1.12 fields only). */
     vise_status_t host_info(vise_host_info_v1 *out_info) const noexcept
     {
         if (!has_slot(offsetof(vise_host_api_v1, host_info), sizeof(api_->host_info)) ||

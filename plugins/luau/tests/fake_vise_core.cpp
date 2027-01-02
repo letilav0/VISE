@@ -1922,7 +1922,7 @@ uint32_t VISE_CALL va_capabilities(void* ctx)
 {
     auto& st = *static_cast<FakeCoreState*>(ctx);
     std::lock_guard<std::mutex> lock(st.mutex);
-    return st.veh_audio_available ? st.veh_audio_caps : VISE_VEH_AUDIO_CAP_NONE;
+    return st.veh_audio_available ? st.veh_audio_caps : static_cast<uint32_t>(VISE_VEH_AUDIO_CAP_NONE);
 }
 
 vise_status_t VISE_CALL va_set_boot_storage(void* ctx, uint64_t guid_lo, uint64_t guid_hi,

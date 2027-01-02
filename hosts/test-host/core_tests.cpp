@@ -3235,6 +3235,7 @@ bool abi_112_host_info()
         set.mods_dir = "/games/runner/mods";
         set.profiles_dir = "/games/runner/profiles";
         set.features = {"packages", "byte_ranges"};
+        set.vfs_packages_dir = "/games/vfs-packages";
         CHECK(core.set_host_info(set));
         CHECK(core.has_host_info());
 
@@ -3246,6 +3247,7 @@ bool abi_112_host_info()
         CHECK(info_text(init_host_info.packages_dir) == "/games/runner/packages");
         CHECK(init_host_info.feature_count == 2u && init_host_info.features != nullptr);
         CHECK(info_text(init_host_info.features[1]) == "byte_ranges");
+        CHECK(info_text(init_host_info.vfs_packages_dir) == "/games/vfs-packages");
 
         const vise::Host api(first_api);
         CHECK(api.has_capability("host_info"));
@@ -3258,14 +3260,33 @@ bool abi_112_host_info()
         CHECK(info_text(info.scripts_dir) == "/games/runner/scripts");
         CHECK(info_text(info.mods_dir) == "/games/runner/mods");
         CHECK(info_text(info.profiles_dir) == "/games/runner/profiles");
+        CHECK(info.size == VISE_HOST_INFO_V1_VFS_SIZE);
+        CHECK(info_text(info.vfs_packages_dir) == "/games/vfs-packages");
         CHECK(info.version.data == init_host_info.version.data);
         CHECK(info.features == init_host_info.features);
         CHECK(api.has_feature("packages") && api.has_feature("byte_ranges"));
         CHECK(!api.has_feature("pack") && !api.has_feature(""));
 
         vise_host_info_v1 small{};
-        small.size = sizeof(small) - 1u;
+        small.size = static_cast<uint32_t>(VISE_HOST_INFO_V1_V112_SIZE - 1u);
         CHECK(first_api->host_info(first_api->ctx, &small) == VISE_ERR_INVALID_ARG);
+
+        // ABI 1.13: a caller built against 1.12 passes its 1.12 size and gets only that prefix.
+        vise_host_info_v1 v112{};
+        const char sentinel[] = "untouched";
+        v112.vfs_packages_dir = {sentinel, sizeof(sentinel) - 1u};
+        v112.size = static_cast<uint32_t>(VISE_HOST_INFO_V1_V112_SIZE);
+        CHECK(first_api->host_info(first_api->ctx, &v112) == VISE_OK);
+        CHECK(v112.size == VISE_HOST_INFO_V1_V112_SIZE);
+        CHECK(info_text(v112.packages_dir) == "/games/runner/packages");
+        CHECK(v112.feature_count == 2u);
+        CHECK(v112.vfs_packages_dir.data == sentinel);
+        // A larger size (a newer caller) gets every field this host knows.
+        vise_host_info_v1 larger{};
+        larger.size = static_cast<uint32_t>(sizeof(larger) + 8u);
+        CHECK(first_api->host_info(first_api->ctx, &larger) == VISE_OK);
+        CHECK(larger.size == sizeof(vise_host_info_v1));
+        CHECK(info_text(larger.vfs_packages_dir) == "/games/vfs-packages");
         CHECK(first_api->host_info(nullptr, &info) == VISE_ERR_INVALID_ARG);
 
         // It cannot change while a plugin may hold views into it.
@@ -3290,6 +3311,7 @@ bool abi_112_host_info()
         CHECK(info.version.data == nullptr && info.version.len == 0u);
         CHECK(info.game_dir.data == nullptr && info.game_dir.len == 0u);
         CHECK(info.features == nullptr && info.feature_count == 0u);
+        CHECK(info.vfs_packages_dir.data == nullptr && info.vfs_packages_dir.len == 0u);
         CHECK(info_text(info.runner_root) == "/r");
     }
 

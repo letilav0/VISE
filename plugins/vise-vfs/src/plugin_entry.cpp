@@ -1759,21 +1759,12 @@ void configure_runtime_paths(VfsRuntime& rt) {
     rt.plugin_dir = current_module_dir();
     rt.base_dir = resolve_host_root_or_base(rt.plugin_dir);
 
-    // Load optional vise-vfs.ini from base_dir or plugin_dir
-    bool found_cfg = false;
-    rt.config = vise_vfs::load_config_file(rt.base_dir / "vise-vfs.ini", &found_cfg);
-    if (!found_cfg) {
-        rt.config = vise_vfs::load_config_file(rt.plugin_dir / "vise-vfs.ini", &found_cfg);
-    }
-
-    const std::filesystem::path mods_rel = utf8_to_path(rt.config.mods_dir);
-    rt.mods_dir = mods_rel.is_absolute() ? mods_rel : (rt.base_dir / mods_rel);
-
-    const std::filesystem::path stream_rel = utf8_to_path(rt.config.stream_dir);
-    rt.stream_dir = stream_rel.is_absolute() ? stream_rel : (rt.base_dir / stream_rel);
-
-    const std::filesystem::path packages_rel = utf8_to_path(rt.config.packages_dir);
-    rt.packages_dir = packages_rel.is_absolute() ? packages_rel : (rt.base_dir / packages_rel);
+    // Load optional vise-vfs.ini from base_dir or plugin_dir. The core reports the
+    // packages folder from the same lookup (vise_vfs::packages_dir_for).
+    rt.config = vise_vfs::load_runner_config(rt.base_dir, rt.plugin_dir);
+    rt.mods_dir = vise_vfs::resolve_config_dir(rt.base_dir, rt.config.mods_dir);
+    rt.stream_dir = vise_vfs::resolve_config_dir(rt.base_dir, rt.config.stream_dir);
+    rt.packages_dir = vise_vfs::resolve_config_dir(rt.base_dir, rt.config.packages_dir);
 }
 
 std::vector<std::filesystem::path> collect_package_override_roots(const VfsRuntime& rt) {

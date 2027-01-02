@@ -137,7 +137,7 @@ public:
     bool set_log_history(const vise::core::LogHistory* history) noexcept;
     const vise::core::LogHistory* log_history() const noexcept;
 
-    // Folders, version and features exposed via ABI 1.12 ("host_info" capability,
+    // Folders, version and features exposed via ABI 1.12/1.13 ("host_info" capability,
     // host->host_info). Plugins keep borrowed views into it, so it can only be set
     // while no plugin exists: set_host_info ignores the call then and returns false.
     bool set_host_info(vise::core::HostInfo info);

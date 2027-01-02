@@ -2476,7 +2476,7 @@ vise_status_t VISE_CALL Core::Plugin::read_log(void* ctx, uint64_t after_sequenc
 
 vise_status_t VISE_CALL Core::Plugin::host_info(void* ctx, vise_host_info_v1* out_info) noexcept
 {
-    if (!ctx || !out_info || out_info->size < sizeof(vise_host_info_v1))
+    if (!ctx || !out_info || out_info->size < VISE_HOST_INFO_V1_V112_SIZE)
         return VISE_ERR_INVALID_ARG;
     const auto& plugin = *static_cast<const Plugin*>(ctx);
     if (plugin.state_ == State::stopped || !plugin.core_.has_host_info())

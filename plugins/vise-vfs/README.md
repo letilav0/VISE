@@ -416,6 +416,7 @@ enabled = true
 mods_dir = mods
 enable_stream_overrides = true
 stream_dir = mods/stream
+packages_dir = packages
 log_redirects = false
 log_first_hits = true
 allow_rpf_overrides = true
@@ -426,6 +427,8 @@ enable_stock_entries = true
 enable_package_labels = true
 allow_unsigned_archives = false
 ```
+
+`mods_dir`, `stream_dir` and `packages_dir` are relative to the runner directory unless absolute. The `vise-vfs.ini` in the runner directory wins over `plugins/vise-vfs.ini`. VISE reports the package folder vise-vfs reads to native plugins as `vfs_packages_dir` in `host_info` (ABI 1.13, see [docs/abi.md](../../docs/abi.md)), so a plugin that writes a package for vise-vfs finds it without reading this file.
 
 ## In-Game Controls (`vise-menu.asi`)
 

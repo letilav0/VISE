@@ -1,7 +1,8 @@
 #pragma once
 
 // What the host reports through host->host_info (ABI 1.12): its folders, its
-// version and the feature list of the installed vise-bundle.json.
+// version and the feature list of the installed vise-bundle.json; from ABI 1.13
+// also the package root vise-vfs reads.
 
 #include <vise.h>
 
@@ -29,6 +30,7 @@ struct HostInfo {
     std::string mods_dir;
     std::string profiles_dir;
     std::vector<std::string> features;
+    std::string vfs_packages_dir; // ABI 1.13: the package root vise-vfs reads
 };
 
 // HostInfo with the views host_info hands out. Not copyable or movable: the views point into it.
@@ -46,14 +48,17 @@ struct PublishedHostInfo {
     std::vector<vise_str_view_t> feature_views;
 };
 
-// Fills *out (size at least sizeof(vise_host_info_v1), checked by the caller) with views into published.
+// Fills *out (size at least VISE_HOST_INFO_V1_V112_SIZE, checked by the caller) with views into
+// published: only the fields that fit in out->size, which is then set to what was filled.
 inline void fill_host_info(const PublishedHostInfo& published, vise_host_info_v1* out) noexcept
 {
     const auto view_of = [](const std::string& text) noexcept -> vise_str_view_t {
         return {text.empty() ? nullptr : text.data(), text.size()};
     };
     const auto& info = published.info;
-    out->size = sizeof(vise_host_info_v1);
+    const bool has_vfs_packages = out->size >= VISE_HOST_INFO_V1_VFS_SIZE;
+    out->size = static_cast<uint32_t>(has_vfs_packages ? VISE_HOST_INFO_V1_VFS_SIZE
+                                                       : VISE_HOST_INFO_V1_V112_SIZE);
     out->reserved = 0u;
     out->version = view_of(info.version);
     out->runner_root = view_of(info.runner_root);
@@ -66,6 +71,8 @@ inline void fill_host_info(const PublishedHostInfo& published, vise_host_info_v1
     out->profiles_dir = view_of(info.profiles_dir);
     out->features = published.feature_views.empty() ? nullptr : published.feature_views.data();
     out->feature_count = published.feature_views.size();
+    if (has_vfs_packages)
+        out->vfs_packages_dir = view_of(info.vfs_packages_dir);
 }
 
 struct BundleManifest {

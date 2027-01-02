@@ -111,6 +111,7 @@
 #include <windows.h>
 #include <malloc.h>
 #include "../../plugins/runner_paths.hpp"
+#include "../../plugins/vise-vfs/src/vfs_config.hpp"
 #if defined(VISE_CORE_HAS_DX12_OVERLAY) && VISE_CORE_HAS_DX12_OVERLAY
 #  include <imgui.h>
 #endif
@@ -13901,6 +13902,10 @@ private:
         host_info.version = VISE_RELEASE_VERSION; // The release this core was built as.
 #endif
         host_info.runner_root = vise::core::host_folder_utf8(root_path);
+        // The folder vise-vfs and vise-textures are loaded from.
+        std::filesystem::path plugins_path = (root_path / utf8_to_path(config.plugins_dir)).lexically_normal();
+        if (!plugins_path.has_filename() && plugins_path.has_parent_path())
+            plugins_path = plugins_path.parent_path(); // "plugins/" as the module's folder "plugins"
         {
             // The title's folder as vise-vfs and vise-textures find it.
             wchar_t exe[MAX_PATH * 4u]{};
@@ -13912,9 +13917,6 @@ private:
                     : std::filesystem::path(exe).parent_path();
             // vise-vfs and vise-textures search from their own folder, or its parent when
             // that folder is named plugins (resolve_base_dir).
-            std::filesystem::path plugins_path = (root_path / utf8_to_path(config.plugins_dir)).lexically_normal();
-            if (!plugins_path.has_filename() && plugins_path.has_parent_path())
-                plugins_path = plugins_path.parent_path(); // "plugins/" as the module's folder "plugins"
             const std::filesystem::path search_base =
                 _wcsicmp(plugins_path.filename().c_str(), L"plugins") == 0 && plugins_path.has_parent_path()
                     ? plugins_path.parent_path()
@@ -13937,6 +13939,14 @@ private:
         host_info.mods_dir = vise::core::host_folder_utf8(root_path / L"mods");
         host_info.profiles_dir =
             vise::core::host_folder_utf8(root_path / utf8_to_path(config.profiles_dir));
+        // vise-vfs reads vise-vfs.ini from the runner root (it asks this core for it), else
+        // from its own folder. A packages_dir that is no path (not UTF-8) leaves it unknown.
+        try {
+            host_info.vfs_packages_dir =
+                vise::core::host_folder_utf8(vise_vfs::packages_dir_for(root_path, plugins_path));
+        } catch (...) {
+            host_info.vfs_packages_dir.clear();
+        }
         return host_info;
     }
 
@@ -14524,7 +14534,7 @@ VISE_CORE_API void VISE_CALL vise_core_picture_gpu_ignore_creates_v1(int32_t ent
 
 VISE_CORE_API vise_status_t VISE_CALL vise_core_get_host_info_v1(vise_host_info_v1* out_info)
 {
-    if (!out_info || out_info->size < sizeof(vise_host_info_v1))
+    if (!out_info || out_info->size < VISE_HOST_INFO_V1_V112_SIZE)
         return VISE_ERR_INVALID_ARG;
     const auto* published = g_published_host_info.load(std::memory_order_acquire);
     if (!published)

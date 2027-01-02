@@ -69,6 +69,7 @@ $expected = @(
     'include/vise_startup_vfs.h'
     'include/vise_story.hpp'
     'include/vise_story_script.h'
+    'include/vise_vehicle_audio.h'
     'include/vise/game_ui.hpp'
     'README.md'
     'licenses/VISE.txt'

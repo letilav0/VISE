@@ -61,6 +61,7 @@ vise_host_info_v1 g_early_info{};
 char g_early_root[1024]{};
 char g_early_plugins[1024]{};
 char g_early_version[64]{};
+char g_early_vfs_packages[1024]{}; // ABI 1.13
 
 void copy_view(vise_str_view_t view, char* out, std::size_t cap) noexcept
 {
@@ -115,6 +116,7 @@ struct EarlyFixtureState {
     char early_root[1024];
     char early_plugins[1024];
     char early_version[64];
+    char early_vfs_packages[1024];
 };
 
 VISE_PLUGIN_START_EARLY(const vise_target_image_info_v1* image)
@@ -135,6 +137,8 @@ VISE_PLUGIN_START_EARLY(const vise_target_image_info_v1* image)
             copy_view(info.runner_root, g_early_root, sizeof(g_early_root));
             copy_view(info.plugins_dir, g_early_plugins, sizeof(g_early_plugins));
             copy_view(info.version, g_early_version, sizeof(g_early_version));
+            if (info.size >= VISE_HOST_INFO_V1_VFS_SIZE)
+                copy_view(info.vfs_packages_dir, g_early_vfs_packages, sizeof(g_early_vfs_packages));
         }
         g_early_info_status.store(status, std::memory_order_release);
     }
@@ -213,6 +217,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
                     same_view(host_info.game_dir, early.game_dir) &&
                     same_view(host_info.plugins_dir, early.plugins_dir) &&
                     same_view(host_info.packages_dir, early.packages_dir) &&
+                    same_view(host_info.vfs_packages_dir, early.vfs_packages_dir) &&
                     host_info.feature_count == early.feature_count
                 ? 1
                 : 0,
@@ -248,11 +253,12 @@ VISE_PLUGIN_EXPORT void VISE_CALL early_fixture_get_state(EarlyFixtureState* out
     out->init_info_status = g_init_info_status.load(std::memory_order_acquire);
     out->init_info_same = g_init_info_same.load(std::memory_order_acquire);
     // The buffers are written before early_ran is set; copy them only once it is.
-    out->early_root[0] = out->early_plugins[0] = out->early_version[0] = '\0';
+    out->early_root[0] = out->early_plugins[0] = out->early_version[0] = out->early_vfs_packages[0] = '\0';
     if (out->early_ran != 0) {
         std::memcpy(out->early_root, g_early_root, sizeof(out->early_root));
         std::memcpy(out->early_plugins, g_early_plugins, sizeof(out->early_plugins));
         std::memcpy(out->early_version, g_early_version, sizeof(out->early_version));
+        std::memcpy(out->early_vfs_packages, g_early_vfs_packages, sizeof(out->early_vfs_packages));
     }
 }
 

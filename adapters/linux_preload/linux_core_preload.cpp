@@ -7,6 +7,7 @@
 #include "linux_pdata_scanner.hpp"
 #include "linux_worker_boot.hpp"
 #include "proc_maps_parser.hpp"
+#include "../../plugins/vise-vfs/src/vfs_config.hpp"
 
 #include <vise/core_config.hpp>
 #include <vise/core_runtime.h>
@@ -1299,6 +1300,14 @@ private:
                 host_info.mods_dir = vise::core::host_folder_utf8(root_path / "mods");
                 host_info.profiles_dir =
                     vise::core::host_folder_utf8(root_path / utf8_to_path(config.profiles_dir));
+                // What vise-vfs reads: vise-vfs.ini in the runner root, else in the plugins folder.
+                // A packages_dir that is no path leaves it unknown.
+                try {
+                    host_info.vfs_packages_dir = vise::core::host_folder_utf8(vise_vfs::packages_dir_for(
+                        root_path, root_path / utf8_to_path(config.plugins_dir)));
+                } catch (...) {
+                    host_info.vfs_packages_dir.clear();
+                }
                 (void)core.set_host_info(host_info); // Before any plugin loads.
                 publish_host_info(std::move(host_info));
             }
@@ -2131,7 +2140,7 @@ VISE_INTERPOSE int pthread_create(pthread_t* thread,
 
 VISE_CORE_API vise_status_t VISE_CALL vise_core_get_host_info_v1(vise_host_info_v1* out_info)
 {
-    if (!out_info || out_info->size < sizeof(vise_host_info_v1))
+    if (!out_info || out_info->size < VISE_HOST_INFO_V1_V112_SIZE)
         return VISE_ERR_INVALID_ARG;
     const auto* published = g_published_host_info.load(std::memory_order_acquire);
     if (!published)

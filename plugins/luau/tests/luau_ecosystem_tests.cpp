@@ -3684,7 +3684,7 @@ bool runtime_diagnostics_and_telemetry()
             assert(type(ver) == "table")
             assert(ver.version == "0.2.0")
             assert(ver.abi_major == 1)
-            assert(ver.abi_minor == 12)
+            assert(ver.abi_minor == 13)
             assert(ver.engine == "luau")
 
             -- vise.language() available at script load before Tick 1 (offline defaults to "en").

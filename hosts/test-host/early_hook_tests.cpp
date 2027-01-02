@@ -132,6 +132,7 @@ struct EarlyFixtureState {
     char early_root[1024];
     char early_plugins[1024];
     char early_version[64];
+    char early_vfs_packages[1024];
 };
 
 using EarlyRegFn = int(VISE_CALL*)(const vise_early_hook_desc_v1*, uint32_t*);
@@ -357,6 +358,8 @@ bool test_core_dll_early_hooks()
     CHECK(std::filesystem::create_directories(root.path / "plugins", ec));
     CHECK(write_text_file(root.path / "vise.ini", kStagedIni));
     CHECK(write_text_file(root.path / "profiles" / "synthetic.json", kSynthProfileJson));
+    // ABI 1.13: vise-vfs's own package root, from plugins/vise-vfs.ini (none in the runner root).
+    CHECK(write_text_file(root.path / "plugins" / "vise-vfs.ini", "[vfs]\npackages_dir = vfs-packages\n"));
     std::filesystem::copy_file(fixture_path, root.path / "plugins" / "early-hook-fixture.asi",
                                std::filesystem::copy_options::overwrite_existing, ec);
     CHECK(!ec);
@@ -415,6 +418,7 @@ bool test_core_dll_early_hooks()
         CHECK(std::string(st.early_root) == folder(root.path));
         CHECK(std::string(st.early_plugins) == folder(root.path / "plugins"));
         CHECK(std::string(st.early_version) == VISE_RELEASE_VERSION);
+        CHECK(std::string(st.early_vfs_packages) == folder(root.path / "vfs-packages"));
     }
     // The plugin's init runs, and its host_info gives the same.
     for (const auto init_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
