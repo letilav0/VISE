@@ -3044,7 +3044,7 @@ inline void clone(vc::Psin& p, const Layout& l, const CloneSpec& spec) {
 
 // ---- the tables vise-vfs serves --------------------------------------------------------------
 
-enum class Kind : std::uint8_t { Register, Vehicles, Models, Walk, Tints, Rig, Rims, Handling };
+enum class Kind : std::uint8_t { Register, Vehicles, Models, Walk, Tints, Rig, Rims, Handling, Displays, Sheet };
 
 // The stock entries the builder merges into (main.rs MERGED, CONTENT and SHARED): where
 // they live, their entry number, and whether the archive keeps them as a resource.
@@ -3066,7 +3066,7 @@ struct TableInfo {
     std::string_view served;
 };
 
-inline constexpr std::array<TableInfo, 8> kTables{{
+inline constexpr std::array<TableInfo, 10> kTables{{
     {Kind::Register, "register", "packs.rpf", 0x323df7ea46ec4c21ull, 0x6c515f365f7bdf08ull, true, true,
      "lights_and_vehicleinfo.zmt"},
     {Kind::Vehicles, "vehicles", "packs.rpf", 0x323df7ea46ec4c21ull, 0xfbdbcf412c1e487full, true, false,
@@ -3079,11 +3079,35 @@ inline constexpr std::array<TableInfo, 8> kTables{{
     {Kind::Rims, "rims", "levels.rpf", 0xa82304007614c489ull, 0xa95e3468b8ac9fcaull, true, false, ""},
     {Kind::Handling, "handling", "data.rpf", 0u, 0xffa84d3f6db63be3ull, true, false,
      "platform/data/vehiclehandling.zmt"},
+    // The live displays' list: rows of 0x38 bytes, each keyed by a model's 64-bit key. Its
+    // name is not known, so it is served by its number.
+    {Kind::Displays, "displays", "data.rpf", 0u, 0xaa7997c3187b98b9ull, true, false, ""},
+    // Any other class sheet (`vehicles_<class>`): no name, number or nested archive of its
+    // own here; sheet_ref() gives them from the sheet's name, served as `<name>.zmt`.
+    {Kind::Sheet, "", "levels.rpf", 0u, 0u, true, false, ""},
 }};
+
+// The class sheets live in `levels.rpf`, each in a nested archive of its own keyed by
+// `levels/americas/vehicles/<name>`; the entry is mm3 of the name.
+inline constexpr std::string_view kSheetPrefix = "vehicles_";
+inline constexpr std::string_view kSheetFolder = "levels/americas/vehicles/";
+inline constexpr std::size_t kMaxSheetName = 48u;
+// The class sheet the models table is.
+inline constexpr std::string_view kCompactSheet = "vehicles_cars_compact";
+
+// A class sheet's name: `vehicles_` and 1 to 39 lowercase letters, digits or `_`.
+[[nodiscard]] inline bool valid_sheet_name(std::string_view s) noexcept {
+    if (s.size() <= kSheetPrefix.size() || s.size() > kMaxSheetName ||
+        s.substr(0u, kSheetPrefix.size()) != kSheetPrefix) {
+        return false;
+    }
+    return std::all_of(s.begin(), s.end(),
+                       [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+}
 
 [[nodiscard]] inline const TableInfo* find_table(std::string_view name) noexcept {
     for (const TableInfo& t : kTables) {
-        if (t.name == name) {
+        if (!t.name.empty() && t.name == name) {
             return &t;
         }
     }
@@ -3101,7 +3125,7 @@ inline constexpr std::array<TableInfo, 8> kTables{{
 
 [[nodiscard]] inline const TableInfo* find_table_entry(std::uint64_t entry) noexcept {
     for (const TableInfo& t : kTables) {
-        if (t.entry == entry) {
+        if (t.entry != 0u && t.entry == entry) {
             return &t;
         }
     }
@@ -3161,12 +3185,14 @@ inline constexpr std::size_t kMaxMessages = 64u;
 
 struct PartDecl {
     Kind kind = Kind::Models;
+    std::string sheet;  // Kind::Sheet: the class sheet's name
     std::string data;
     std::size_t index = 0u;
 };
 
 struct DiffDecl {
     std::uint64_t entry = 0u;
+    std::string sheet;  // a class sheet named by its name: its place is known
     std::string ext = "zmt";
     std::string file;          // the title archive holding the entry; empty for a table
     std::uint64_t nested = 0u;  // nested archive inside `file`, 0 for none
@@ -3345,10 +3371,20 @@ using JsonValue = xml_patch::detail::JsonValue;
             PartDecl decl;
             decl.index = i;
             const JsonValue* table = detail::field(item, "table");
-            const TableInfo* info =
-                table != nullptr && table->type == JsonValue::Type::String ? find_table(table->text) : nullptr;
+            const bool named = table != nullptr && table->type == JsonValue::Type::String;
+            const TableInfo* info = named ? find_table(table->text) : nullptr;
+            if (named && info == nullptr && valid_sheet_name(table->text)) {
+                // The compact class sheet is the models table.
+                if (table->text == kCompactSheet) {
+                    info = find_table(Kind::Models);
+                } else {
+                    info = find_table(Kind::Sheet);
+                    decl.sheet = table->text;
+                }
+            }
             if (info == nullptr || info->kind == Kind::Register || info->kind == Kind::Vehicles) {
-                return fail(where + "table: one of models, walk, tints, rig, rims, handling");
+                return fail(where + "table: one of models, walk, tints, rig, rims, handling, displays or a class "
+                                    "sheet (vehicles_<class>)");
             }
             decl.kind = info->kind;
             const JsonValue* data = detail::field(item, "data");
@@ -3382,22 +3418,30 @@ using JsonValue = xml_patch::detail::JsonValue;
             decl.index = i;
             const JsonValue* entry = detail::field(item, "entry");
             if (entry == nullptr || entry->type != JsonValue::Type::String) {
-                return fail(where + "entry: must be \"0x\" and 16 hex digits, or a table name");
+                return fail(where + "entry: must be \"0x\" and 16 hex digits, a table name or a class sheet's name");
             }
             const TableInfo* table = find_table(entry->text);
             if (table != nullptr) {
                 decl.entry = table->entry;
+            } else if (valid_sheet_name(entry->text)) {
+                if (entry->text == kCompactSheet) {
+                    table = find_table(Kind::Models);
+                    decl.entry = table->entry;
+                } else {
+                    decl.sheet = entry->text;
+                    decl.entry = detail::name64(entry->text);
+                }
             } else if (!parse_entry_number(entry->text, decl.entry)) {
-                return fail(where + "entry: must be \"0x\" and 16 hex digits, or a table name");
+                return fail(where + "entry: must be \"0x\" and 16 hex digits, a table name or a class sheet's name");
             } else {
                 table = find_table_entry(decl.entry);
             }
             const JsonValue* file = detail::field(item, "file");
             const JsonValue* archive = detail::field(item, "archive");
-            if (table != nullptr && (file != nullptr || archive != nullptr)) {
+            if ((table != nullptr || !decl.sheet.empty()) && (file != nullptr || archive != nullptr)) {
                 return fail(where + "file, archive: not given for a table (its archive is known)");
             }
-            if (table == nullptr) {
+            if (table == nullptr && decl.sheet.empty()) {
                 if (file == nullptr || file->type != JsonValue::Type::String ||
                     !normalize_relative(file->text, decl.file, error)) {
                     return fail(where + "file: the title archive holding the entry, e.g. \"data.rpf\"" +
@@ -3611,6 +3655,12 @@ struct StockRef {
     [[nodiscard]] std::string describe() const;
 };
 
+// Where the class sheet `name` (`vehicles_<class>`) lies in the title.
+[[nodiscard]] inline StockRef sheet_ref(std::string_view name) {
+    return StockRef{std::string(find_table(Kind::Sheet)->archive),
+                    detail::name64(std::string(kSheetFolder) + std::string(name)), detail::name64(name)};
+}
+
 // Reads a stock entry in its loose form (an RSC8 resource under its header, else its
 // bytes) and the extension of its type (empty when it has none). Returns false with
 // `why` set when it cannot.
@@ -3735,6 +3785,7 @@ struct Target {
     std::string ext;
     StockRef ref;
     bool located = false;
+    std::string sheet;  // a class sheet other than the models table: its name
     std::vector<Contribution> diffs;
     std::vector<Contribution> fragments;   // register
     std::vector<Contribution> parts;       // models, walk, tints, rig, rims, handling
@@ -3800,6 +3851,14 @@ inline std::string StockRef::describe() const {
         x.located = true;
         return x;
     };
+    const auto sheet_target = [&targets](const std::string& name) -> Target& {
+        Target& x = targets[detail::name64(name)];
+        x.ext = "zmt";
+        x.ref = sheet_ref(name);
+        x.located = true;
+        x.sheet = name;
+        return x;
+    };
     for (const PackageTables& pkg : packages) {
         const std::filesystem::path manifest = pkg.dir / kManifestName;
         Bytes raw;
@@ -3844,11 +3903,12 @@ inline std::string StockRef::describe() const {
         for (const PartDecl& part : m.parts) {
             Bytes b;
             const TableInfo& info = *find_table(part.kind);
-            const std::string where = pkg.id + " parts[" + std::to_string(part.index) + "] " + std::string(info.name);
+            const std::string where = pkg.id + " parts[" + std::to_string(part.index) + "] " +
+                                      (part.sheet.empty() ? std::string(info.name) : part.sheet);
             if (!read_item(where, part.data, b)) {
                 continue;
             }
-            Target& t = target_for(info);
+            Target& t = part.sheet.empty() ? target_for(info) : sheet_target(part.sheet);
             // The same part from two packages (shared rims) goes in once.
             const bool seen = std::any_of(t.parts.begin(), t.parts.end(),
                                           [&b](const Contribution& c) { return !c.clone && c.bytes == b; });
@@ -3862,16 +3922,21 @@ inline std::string StockRef::describe() const {
             if (!read_item(where, diff.data, b)) {
                 continue;
             }
-            const TableInfo* info = find_table_entry(diff.entry);
-            if (info != nullptr && diff.ext != "zmt") {
+            const TableInfo* info = diff.sheet.empty() ? find_table_entry(diff.entry) : nullptr;
+            if ((info != nullptr || !diff.sheet.empty()) && diff.ext != "zmt") {
                 ++report.skipped;
-                report.note(where + ": the " + std::string(info->name) + " table is a .zmt entry; skipped");
+                report.note(where + ": the " + (info != nullptr ? std::string(info->name) : diff.sheet) +
+                            " table is a .zmt entry; skipped");
                 continue;
             }
             // An entry that is not a table takes its extension from its stock entry, once read.
-            Target& t = info != nullptr ? target_for(*info) : targets[diff.entry];
+            Target& t = !diff.sheet.empty() ? sheet_target(diff.sheet)
+                        : info != nullptr   ? target_for(*info)
+                                            : targets[diff.entry];
             t.diffs.push_back(Contribution{where + " (" + diff.data + ")", pkg.id, std::move(b),
-                                           StockRef{diff.file, diff.nested, diff.entry}, diff.ext, {}});
+                                           diff.sheet.empty() ? StockRef{diff.file, diff.nested, diff.entry}
+                                                              : sheet_ref(diff.sheet),
+                                           diff.ext, {}});
         }
         // Clones go with the register's fragments and the walk and handling lists' parts, in
         // package order.
@@ -3891,10 +3956,13 @@ inline std::string StockRef::describe() const {
 
     std::vector<BuiltEntry> built;
     for (auto& [entry, t] : targets) {
-        const TableInfo* info = find_table_entry(entry);
+        const TableInfo* info = t.sheet.empty() ? find_table_entry(entry) : find_table(Kind::Sheet);
         // Until its stock entry reads, an entry that is not a table has no extension.
-        const auto label_of = [&entry, info](const std::string& ext) {
+        const auto label_of = [&entry, &t, info](const std::string& ext) {
             const std::string name = "0x" + hex64(entry) + (ext.empty() ? std::string() : "." + ext);
+            if (!t.sheet.empty()) {
+                return t.sheet + " " + name;
+            }
             return info != nullptr ? std::string(info->name) + " " + name : name;
         };
         std::string label = label_of(t.ext);
@@ -4181,7 +4249,8 @@ inline std::string StockRef::describe() const {
             std::size_t ok = 0u;
             std::size_t noted = 0u;
             try {
-                if (info->kind == Kind::Models || info->kind == Kind::Rims || info->kind == Kind::Handling) {
+                if (info->kind == Kind::Models || info->kind == Kind::Rims || info->kind == Kind::Handling ||
+                    info->kind == Kind::Displays || info->kind == Kind::Sheet) {
                     vc::Psin p = vc::parse(cur);
                     std::optional<handling::Layout> layout;  // read at the first clone
                     for (const Contribution& part : t.parts) {
@@ -4283,7 +4352,9 @@ inline std::string StockRef::describe() const {
             b.entry = entry;
             b.ext = t.ext;
             b.bytes = join_loose(loose, cur);
-            if (info != nullptr) {
+            if (!t.sheet.empty()) {
+                b.served = t.sheet + ".zmt";
+            } else if (info != nullptr) {
                 b.served = std::string(info->served);
             }
             report.built.push_back(label + ": served from " + join_packages(from) + " (" +
@@ -4420,7 +4491,10 @@ namespace detail {
             const std::string leaf = path_utf8(item.path().filename());
             const auto dot = leaf.find('.');
             std::uint64_t n = 0u;
-            const bool ours = (dot != std::string::npos && parse_entry_number(leaf.substr(0u, dot), n)) ||
+            // A class sheet served by its name (`vehicles_<class>.zmt`) is ours too.
+            const bool sheet = dot != std::string::npos && leaf.substr(dot) == ".zmt" &&
+                               valid_sheet_name(leaf.substr(0u, dot)) && !item.is_symlink(ec);
+            const bool ours = (dot != std::string::npos && parse_entry_number(leaf.substr(0u, dot), n)) || sheet ||
                               (own_folder && !item.is_directory(ec) && !item.is_symlink(ec));
             if (ours && keep.count(leaf) == 0u) {
                 std::error_code rm;

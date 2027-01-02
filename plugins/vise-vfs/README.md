@@ -232,8 +232,8 @@ packages/<id>/tables/
 | :--- | :--- |
 | `vehicles` | Names added to the content list: to its vehicles list, its lights list and its hash list (joaat of the lowercased name), each only where the name is not there yet. 1 to 15 printable ASCII characters, no space. |
 | `register` | A register fragment (`S21REG01`: blocks, records, fixups). Its records are added after the register's own, its blocks are laid out one block per type, and every pointer is rewritten. |
-| `parts` | Rows for one list each. `table` is `models`, `rims` or `handling` (a `S21PSIN1` append fragment: blocks, fixups, arrays grown at their block's end, arrays moved to it), `walk` (one 16-byte entry, name first; the list stays sorted and a name it has already is left alone), `rig` (bytes inserted before the `RBF0` end mark) or `tints` (see below). The same part from two packages is merged once. |
-| `diffs` | `S21DIFF1` files: the stock entry's size and FNV-1a, then the byte changes. `entry` is `0x` and 16 hex digits, or one of the table names below; `ext` (default `zmt`) is the entry's file extension. For an entry that is not a table, `file` is the title archive holding it (relative to the game folder, `.rpf`) and `archive` the key of the nested archive inside it, when it is in one (`0x` and 16 hex digits). A table's archive is known, so it takes neither. Diffs of one entry that name different places: the first place whose stock entry reads is used and the others are skipped (archive names compare without case on Windows). |
+| `parts` | Rows for one list each. `table` is `models`, `rims`, `handling`, `displays` or a class sheet's name (`vehicles_<class>`, below) (a `S21PSIN1` append fragment: blocks, fixups, arrays grown at their block's end, arrays moved to it), `walk` (one 16-byte entry, name first; the list stays sorted and a name it has already is left alone), `rig` (bytes inserted before the `RBF0` end mark) or `tints` (see below). The same part from two packages is merged once. |
+| `diffs` | `S21DIFF1` files: the stock entry's size and FNV-1a, then the byte changes. `entry` is `0x` and 16 hex digits, one of the table names below or a class sheet's name; `ext` (default `zmt`) is the entry's file extension. For an entry that is not a table, `file` is the title archive holding it (relative to the game folder, `.rpf`) and `archive` the key of the nested archive inside it, when it is in one (`0x` and 16 hex digits). A table's archive is known, so it takes neither. Diffs of one entry that name different places: the first place whose stock entry reads is used and the others are skipped (archive names compare without case on Windows). |
 | `clone` | Rows copied from a stock vehicle, built at each scan from the stock table (see [clones](#clones-clone)). |
 | `note`, `description` | Optional text, ignored. |
 
@@ -250,7 +250,11 @@ The tables, the entries they replace and how the merged entry is served:
 | `rig` | `anim.rpf` | `0x27b40c11f3f04259` | plain `RBF0` | `0x<entry>.zmt` |
 | `rims` | `levels.rpf` (`0xa82304007614c489`) | `0xa95e3468b8ac9fca` | plain `PSIN` | `0x<entry>.zmt` |
 | `handling` | `data.rpf` | `0xffa84d3f6db63be3` | plain `PSIN` | `platform:/data/vehiclehandling.zmt` (Layer 1) |
+| `displays` | `data.rpf` | `0xaa7997c3187b98b9` | plain `PSIN` | `0x<entry>.zmt` |
+| `vehicles_<class>` | `levels.rpf` (mm3 of `levels/americas/vehicles/<name>`) | mm3 of the name | plain `PSIN` | `<name>.zmt` |
 | `tints` | `common.rpf` | `0x247939e0c7e03c72` | XML | in a rebuilt `common.rpf` (opt-in) |
+
+Class sheets: an add-on vehicle's models rows go in the sheet of its class, not only in the compact one. `table` (in `parts`) or `entry` (in `diffs`) may name any class sheet, `vehicles_` and 1 to 39 lowercase letters, digits or `_` (`vehicles_cars_super`, `vehicles_cars_electric`, `vehicles_cars_sedan`): the stock sheet is read from its own nested archive of `levels.rpf` and the merged one is served by its name, as `models` is. `vehicles_cars_compact` is the `models` table: its rows from both names are merged into one copy. A sheet the title does not have is skipped with one log line. `displays` is the live displays' list (rows of `0x38` bytes, each keyed by a model's 64-bit key); its name is not known, so it is served by its number (not checked in the game yet).
 
 Rules:
 

@@ -1849,6 +1849,39 @@ void test_manifest() {
     rejects(R"("diffs":[{"entry":"0xffa84d3f6db63be3","archive":"0x00000000000000cd","data":"x"}])",
             "a table's archive is known, by number too");
 
+    // Class sheets and the live displays' list.
+    const auto sheets = tmg::parse_manifest(R"({"schema":"vise.table_merge.v1",
+        "parts":[{"table":"vehicles_cars_super","data":"s.s21psin"},{"table":"displays","data":"d.s21psin"},
+                 {"table":"vehicles_cars_compact","data":"m.s21psin"}],
+        "diffs":[{"entry":"vehicles_cars_sedan","data":"x.s21diff"}]})");
+    check(sheets.ok, "class sheets and displays parse");
+    if (sheets.ok) {
+        const auto& m2 = sheets.manifest;
+        check(m2.parts.size() == 3u && m2.parts[0].kind == tmg::Kind::Sheet &&
+                  m2.parts[0].sheet == "vehicles_cars_super" &&
+                  m2.parts[1].kind == tmg::Kind::Displays && m2.parts[1].sheet.empty() &&
+                  m2.parts[2].kind == tmg::Kind::Models && m2.parts[2].sheet.empty(),
+              "a class sheet by name, the displays, and the compact sheet as the models table");
+        check(m2.diffs.size() == 1u && m2.diffs[0].sheet == "vehicles_cars_sedan" &&
+                  m2.diffs[0].entry == 0xf2ca2e00dbf7dfebull && m2.diffs[0].file.empty(),
+              "a diff of a class sheet by its name");
+    }
+    check(tmg::find_table("") == nullptr && tmg::find_table_entry(0u) == nullptr,
+          "the sheet row has no name or number");
+    check(tmg::sheet_ref("vehicles_cars_super") ==
+              tmg::StockRef{"levels.rpf", 0x8da1975e6486591full, 0x54c94199e39e395bull},
+          "a class sheet's place: its nested archive and entry");
+    check(tmg::sheet_ref("vehicles_cars_compact") ==
+              tmg::StockRef{"levels.rpf", tmg::find_table(tmg::Kind::Models)->nested,
+                            tmg::find_table(tmg::Kind::Models)->entry},
+          "the compact sheet's place is the models table's");
+    rejects(R"("parts":[{"table":"vehicles_","data":"x"}])", "a class sheet with no class");
+    rejects(R"("parts":[{"table":"vehicles_Cars_super","data":"x"}])", "an uppercase class sheet");
+    rejects(R"("parts":[{"table":"vehicles_cars/super","data":"x"}])", "a class sheet with a slash");
+    rejects(R"("parts":[{"table":"","data":"x"}])", "an empty table name");
+    rejects(R"("diffs":[{"entry":"vehicles_cars_super","file":"levels.rpf","data":"x"}])",
+            "a class sheet's file is known");
+
     const auto clones = tmg::parse_manifest(R"({"schema":"vise.table_merge.v1",
         "clone":[{"table":"register","from":"akane","as":"golfgti","note":"n",
                   "set":{"vehicleClass":"VC_COMPACT","year":1983,"paint":[1,2,3],"0x0000abcd":"x"},
@@ -2781,6 +2814,83 @@ void test_served_over_named_copy() {
     std::filesystem::remove_all(root, ec);
 }
 
+// Rows appended to other class sheets and to the live displays' list, from two packages.
+void test_load_sheets() {
+    const auto root = make_root("sheets");
+    const Bytes sheet = tmg::vc::build(make_psin_parts());
+    const tmg::TableInfo* models = tmg::find_table(tmg::Kind::Models);
+    const tmg::TableInfo* displays = tmg::find_table(tmg::Kind::Displays);
+    const std::vector<tmg::StockRef> title{
+        tmg::sheet_ref("vehicles_cars_super"),
+        tmg::StockRef{std::string(models->archive), models->nested, models->entry},
+        tmg::StockRef{std::string(displays->archive), displays->nested, displays->entry},
+    };
+    const tmg::StockReader reader = [&](const tmg::StockRef& ref, Bytes& loose, std::string& ext, std::string& why) {
+        if (std::find(title.begin(), title.end(), ref) != title.end()) {
+            loose = sheet;
+            ext = "zmt";
+            return true;
+        }
+        why = "no such entry";
+        return false;
+    };
+    const auto a = root / "packages" / "aaa" / "tables";
+    write_text(a / "tables.json", R"({"schema":"vise.table_merge.v1",
+        "parts":[{"table":"vehicles_cars_super","data":"f.s21psin"},{"table":"displays","data":"f.s21psin"},
+                 {"table":"models","data":"f.s21psin"}]})");
+    write_file(a / "f.s21psin", make_psin_fragment(true));
+    const auto b = root / "packages" / "bbb" / "tables";
+    write_text(b / "tables.json", R"({"schema":"vise.table_merge.v1",
+        "parts":[{"table":"vehicles_cars_super","data":"g.s21psin"},
+                 {"table":"vehicles_cars_compact","data":"g.s21psin"},
+                 {"table":"vehicles_cars_sedan","data":"g.s21psin"}]})");
+    Bytes other = make_psin_fragment(true);
+    put32(other, 80u, 0x55667788u);  // another array item, so it is not the same part as aaa's
+    write_file(b / "g.s21psin", other);
+
+    tmg::LoadReport report;
+    const auto built = tmg::load({{"aaa", a}, {"bbb", b}}, reader, report);
+    for (const std::string& line : report.messages) {
+        std::printf("  note: %s\n", line.c_str());
+    }
+    const auto find = [&built](std::uint64_t entry) -> const tmg::BuiltEntry* {
+        for (const auto& e : built) {
+            if (e.entry == entry) {
+                return &e;
+            }
+        }
+        return nullptr;
+    };
+    const tmg::BuiltEntry* super = find(0x54c94199e39e395bull);
+    check(super != nullptr && super->file_name() == "vehicles_cars_super.zmt" && !super->by_path() &&
+              get32(tmg::vc::parse(super->bytes).blocks[0], 8u) == 3u,
+          "a class sheet gets both packages' rows, served by its name");
+    const tmg::BuiltEntry* compact = find(models->entry);
+    check(compact != nullptr && compact->file_name() == "vehicles_cars_compact.zmt" &&
+              get32(tmg::vc::parse(compact->bytes).blocks[0], 8u) == 3u,
+          "models and vehicles_cars_compact are one table");
+    const tmg::BuiltEntry* shown = find(displays->entry);
+    check(shown != nullptr && shown->file_name() == "0xaa7997c3187b98b9.zmt" &&
+              get32(tmg::vc::parse(shown->bytes).blocks[0], 8u) == 2u,
+          "the live displays' list gets its rows, served by its number");
+    check(built.size() == 3u && report.applied == 5u && report.skipped == 1u,
+          "a class sheet the title lacks is skipped");
+
+    // A class sheet no longer served is removed from the folder.
+    const auto out = root / "mods" / ".vise_cache" / "tables";
+    std::string error;
+    check(tmg::publish(out, built, error) && std::filesystem::exists(out / "vehicles_cars_super.zmt"),
+          "a class sheet is published by its name");
+    write_text(out / "vehicles_notes.txt", "not ours");
+    check(tmg::publish(out, {}, error) && !std::filesystem::exists(out / "vehicles_cars_super.zmt") &&
+              !std::filesystem::exists(out / "vehicles_cars_compact.zmt") &&
+              std::filesystem::exists(out / "vehicles_notes.txt"),
+          "stale class sheets removed, other files kept");
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
 // The tints list: built only when asked (allow_unsigned_archives), given in the report.
 void test_load_tints() {
     const auto root = make_root("tints");
@@ -2864,6 +2974,7 @@ int main() {
     test_stock_entries_textures();
     test_served_over_named_copy();
     test_load_tints();
+    test_load_sheets();
     std::printf("vise_vfs_table_merge_tests: %d passed, %d failed\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
