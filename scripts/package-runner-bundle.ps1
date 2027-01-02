@@ -752,7 +752,7 @@ $preservedUserFiles = @(
 $features = @('packages')
 # What vise-vfs reads from a package: only when the bundle ships it.
 if ($items | Where-Object { $_.RelPath -ieq 'plugins/vise-vfs.asi' }) {
-    $features += @('byte_ranges', 'addon_by_key', 'needs', 'table_merge', 'table_clone', 'stock_entries', 'tints_rebuild')
+    $features += @('byte_ranges', 'addon_by_key', 'needs', 'table_merge', 'table_clone', 'stock_entries', 'tints_rebuild', 'common_replace')
 }
 $bundledPluginsJson = if ($bundledPlugins.Count -gt 0) {
     '[' + (($bundledPlugins | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'

@@ -845,6 +845,24 @@ void test_title() {
         nested_ok = d != nullptr && in.read(nullptr, *d, 1u << 20u) == dynamic_text();
     }
     check(nested_ok, "a nested archive reads as before");
+    // Another entry replaced in the rebuilt archive (its TOC in the clear, without chunk 1), as
+    // vise-vfs does for the entries `replace` gives after the tints.
+    const Bytes again = text("<data>\n<Item>newer</Item>\n<Item>longer</Item>\n</data>\n");
+    const Bytes twice = rpf::replace_entry(nullptr, rebuilt, kCtr, again);
+    const rpf::Reader from_twice = [&twice](std::uint64_t o, std::size_t l) {
+        if (o > twice.size() || twice.size() - o < l) {
+            throw rpf::Error("short");
+        }
+        return Bytes(twice.begin() + static_cast<std::ptrdiff_t>(o),
+                     twice.begin() + static_cast<std::ptrdiff_t>(o + l));
+    };
+    const rpf::Archive back2 = rpf::Archive::open(nullptr, from_twice, 0u, twice.size(), "rebuilt twice");
+    const rpf::Entry* got2 = back2.find(kCtr);
+    const rpf::Entry* twin2 = back2.find(kTwin);
+    check(twice.size() > rebuilt.size() && twice[0x2Eu] == 0u && rpf::detail::rd16(twice, 0x1Au) == 1u &&
+              got2 != nullptr && back2.read(nullptr, *got2, 1u << 20u) == again && twin2 != nullptr &&
+              back2.read(nullptr, *twin2, 1u << 20u) == text("type eleven"),
+          "a rebuilt archive takes another replacement, with no keys");
     check(throws([&] { (void)rpf::replace_entry(&wkeys, outer, kCtr, Bytes(0x10001u, std::uint8_t{0x78})); }),
           "contents that need more chunks refused");
     check(throws([] { (void)rpf::detail::shifted_offset(0xFFFFFFF0u, 16u); }), "chunk offset overflow");

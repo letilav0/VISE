@@ -214,19 +214,34 @@ bool serve_stock_entries(const Run& run, CachedStockState& state, std::unique_pt
     return !built.empty();
 }
 
-// FNV-1a (64-bit) of `d`: whether a Rescan's tints differ from the ones served.
-std::uint64_t fnv64(const std::vector<std::uint8_t>& d) noexcept {
-    std::uint64_t h = 0xcbf29ce484222325ull;
+// FNV-1a (64-bit) of `d`, from `h`: whether a Rescan's tints differ from the ones served.
+std::uint64_t fnv64(const std::vector<std::uint8_t>& d, std::uint64_t h = 0xcbf29ce484222325ull) noexcept {
     for (const std::uint8_t b : d) {
         h = (h ^ b) * 0x100000001b3ull;
     }
     return h;
 }
 
-// The game folder's common.rpf with `tints` in place of its list (rpf9_write.hpp), written
-// to run.tints_archive. Returns false, with one log line, when it is not written.
+// What goes in the rebuilt common.rpf, hashed: the tints list, then each replaced entry's key
+// and bytes. With the tints alone it is their list's hash, as before `replace`.
+std::uint64_t rebuild_hash(const tmg::LoadReport& report) {
+    std::uint64_t h = report.tints ? fnv64(report.tints->bytes) : fnv64({});
+    for (const tmg::ReplacedEntry& r : report.replaced) {
+        std::vector<std::uint8_t> key(8u);
+        for (std::size_t i = 0; i < 8u; ++i) {
+            key[i] = static_cast<std::uint8_t>(r.entry >> (8u * i));
+        }
+        h = fnv64(r.bytes, fnv64(key, h));
+    }
+    return h;
+}
+
+// The game folder's common.rpf with the report's tints in place of its list and its replaced
+// entries in place of theirs, one after the other (rpf9_write.hpp), written to
+// run.tints_archive. A replaced entry that does not go in is skipped with one log line.
+// Returns false, with one log line, when it is not written.
 bool write_tints_archive(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>& title,
-                         const tmg::TintsBuild& tints) {
+                         const tmg::LoadReport& report) {
     namespace rpf = vise_vfs::rpf9;
     const std::string tag = std::string("[vise-vfs] tints (") + run.label + "): ";
     const std::filesystem::path& file = run.tints_archive;
@@ -245,6 +260,7 @@ bool write_tints_archive(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>&
     };
     const tmg::TableInfo& info = *tmg::find_table(tmg::Kind::Tints);
     std::vector<std::uint8_t> rebuilt;
+    std::vector<std::string> replaced_from;
     try {
         if (!title) {
             title = std::make_unique<rpf::Title>(run.title_root);
@@ -254,10 +270,23 @@ bool write_tints_archive(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>&
         if (ec || size > (std::uint64_t{256} << 20u)) {
             throw rpf::Error("no common.rpf of at most 256 MiB in the game folder");
         }
-        const std::vector<std::uint8_t> whole = rpf::file_reader(stock)(0u, static_cast<std::size_t>(size));
-        rebuilt = rpf::replace_entry(&title->exe_keys(), whole, info.entry, tints.bytes);
+        rebuilt = rpf::file_reader(stock)(0u, static_cast<std::size_t>(size));
+        if (report.tints) {
+            rebuilt = rpf::replace_entry(&title->exe_keys(), rebuilt, info.entry, report.tints->bytes);
+        }
+        for (const tmg::ReplacedEntry& r : report.replaced) {
+            try {
+                rebuilt = rpf::replace_entry(&title->exe_keys(), rebuilt, r.entry, r.bytes);
+                replaced_from.push_back(r.package);
+            } catch (const std::exception& ex) {
+                emit_log(run, 1, tag + r.label + ": not replaced in common.rpf (" + ex.what() + "); skipped");
+            }
+        }
     } catch (const std::exception& ex) {
         return not_written(std::string("cannot rebuild common.rpf (") + ex.what() + ")");
+    }
+    if (!report.tints && replaced_from.empty()) {
+        return not_written("no entry went in common.rpf");
     }
     std::filesystem::create_directories(file.parent_path(), ec);
     std::filesystem::path tmp = file;
@@ -276,9 +305,15 @@ bool write_tints_archive(const Run& run, std::unique_ptr<vise_vfs::rpf9::Title>&
         std::filesystem::remove(tmp, ec);
         return not_written("cannot write mods/.vise_cache/archives/g/common.rpf");
     }
-    emit_log(run, 0,
-             tag + "common.rpf rebuilt with the tints of " + tints.packages + " (" + std::to_string(rebuilt.size()) +
-                 " bytes)");
+    std::string with;
+    if (report.tints) {
+        with = "the tints of " + report.tints->packages;
+    }
+    if (!replaced_from.empty()) {
+        with += (with.empty() ? "" : " and ") + std::to_string(replaced_from.size()) + " replaced entr" +
+                (replaced_from.size() == 1u ? "y" : "ies") + " of " + tmg::detail::join_packages(replaced_from);
+    }
+    emit_log(run, 0, tag + "common.rpf rebuilt with " + with + " (" + std::to_string(rebuilt.size()) + " bytes)");
     return true;
 }
 
@@ -358,11 +393,12 @@ Outcome run_merge(const Run& run, bool with_entries) {
     if (with_entries && !run.entries_out_dir.empty()) {
         out.entries_served = serve_stock_entries(run, state, title, out.published_ok);
     }
-    if (report.tints) {
+    // The tints and the replaced entries go in one rebuilt common.rpf.
+    if (report.tints || !report.replaced.empty()) {
         out.tints_built = true;
-        out.tints_hash = fnv64(report.tints->bytes);
+        out.tints_hash = rebuild_hash(report);
         if (run.tints_mode == VISE_TABLE_MERGE_TINTS_ARCHIVE && !run.tints_archive.empty()) {
-            out.tints_archive_written = write_tints_archive(run, title, *report.tints);
+            out.tints_archive_written = write_tints_archive(run, title, report);
         }
     }
     return out;
