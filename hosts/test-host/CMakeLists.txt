@@ -225,6 +225,7 @@ constexpr auto early_hook_fixture_path = u8R"vise($<TARGET_FILE:vise_early_hook_
     target_link_libraries(vise_game_ui_tests PRIVATE vise::offline_core)
     vise_offline_warnings(vise_game_ui_tests)
     add_test(NAME vise.offline.core.game_ui COMMAND vise_game_ui_tests)
+    add_test(NAME vise.offline.core.settings_pages COMMAND vise_game_ui_tests --settings-pages)
     add_test(NAME vise.offline.core.handset_frames COMMAND vise_game_ui_tests --handset-frames)
     # Filling the variant pool bakes 2,048 images, which is slow in Debug.
     add_test(NAME vise.offline.core.map_sprite_variants COMMAND vise_game_ui_tests --map-sprite-variants)

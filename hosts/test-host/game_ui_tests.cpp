@@ -14924,6 +14924,72 @@ bool test_settings_pages_api()
     uint32_t focused_row = 99u;
     CHECK(api->settings_page_get_focused_row(api->ctx, page, &focused_row) == VISE_OK);
     CHECK(focused_row == 0u);
+
+    // A redraw publishes the row field before the title copies it to the pane.
+    // Keep the same list row selected across consecutive edits and a clear.
+    {
+        struct Screen {
+            alignas(8) uint8_t bytes[0x2000]{};
+            FakeSettingsRow list{};
+            FakeSettingsRow action{};
+            uint32_t* help = nullptr;
+            uint32_t pane = 0u;
+            int copies = 0;
+        } screen;
+        auto& list = runtime.settings_page_rows[3];
+        auto& action = runtime.settings_page_rows[4];
+        CHECK(list.id == row_list && action.id == row_act);
+        list.live_widget = &screen.list;
+        action.live_widget = &screen.action;
+        screen.help = &list.help_hash;
+        runtime.settings_page_shown_slots[0] = 3u;
+        runtime.settings_page_shown_slots[1] = 4u;
+        runtime.settings_page_shown_count = 2u;
+        runtime.settings_page_active_id = page;
+        runtime.settings_page_active_screen = &screen;
+        std::memcpy(screen.bytes + 0x1234u, &runtime.settings_tabs[0].tab_key, sizeof(uint32_t));
+        auto& update = game_ui_settings_pages_trampolines().update;
+        const auto saved = update.exchange(reinterpret_cast<void*>(+[](void* p) {
+            auto& s = *static_cast<Screen*>(p);
+            if (s.bytes[0x1B8Cu]) {
+                s.list.help = *s.help;
+                s.bytes[0x1B8Cu] = 0u;
+            }
+        }));
+        runtime.game.settings_details = [](void* p) {
+            auto& s = *static_cast<Screen*>(p);
+            s.pane = s.list.help;
+            ++s.copies;
+        };
+        CHECK(api->settings_page_row_set_help(api->ctx, row_list, "Sport.") == VISE_OK);
+        CHECK(screen.list.help == 0u);
+        game_ui_settings_update(&screen);
+        CHECK(screen.copies == 1 && settings_text(screen.pane) == "Sport.");
+        const uint32_t first = screen.pane;
+        CHECK(api->settings_page_row_set_help(api->ctx, row_list, "Off.") == VISE_OK);
+        CHECK(api->settings_page_row_set_help(api->ctx, row_list, "Full.") == VISE_OK);
+        CHECK(api->settings_page_row_set_help(api->ctx, row_act, "Reset all.") == VISE_OK);
+        CHECK(screen.list.help == first && screen.action.help == 0u);
+        game_ui_settings_update(&screen);
+        CHECK(screen.copies == 2 && screen.pane != first && settings_text(screen.pane) == "Full.");
+        CHECK(settings_text(screen.action.help) == "Reset all.");
+        CHECK(api->settings_page_row_set_help(api->ctx, row_list, "Off.") == VISE_OK);
+        game_ui_settings_update(&screen);
+        CHECK(screen.copies == 3 && screen.pane == first && settings_text(first) == "Off.");
+        CHECK(api->settings_page_row_set_help(api->ctx, row_list, nullptr) == VISE_OK);
+        game_ui_settings_update(&screen);
+        CHECK(screen.copies == 4 && screen.pane == 0u);
+        game_ui_settings_update(&screen);
+        CHECK(screen.copies == 4);
+        update.store(saved);
+        runtime.game.settings_details = nullptr;
+        list.live_widget = nullptr;
+        action.live_widget = nullptr;
+        runtime.settings_page_shown_count = 0u;
+        runtime.settings_page_active_id = 0u;
+        runtime.settings_page_active_screen = nullptr;
+    }
+
     CHECK(api->settings_page_select_tab(api->ctx, page, tab) == VISE_OK);
     CHECK(runtime.settings_page_pending_tab_page_id == page);
     CHECK(runtime.settings_page_pending_tab_index == 0);
@@ -15173,6 +15239,8 @@ bool test_phone_reminder_clear_and_focus_recovery()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--settings-pages")
+        return test_settings_pages_api() && test_settings_page_closed() ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--handset-frames")
         return test_handset_frames() ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--map-sprite-variants")
@@ -15226,8 +15294,6 @@ int main(int argc, char** argv)
         !test_prompt() ||
         !test_prompt_action_and_picture_source() || !test_prompt_without_natives() || !test_notice_refusal_frees() ||
         !test_pause_settings_validation() || !test_settings_value_change() ||
-        !test_settings_pages_api() ||
-        !test_settings_page_closed() ||
         !test_settings_display(1, 8) || !test_settings_display(2, 8) ||
         !test_settings_display(3, 8) || !test_settings_display(8, 8) ||
         !test_settings_display(3, 2) || !test_settings_display(3, 0) ||

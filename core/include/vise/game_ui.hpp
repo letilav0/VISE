@@ -1097,7 +1097,7 @@ typedef struct vise_gameui_api_v1 {
         uint32_t page_id,
         int32_t* out_open);
     /* Updates a row's help/description text live (supports native inline
-     * button icon tokens such as ~INPUT_FRONTEND_ACCEPT~). Reuses one text slot per row. */
+     * button icon tokens such as ~INPUT_FRONTEND_ACCEPT~). Reuses up to two text slots per row. */
     vise_status_t (VISE_CALL* settings_page_row_set_help)(
         void* ctx,
         uint32_t row_id,

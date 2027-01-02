@@ -586,7 +586,10 @@ struct GameUiRuntime {
         uint32_t kind = VISE_SETTINGS_ROW_BOOL;
         uint32_t label_hash = 0u;
         uint32_t help_hash = 0u;
-        uint32_t dynamic_help_hash = 0u; // dedicated per-row slot for live help updates
+        // Alternate two text IDs so consecutive edits invalidate the native
+        // description cache without allocating a new text slot on every edit.
+        uint32_t dynamic_help_hash = 0u;
+        uint32_t spare_help_hash = 0u;
         int32_t int_min = 0;
         int32_t int_max = 1;
         int32_t int_step = 1;
@@ -608,6 +611,7 @@ struct GameUiRuntime {
         // before GTA VI's native screen[0x1B8C] redraw; cleared on fill_rows/close.
         void* live_widget = nullptr;
         bool live_dirty = false;
+        bool live_help_dirty = false;
         uint32_t live_vt_kind = 0u; // 0=switch, 1=int, 2=float, 3=list, 4=action
     };
     std::mutex settings_pages_mutex;
@@ -627,6 +631,7 @@ struct GameUiRuntime {
     uint64_t settings_page_active_last_ms = 0u;
     bool settings_page_rendered = false;
     std::atomic<bool> settings_page_redraw{false};
+    std::atomic<bool> settings_page_refresh_help{false};
     uint64_t settings_page_hidden_rows = 0u; // which built rows rules hid at the last layout
     std::atomic<bool> settings_page_refresh_widgets{false};
     std::atomic<bool> settings_page_route_passthrough{false};
